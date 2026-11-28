@@ -980,3 +980,13 @@ def test_a_nan_amount_is_refused_before_the_charge(fake_lium):
 @pytest.mark.parametrize(("amount", "charged"), [(50, 51.5), (10.5, 10.82), (10.005, 10.31), (100, 103.0)])
 def test_the_card_charge_is_the_amount_plus_the_three_percent_card_fee(amount, charged):
     assert topup_module.card_charge_usd(amount) == charged
+
+
+def test_the_confirmation_names_the_half_up_credit_the_server_books(fake_lium, monkeypatch):
+    """10.045 is credited as $10.05 (float formatting would say $10.04 beside a $10.35 total)."""
+    monkeypatch.setattr(topup_module.ui, "is_interactive", lambda: True)
+
+    declined = _run("-a", "10.045", yes=False, input="n\n")
+    assert declined.exit_code == 0, declined.output
+    assert "Charge $10.35 to the default saved card ($10.05 credit plus the 3% card fee)?" in _text(declined)
+    assert fake_lium.calls == []

@@ -6199,7 +6199,9 @@ class Lium:
         :class:`LiumChargeOutcomeUnknownError`) as ``idempotency_key``.
 
         Args:
-            amount_usd: At least $10, the card form's minimum; at most $999,999.99.
+            amount_usd: The credit, at least $10 (the card form's minimum) and at most
+                $970,873.78: the card is charged the credit plus a 3% card fee, and the
+                total may not pass Stripe's $999,999.99 ceiling.
             payment_method_id: A saved card's ``pm_…`` id; omitted, the default card (or the
                 only saved one).
             idempotency_key: Repeat the call with the same key and amount within 24 h and
@@ -6208,7 +6210,9 @@ class Lium:
 
         Returns:
             ``{"status": "succeeded", "payment_intent_id", "transaction_id", "idempotency_key",
-            "amount_usd", "card": {"brand", "last4"}}``. ``status`` is ``"processing"`` (HTTP 202)
+            "amount_usd", "card_fee_usd", "charged_usd", "card": {"brand", "last4"}}``.
+            ``amount_usd`` is the credit added to the balance, ``card_fee_usd`` the 3% card fee
+            and ``charged_usd`` what the card pays (credit plus fee). ``status`` is ``"processing"`` (HTTP 202)
             when Stripe has not finished confirming. A 202 that includes a ``payment_intent_id``
             is a taken charge (the CLI treats it as success, exit 0). A 202 with
             ``payment_intent_id`` ``None`` is unknown — the platform's own call to Stripe timed
@@ -6353,7 +6357,8 @@ class Lium:
         is refused with :class:`LiumPermissionError`.
 
         Args:
-            amount_usd: At least $10, the platform's top-up minimum.
+            amount_usd: The credit, at least $10 (the platform's top-up minimum). The payer is
+                charged the credit plus a 3% card fee, shown as its own line on the payment page.
             success_url: Where Checkout sends the payer after paying; default the Billing page of the
                 site the client talks to.
             cancel_url: Where Checkout sends the payer on cancel; same default.
