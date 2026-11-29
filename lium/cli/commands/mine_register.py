@@ -478,23 +478,33 @@ _V100_BOARD_NAME_RE = re.compile(r"Tesla V100-[A-Z0-9]+-(16|32)GB(-LS)?")
 _TESLA_BOARD_NAME_RE = re.compile(r"Tesla ([A-Z]\d+)(?:-[A-Z0-9]+)?(?:[- ]\d+GB)?")
 
 
-def portal_gpu_model(name: str, priced: Collection[str]) -> str:
+def portal_gpu_model(name: str, priced: Callable[[], Collection[str]]) -> str:
     """The portal's name for the model ``nvidia-smi`` reports: the validator's normalize_gpu_model, with the portal's
-    price table (``machine_prices``) in place of the validator's rate table. An unknown name passes through."""
+    price table (``machine_prices``) in place of the validator's rate table. An unknown name passes through.
+    ``priced`` is called only for a generic Tesla board name, so every other name needs no catalog."""
     stripped = name.strip()
     if _V100_BOARD_NAME_RE.fullmatch(stripped):
         return "NVIDIA Tesla V100 Tensor Core GPU"
     if stripped in _GPU_ALIASES:
         return _GPU_ALIASES[stripped]
     tesla = _TESLA_BOARD_NAME_RE.fullmatch(stripped)
-    if tesla and f"NVIDIA Tesla {tesla.group(1)}" in priced:
+    if tesla and f"NVIDIA Tesla {tesla.group(1)}" in priced():
         return f"NVIDIA Tesla {tesla.group(1)}"
     return stripped
 
 
+def _live_machine_prices() -> Collection[str]:
+    try:
+        return fetch_shared_config().machine_prices
+    except ProviderError:
+        # Catalog unreachable: keep the reported name, as before this mapping existed; with --price the register
+        # still goes through, and without it resolve_price reports the catalog error itself.
+        return ()
+
+
 def portal_gpu_type(name: str) -> str:
     """``portal_gpu_model`` against the live public price table: the name to price and register the node under."""
-    return portal_gpu_model(name, fetch_shared_config().machine_prices)
+    return portal_gpu_model(name, _live_machine_prices)
 
 
 def read_nvlink_pairs(run: Callable[[str], tuple[str, str]]) -> int | None:

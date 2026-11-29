@@ -1313,7 +1313,20 @@ _PRICED = {
     ],
 )
 def test_the_reported_name_maps_to_the_portal_family_name(reported, portal):
-    assert reg.portal_gpu_model(reported, _PRICED) == portal
+    assert reg.portal_gpu_model(reported, lambda: _PRICED) == portal
+
+
+@pytest.mark.parametrize("reported", ["NVIDIA L4", "Tesla V100-SXM2-32GB", "Tesla T4", "Tesla P100-PCIE-16GB"])
+def test_an_explicit_price_registers_with_the_catalog_down(monkeypatch, reported):
+    # arhangel66 on lium#480: --price 0.17 with a 503 catalog must still register, as it did before the mapping
+    def down():
+        raise reg.ProviderError("shared-config: HTTP 503")
+
+    monkeypatch.setattr(reg, "fetch_shared_config", down)
+
+    gpu_type = reg.portal_gpu_type(reported)
+
+    assert gpu_type == reg.portal_gpu_model(reported, lambda: ()) and reg.resolve_price(gpu_type, 0.17) == 0.17
 
 
 def test_a_v100_board_name_registers_at_the_family_price(monkeypatch):
