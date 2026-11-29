@@ -1287,3 +1287,38 @@ def test_a_32gb_rtx_4080_rerun_is_compared_as_the_model_it_is_listed_as(
     else:
         with pytest.raises(reg.RegisterError, match="not registered"):
             call()
+
+
+_PRICED = {
+    "NVIDIA Tesla V100 Tensor Core GPU": 0.25,
+    "NVIDIA Tesla P100": 0.1,
+    "NVIDIA T4 Tensor Core GPU": 0.08,
+    "NVIDIA A10 Tensor Core GPU": 0.2,
+    "NVIDIA L4": 0.11,
+}
+
+
+@pytest.mark.parametrize(
+    ("reported", "portal"),
+    [
+        # khanboy1432, 29 Nov: an 8x V100 SXM2 32GB host was refused as an unlisted model
+        ("Tesla V100-SXM2-32GB", "NVIDIA Tesla V100 Tensor Core GPU"),
+        ("Tesla V100-PCIE-16GB", "NVIDIA Tesla V100 Tensor Core GPU"),
+        ("Tesla V100-DGXS-32GB", "NVIDIA Tesla V100 Tensor Core GPU"),
+        ("Tesla P100-PCIE-16GB", "NVIDIA Tesla P100"),
+        ("Tesla T4", "NVIDIA T4 Tensor Core GPU"),
+        ("NVIDIA A10G", "NVIDIA A10 Tensor Core GPU"),
+        ("NVIDIA L4", "NVIDIA L4"),
+        ("Tesla K80", "Tesla K80"),  # no priced family: passes through, the portal's own message applies
+    ],
+)
+def test_the_reported_name_maps_to_the_portal_family_name(reported, portal):
+    assert reg.portal_gpu_model(reported, _PRICED) == portal
+
+
+def test_a_v100_board_name_registers_at_the_family_price(monkeypatch):
+    monkeypatch.setattr(reg, "fetch_shared_config", lambda: type("S", (), {"machine_prices": _PRICED})())
+
+    gpu_type = reg.portal_gpu_type("Tesla V100-SXM2-32GB")
+
+    assert (gpu_type, reg.resolve_price(gpu_type, None)) == ("NVIDIA Tesla V100 Tensor Core GPU", 0.25)

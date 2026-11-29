@@ -19,7 +19,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Collection, NamedTuple
 
 import jwt as pyjwt
 
@@ -161,7 +161,8 @@ def parse_nvidia_smi(output: str) -> GpuInventory:
     """``nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits`` → one model, its count, its VRAM.
 
     The portal keys prices and validation on the exact name ``nvidia-smi`` reports (``NVIDIA L4``,
-    ``NVIDIA GeForce RTX 4090``), so the name is passed through unchanged. A host with two different
+    ``NVIDIA GeForce RTX 4090``), so the name is passed through unchanged; a Tesla board name is mapped to the
+    portal's family name at register time (``portal_gpu_type``). A host with two different
     models cannot be one node: the portal has one GPU type per node.
     """
     rows: list[tuple[str, int]] = []
@@ -471,6 +472,29 @@ _GPU_ALIASES = {
     "NVIDIA A10": "NVIDIA A10 Tensor Core GPU",
     "NVIDIA A10G": "NVIDIA A10 Tensor Core GPU",
 }
+# lium-io gpu_spec_table.V100_BOARD_NAME_RE / TESLA_BOARD_NAME_RE: the driver names a Tesla by its board, without the
+# "NVIDIA " prefix ("Tesla V100-SXM2-32GB", "Tesla P100-PCIE-16GB"), while the portal prices and lists the family.
+_V100_BOARD_NAME_RE = re.compile(r"Tesla V100-[A-Z0-9]+-(16|32)GB(-LS)?")
+_TESLA_BOARD_NAME_RE = re.compile(r"Tesla ([A-Z]\d+)(?:-[A-Z0-9]+)?(?:[- ]\d+GB)?")
+
+
+def portal_gpu_model(name: str, priced: Collection[str]) -> str:
+    """The portal's name for the model ``nvidia-smi`` reports: the validator's normalize_gpu_model, with the portal's
+    price table (``machine_prices``) in place of the validator's rate table. An unknown name passes through."""
+    stripped = name.strip()
+    if _V100_BOARD_NAME_RE.fullmatch(stripped):
+        return "NVIDIA Tesla V100 Tensor Core GPU"
+    if stripped in _GPU_ALIASES:
+        return _GPU_ALIASES[stripped]
+    tesla = _TESLA_BOARD_NAME_RE.fullmatch(stripped)
+    if tesla and f"NVIDIA Tesla {tesla.group(1)}" in priced:
+        return f"NVIDIA Tesla {tesla.group(1)}"
+    return stripped
+
+
+def portal_gpu_type(name: str) -> str:
+    """``portal_gpu_model`` against the live public price table: the name to price and register the node under."""
+    return portal_gpu_model(name, fetch_shared_config().machine_prices)
 
 
 def read_nvlink_pairs(run: Callable[[str], tuple[str, str]]) -> int | None:
