@@ -134,6 +134,32 @@ def test_run_job_schedules_removal_at_the_deadline_when_the_budget_lasts_longer(
     assert abs((_scheduled_at(lium) - before).total_seconds() - 600) < 5
 
 
+def test_run_job_schedules_removal_at_a_shorter_termination_hours_the_caller_passed(lium):
+    before = datetime.now(timezone.utc)
+
+    result = lium.run_job(command="true", gpu_type="H100", max_cost_usd=100, deadline_s=3 * 3600,
+                          termination_hours=1)
+
+    assert lium.calls["rent"]["termination_hours"] == 1
+    assert abs((_scheduled_at(lium) - before).total_seconds() - 3600) < 5
+    assert result.ok
+
+
+def test_run_job_interrupted_after_the_schedule_leaves_the_callers_termination_hours(lium, monkeypatch):
+    def interrupted(pod, timeout):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(lium, "wait_ready", interrupted)
+    monkeypatch.setattr(lium, "_request", Mock(side_effect=LiumError("503")))
+    before = datetime.now(timezone.utc)
+
+    with pytest.raises(KeyboardInterrupt):
+        lium.run_job(command="true", gpu_type="H100", max_cost_usd=100, deadline_s=3 * 3600, termination_hours=1)
+
+    (_, when), = lium.calls["schedules"]
+    assert abs((datetime.fromisoformat(when.replace("Z", "+00:00")) - before).total_seconds() - 3600) < 5
+
+
 def test_run_job_schedules_removal_when_the_budget_is_spent_and_reports_budget_exhausted(lium, monkeypatch):
     monkeypatch.setattr(lium, "exec", _exec_raises(TimeoutError("exec timed out")))
     before = datetime.now(timezone.utc)

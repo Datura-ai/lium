@@ -134,6 +134,11 @@ def run_job(
     # estimate and statement range is anchored to this moment, taken before the rent request
     rented_at = datetime.now(timezone.utc)
     deadline_at = rented_at + timedelta(seconds=deadline_s)
+    # the server keeps the exact end scheduled below over termination_hours, so a caller's own limit
+    # must be in that end too, or the pod would run past it
+    termination_hours = rent_kwargs.pop("termination_hours", None)
+    if termination_hours:
+        deadline_at = min(deadline_at, rented_at + timedelta(hours=termination_hours))
     # a per-call suffix even on a caller's name, so only this call's pod can ever match it
     result = JobResult(status=ERROR, name=f"{name or 'job'}-{uuid.uuid4().hex[:8]}")
     stop_at = deadline_at
@@ -141,7 +146,7 @@ def run_job(
         try:
             # the server's own removal, sent with the rent: whole hours from boot, so a kill -9 before
             # the exact schedule below is acknowledged still leaves a pod that ends on its own
-            hours = min(720, math.ceil(deadline_s / 3600), rent_kwargs.pop("termination_hours", None) or 720)
+            hours = min(720, math.ceil(deadline_s / 3600), termination_hours or 720)
             rented = lium.rent(gpu_type=gpu_type, gpu_count=gpu_count, name=result.name,
                                termination_hours=hours, **rent_kwargs)
             result.pod_id = rented.pod["id"]
