@@ -19,7 +19,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Collection, NamedTuple
+from typing import Callable, Container, NamedTuple
 
 import jwt as pyjwt
 
@@ -478,7 +478,7 @@ _V100_BOARD_NAME_RE = re.compile(r"Tesla V100-[A-Z0-9]+-(16|32)GB(-LS)?")
 _TESLA_BOARD_NAME_RE = re.compile(r"Tesla ([A-Z]\d+)(?:-[A-Z0-9]+)?(?:[- ]\d+GB)?")
 
 
-def portal_gpu_model(name: str, priced: Callable[[], Collection[str]]) -> str:
+def portal_gpu_model(name: str, priced: Callable[[], Container[str]]) -> str:
     """The portal's name for the model ``nvidia-smi`` reports: the validator's normalize_gpu_model, with the portal's
     price table (``machine_prices``) in place of the validator's rate table. An unknown name passes through.
     ``priced`` is called only for a generic Tesla board name, so every other name needs no catalog."""
@@ -493,7 +493,19 @@ def portal_gpu_model(name: str, priced: Callable[[], Collection[str]]) -> str:
     return stripped
 
 
-def _live_machine_prices() -> Collection[str]:
+class _EveryFamily:
+    """A Tesla board and its family name are one model whether or not the catalog prices it (for comparing names)."""
+
+    def __contains__(self, _name: object) -> bool:
+        return True
+
+
+def _gpu_model_key(name: str) -> str:
+    """One model, one key: what a re-run compares, whatever name this host, an older CLI or the validator used."""
+    return portal_gpu_model(name, _EveryFamily)
+
+
+def _live_machine_prices() -> Container[str]:
     try:
         return fetch_shared_config().machine_prices
     except ProviderError:
@@ -557,21 +569,17 @@ def _listed_gpu_model(
     if (
         gpu_count > 1
         and nvlink_pairs == 0
-        and _GPU_ALIASES.get(gpu_type.strip(), gpu_type.strip())
-        == "NVIDIA H100 80GB HBM3"
+        and _gpu_model_key(gpu_type) == "NVIDIA H100 80GB HBM3"
     ):
         return "NVIDIA H100 PCIe"
-    modded = _MODDED_GPU_MODELS.get(
-        _GPU_ALIASES.get(gpu_type.strip(), gpu_type.strip())
-    )
+    modded = _MODDED_GPU_MODELS.get(_gpu_model_key(gpu_type))
     if modded and vram_mib is not None and vram_mib > modded.base_max_vram_mib:
         return modded.modded_name
     return gpu_type
 
 
 def _same_gpu_model(a: str, b: str) -> bool:
-    ca, cb = (_GPU_ALIASES.get(x.strip(), x.strip()) for x in (a, b))
-    return ca == cb
+    return _gpu_model_key(a) == _gpu_model_key(b)
 
 
 def _is_another_host(row: dict, *, gpu_type: str, gpu_count: int) -> bool:

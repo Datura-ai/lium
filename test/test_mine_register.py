@@ -1335,3 +1335,68 @@ def test_a_v100_board_name_registers_at_the_family_price(monkeypatch):
     gpu_type = reg.portal_gpu_type("Tesla V100-SXM2-32GB")
 
     assert (gpu_type, reg.resolve_price(gpu_type, None)) == ("NVIDIA Tesla V100 Tensor Core GPU", 0.25)
+
+
+@pytest.mark.parametrize(
+    ("reported", "family"),
+    [
+        ("Tesla P100-PCIE-16GB", "NVIDIA Tesla P100"),
+        ("Tesla V100-DGXS-32GB", "NVIDIA Tesla V100 Tensor Core GPU"),
+        ("Tesla V100-PCIE-32GB-LS", "NVIDIA Tesla V100 Tensor Core GPU"),
+    ],
+)
+@pytest.mark.parametrize("node_name", ["family", "reported"])  # this CLI's first run, or an older CLI's raw name
+@pytest.mark.parametrize("validated", [False, True])
+@pytest.mark.parametrize("catalog_up", [True, False])
+def test_a_tesla_rerun_on_the_same_host_is_still_already_registered(
+    monkeypatch, reported, family, node_name, validated, catalog_up
+):
+    # arhangel66 on lium#480: the first run registers the family name, and the re-run compared the board name with it
+    def catalog():
+        if not catalog_up:
+            raise reg.ProviderError("shared-config: HTTP 503")
+        return type("S", (), {"machine_prices": _PRICED})()
+
+    monkeypatch.setattr(reg, "fetch_shared_config", catalog)
+    listed = family if node_name == "family" else reported
+    row = (
+        {"gpu_type": None, "gpu_count": None, "executor_info": {"machine_name": family, "gpu_count": 8}}
+        if validated
+        else {"gpu_type": listed, "gpu_count": 8}
+    )
+    portal = _Portal()
+    portal.on("POST", "/executors", _Resp(400, {"detail": reg._ALREADY_EXISTS}))
+    portal.on(
+        "GET",
+        "/executors",
+        _Resp(
+            200,
+            {
+                "success": True,
+                "data": [{"id": "node-1", "executor_ip_address": "203.0.113.7", "executor_ip_port": "8080", **row}],
+                "total": 1,
+            },
+        ),
+    )
+
+    record = reg.register_node(
+        _http(portal),
+        miner_hotkey=HOTKEY,
+        gpu_type=reg.portal_gpu_type(reported),  # as mine.py passes them
+        gpu_count=8,
+        ip_address="203.0.113.7",
+        port=8080,
+        price_per_gpu=0.17,
+        detected_gpu_type=reported,
+    )
+
+    assert record == reg.NodeRecord(node_id="node-1", already_registered=True)
+
+
+def test_a_tesla_board_is_still_another_host_beside_another_family():
+    assert reg._is_another_host({"gpu_type": "NVIDIA Tesla V100 Tensor Core GPU", "gpu_count": 8}, gpu_type="Tesla P100-PCIE-16GB", gpu_count=8)
+
+
+def test_the_bare_nvml_h100_name_registers_as_the_model_the_validator_lists():
+    # review question: "NVIDIA H100" with --price registers as "NVIDIA H100 PCIe", the name the validator lists it under
+    assert reg.portal_gpu_model("NVIDIA H100", lambda: ()) == "NVIDIA H100 PCIe"
