@@ -1642,7 +1642,7 @@ def _register_and_wait(
     try:
         with timed_step_status(7, total_steps, "Registering node in the portal"):
             inventory = reg.read_gpu_inventory(_run)
-            gpu_type = gpu_type_override or inventory.gpu_type
+            gpu_type = gpu_type_override or reg.portal_gpu_type(inventory.gpu_type)
             port = reg.executor_port(executor_dir)
             ip = ip_override or reg.public_ipv4_or_fail(_get_public_ip())
             price_per_gpu = reg.resolve_price(gpu_type, price)
