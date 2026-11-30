@@ -412,7 +412,7 @@ lium provider node list --limit 50
 lium provider node add --gpu-type "NVIDIA H200 NVL" --gpu-count 8 \
     --ip 203.0.113.42 --port 8080 --price 1.85 --yes
 lium provider node update-price <NODE_ID> --price 2.10 --yes
-lium provider node intro-price <NODE_ID> --price 1.60 --hours 168 --yes   # Secure: new rentals pay 1.60 for a week
+lium provider node intro-price <NODE_ID> --price 1.60 --hours 168 --yes   # Secure: a renter's first rental of the node pays 1.60 for a week
 lium provider node address <NODE_ID> 203.0.113.77 8080 --yes
 lium provider config opt-in --yes                  # use lium.io's central miner server
 lium provider machine estimate --gpu-type "NVIDIA H200 NVL" --gpu-count 8

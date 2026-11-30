@@ -43,9 +43,13 @@ def test_a_half_or_out_of_range_intro_is_refused_before_any_request(
     fake_signer, tmp_token_store, price, hours
 ) -> None:
     portal = _Portal()
-    with pytest.raises(ProviderError):
+    with pytest.raises(ProviderError) as refused:
         _client(fake_signer, tmp_token_store, portal).set_node_intro_price("node-1", price, hours)
     assert portal.puts == []
+    # review 6106547164: the intro's own hint, not the generic gpu_count/port/email one
+    assert refused.value.hint is not None
+    assert "intro_hours 24 to 720" in refused.value.hint
+    assert "gpu_count" not in refused.value.hint
 
 
 @pytest.mark.parametrize(

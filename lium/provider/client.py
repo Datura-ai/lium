@@ -682,7 +682,10 @@ class ProviderClient:
     ) -> dict[str, Any]:
         """``PUT /executors/{id}/intro-price`` -- both None removes the intro price."""
         payload = _build_payload(
-            SetIntroPricePayload, intro_price_per_gpu=intro_price_per_gpu, intro_hours=intro_hours
+            SetIntroPricePayload,
+            hint_for=lambda _e: _INTRO_PRICE_HINT,
+            intro_price_per_gpu=intro_price_per_gpu,
+            intro_hours=intro_hours,
         )
         return self._http.put(
             INTRO_PRICE.format(id=_safe_id(node_id, label="node_id")),
@@ -970,6 +973,11 @@ _NOTICE_PERIOD_FIELD_HINTS = {
     "reason": "reason: at most 500 characters",
     "permanent_removal": "permanent_removal: True for a removal (no period_in_minute)",
 }
+
+
+_INTRO_PRICE_HINT = (
+    "Check intro_price_per_gpu above 0 and intro_hours 24 to 720, given together (both None removes the intro price)"
+)
 
 
 def _notice_period_hint(exc: Exception) -> str | None:
