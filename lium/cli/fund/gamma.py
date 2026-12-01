@@ -711,11 +711,12 @@ def _fund(
         )
     coldkey = bt_wallet.coldkey
 
+    def sign_challenge(message: bytes) -> str:
+        return "0x" + coldkey.sign(message).hex()
+
     link = ui.load(
         "Linking wallet to your Lium account",
-        lambda: lium.link_gamma_hotkey(
-            coldkey_ss58, lambda m: "0x" + coldkey.sign(m).hex()
-        ),
+        lambda: lium.link_gamma_hotkey(coldkey_ss58, sign_challenge),
     )
     # an Any proxy of the coldkey can spend the deposit meanwhile, with its own nonce: the payment is checked and
     # sized from what the deposit holds now

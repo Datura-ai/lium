@@ -30,7 +30,6 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 import requests
-from dotenv import load_dotenv
 
 from lium.__about__ import __version__ as fallback_version
 
@@ -135,8 +134,6 @@ RENT_IDEMPOTENCY = "rent_idempotency"
 _KIB_PER_GB = 1024 * 1024
 _MIB_PER_GB = 1024
 
-load_dotenv()
-
 # A POSIX shell identifier: what ``export`` accepts on the pod.
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # checked with fullmatch: `$` would let a trailing newline through
 # HTTP methods that are safe to repeat after a lost response; see ``Lium._request``.
@@ -160,6 +157,17 @@ _POD_ID_SAFE = re.compile(r"[^A-Za-z0-9._-]")
 # "ForwardAgent yes" or "ForwardX11 yes" there never hands the local agent or display to a pod.
 # (The gateway hop runs with -F /dev/null and only relays a TCP stream, so it needs none.)
 OPENSSH_NO_FORWARDING_OPTIONS = ("-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ForwardX11Trusted=no")
+
+
+def _challenge_bytes(value: object) -> bytes:
+    if (
+        not isinstance(value, str)
+        or not 40 <= len(value) <= 1024
+        or value.startswith("0x")
+        or any(char != "\n" and not char.isprintable() for char in value)
+    ):
+        raise LiumError("The server's challenge is not plain readable text. Nothing was signed.")
+    return value.encode("utf-8")
 
 
 def ssh_insecure() -> bool:
@@ -5663,7 +5671,8 @@ class Lium:
         # readable: the coldkey signs text naming the Lium account it joins, not only the opaque key
         token = self._request("GET", "/tao/pay/token/generate", params={"readable": "true"}).json()
         access_key = token["access_key"]
-        sig = bt_wallet.coldkey.sign((token.get("message") or access_key).encode()).hex()
+        challenge = _challenge_bytes(token.get("message", access_key))
+        sig = bt_wallet.coldkey.sign(challenge).hex()
         app_id, stripe_customer_id = self._create_transfer_app_credentials()
 
         verify_response = self._request(
@@ -5748,10 +5757,10 @@ class Lium:
         ).json()
         return resp["wallet_hash"]
 
-    def link_gamma_hotkey(self, hotkey: str, sign) -> dict:
+    def link_gamma_hotkey(self, hotkey: str, sign: Callable[[bytes], str]) -> dict:
         """Link ``hotkey`` so SN51 gamma it pays Lium with becomes this account's USD credit.
 
-        ``sign(message) -> str`` signs the server's challenge with the hotkey's key
+        ``sign(message_bytes) -> str`` signs the UTF-8 challenge with the hotkey's key
         (0x-hex sr25519). Linking an already-linked hotkey is a no-op. Returns
         ``{"hotkey", "netuid", "spender"}``; a ``mint_gamma`` must name ``spender``.
         Servers that accept gamma spent at a service (subtensor runtime 493, which
@@ -5760,11 +5769,12 @@ class Lium:
         """
         message = self._request(
             "GET", "/gamma/hotkeys/challenge", params={"hotkey": hotkey}
-        ).json()["message"]
+        ).json().get("message")
+        signature = sign(_challenge_bytes(message))
         return self._request(
             "POST",
             "/gamma/hotkeys",
-            json={"hotkey": hotkey, "message": message, "signature": sign(message)},
+            json={"hotkey": hotkey, "message": message, "signature": signature},
         ).json()
 
     def backup_create(

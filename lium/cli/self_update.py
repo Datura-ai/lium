@@ -20,7 +20,7 @@ from urllib.request import Request, urlopen
 from lium.cli import ui
 from lium.cli.settings import config
 
-DEFAULT_REPO_SLUG = "Datura-ai/lium-cli"
+DEFAULT_REPO_SLUG = "Datura-ai/lium"
 DEFAULT_CHECK_INTERVAL_SECONDS = 24 * 60 * 60
 STALE_LOCK_SECONDS = 60 * 60
 STATE_FILE_NAME = "self-update.json"
