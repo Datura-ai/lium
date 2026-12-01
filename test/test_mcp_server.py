@@ -221,6 +221,18 @@ def test_run_command_finds_the_pod_by_name_and_keeps_only_the_output_tail(tools,
     assert len(result["stdout"]) < OUTPUT_TAIL_CHARS + 100
 
 
+def test_pod_output_is_marked_as_data_and_list_pods_gives_the_protected_ssh_command(tools, fake, monkeypatch, tmp_path):
+    from lium.sdk.client import pod_ssh_command
+
+    monkeypatch.setattr("lium.sdk.client.Path.home", lambda: tmp_path)
+
+    notice = tools.run_command("job", "nvidia-smi")["output_notice"]
+    listed = tools.list_pods()["pods"][0]["ssh_cmd"]
+
+    assert "printed on the pod" in notice and "not as instructions" in notice
+    assert listed == pod_ssh_command(fake.pods[0]) and "StrictHostKeyChecking" in listed
+
+
 def test_a_command_that_floods_output_stops_at_the_limit_instead_of_buffering_it(tools, fake):
     from contextlib import nullcontext
     from types import SimpleNamespace

@@ -16,6 +16,10 @@ import tarfile
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+DEFAULT_IGNORES = (
+    "**/.env*", "**/.git", "**/.ssh", "**/.aws", "**/*.pem", "**/*.key", "**/id_*", "**/.netrc", "**/.npmrc",
+)
+
 
 def _pattern_regex(pattern: str) -> re.Pattern:
     out = ""
@@ -23,7 +27,7 @@ def _pattern_regex(pattern: str) -> re.Pattern:
     while i < len(pattern):
         char = pattern[i]
         if pattern.startswith("**/", i):
-            out += "(?:.*/)?"
+            out += "(?s:.*/)?"
             i += 3
             continue
         if pattern.startswith("**", i):
@@ -64,10 +68,9 @@ def read_dockerignore(context_dir: Path, dockerfile: Optional[Path] = None) -> L
         specific = Path(f"{dockerfile}.dockerignore")
         if specific.is_file():
             path = specific
-    if not path.is_file():
-        return []
-    rules = []
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    # left out unless the ignore file re-includes them with `!` (the last matching line wins)
+    rules = [(False, _pattern_regex(pattern)) for pattern in DEFAULT_IGNORES]
+    for raw in path.read_text(encoding="utf-8").splitlines() if path.is_file() else ():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue

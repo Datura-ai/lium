@@ -88,6 +88,18 @@ def test_pack_prefers_the_dockerfiles_own_ignore_file(tmp_path):
     assert "secrets.env" not in prod and "notes.md" in prod
 
 
+@pytest.mark.parametrize("nested", ["app", "app\nnotes"])
+def test_pack_leaves_out_credential_files_by_default_unless_re_included(tmp_path, nested):
+    defaults = [".env", f"{nested}/.env.local", ".git/HEAD", f"{nested}/.ssh/config", ".aws/credentials", "tls.pem",
+                f"{nested}/tls.key", "id_ed25519", ".netrc", f"{nested}/.npmrc"]
+    _tree(tmp_path, {**{name: "x" for name in defaults}, f"{nested}/main.py": "x", ".env.example": "x",
+                     ".dockerignore": "!.env.example\nassets/**\n", "assets/sample\n01.txt": "x",
+                     "assets/sample02.txt": "x"})
+
+    assert _names(build_context.pack(tmp_path)) == sorted([".dockerignore", ".env.example", nested, f"{nested}/main.py",
+                                                           "assets", "assets/sample\n01.txt"])
+
+
 def test_pack_drops_local_owners(tmp_path):
     # Arrange
     _tree(tmp_path, {"app.py": "x"})

@@ -279,7 +279,8 @@ def rm_command(
             )
         )
 
-    if remove_all and not yes and not human_approved_removing_every_pod(plan.pods):
+    every_pod = remove_all or (targets or "").lower() == "all"  # resolve_targets reads `all` the same way
+    if every_pod and not yes and not human_approved_removing_every_pod(plan.pods):
         return
 
     if plan.index_matches and not human_approved_index_targets(
