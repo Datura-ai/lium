@@ -140,6 +140,7 @@ def run_job(
     # a per-call suffix even on a caller's name, so only this call's pod can ever match it
     result = JobResult(status=ERROR, name=f"{name or 'job'}-{uuid.uuid4().hex[:8]}")
     stop_at = deadline_at
+    server_end = None  # the pod's end on the server, read once it is ready
     try:
         try:
             # the server's own removal, sent with the rent: whole hours from boot, so a kill -9 before
@@ -255,16 +256,20 @@ def run_job(
             if _remove(lium, result.pod_id):
                 result.cleanup = "removed"
             else:
-                if result.removal_scheduled_at is None:
+                # a schedule clears the rent's termination_hours, so with the pod's server end unknown (it never
+                # became ready here) the fallback may not end later than that limit counted from the rent; one
+                # already past is not sent, and the server's own termination_hours still ends the pod
+                fallback = stop_at if server_end is not None else min(stop_at, rented_at + timedelta(hours=hours))
+                if result.removal_scheduled_at is None and fallback > datetime.now(timezone.utc):
                     try:  # idempotent; the job may have failed before the first schedule was acknowledged
-                        lium.schedule_termination(result.pod_id, termination_time=_iso(stop_at))
-                        result.removal_scheduled_at = _iso(stop_at)
+                        lium.schedule_termination(result.pod_id, termination_time=_iso(fallback))
+                        result.removal_scheduled_at = _iso(fallback)
                     except Exception:  # noqa: BLE001 - reported as cleanup "unknown"
                         pass
                 result.cleanup = "scheduled" if result.removal_scheduled_at else "unknown"
             ended = datetime.now(timezone.utc)
             if result.cleanup == "scheduled":
-                ended = max(ended, stop_at)
+                ended = max(ended, parse_api_timestamp(result.removal_scheduled_at) or stop_at)
             result.estimated_cost_usd = round(
                 (result.price_per_hour or 0.0) * (ended - rented_at).total_seconds() / 3600, 6
             )

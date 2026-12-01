@@ -413,6 +413,47 @@ def test_run_job_delete_that_keeps_failing_leaves_the_scheduled_removal_and_esti
     assert result.cost_usd is None  # the statement's 0.0421 is still accruing, not the final cost
 
 
+def test_run_job_unready_pod_with_a_failed_delete_is_not_scheduled_past_termination_hours(lium, monkeypatch):
+    # termination_hours=1, a 3-hour deadline, boot_timeout 5 s: the pod is not ready in time and every DELETE fails. A
+    # schedule at the deadline would clear termination_hours on the server, so a pod booting 8 minutes after the rent got
+    # nearly 3 hours instead of 1; the fallback is capped at rent + termination_hours
+    lium.calls["delete_fails"] = 99
+    monkeypatch.setattr(lium, "wait_ready", lambda pod, timeout: None)
+    rented_at = datetime.now(timezone.utc)
+
+    r = lium.run_job(command="true", gpu_type="H100", max_cost_usd=100, deadline_s=3 * 3600, boot_timeout=5,
+                     termination_hours=1)
+
+    (pod_id, when), = lium.calls["schedules"]
+    removal = datetime.fromisoformat(when.replace("Z", "+00:00"))
+    assert pod_id == "pod-1" and abs((removal - rented_at).total_seconds() - 3600) < 5
+    assert (r.status, r.cleanup, r.removal_scheduled_at) == ("boot_failed", "scheduled", when)
+    assert r.estimated_cost_usd == pytest.approx(2.0, abs=0.01)  # billed until that removal, not the deadline
+
+
+def test_run_job_fallback_already_past_is_not_sent(lium, monkeypatch):
+    # the job outlived rent + termination_hours before the cleanup: nothing is scheduled (that would clear the server's
+    # own termination_hours end), and the cleanup is not claimed
+    clock = {"now": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)}
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    def slow_unready(pod, timeout):
+        clock["now"] += timedelta(hours=2)
+        return None
+
+    lium.calls["delete_fails"] = 99
+    monkeypatch.setattr(bounded_job, "datetime", _Clock)
+    monkeypatch.setattr(lium, "wait_ready", slow_unready)
+
+    r = lium.run_job(command="true", gpu_type="H100", max_cost_usd=100, deadline_s=3 * 3600, termination_hours=1)
+
+    assert lium.calls["schedules"] == [] and (r.cleanup, r.removal_scheduled_at) == ("unknown", None)
+
+
 def test_run_job_counts_a_slow_rent_response_in_the_budget_and_the_statement(lium, monkeypatch):
     clock = {"now": datetime(2026, 10, 15, 23, 59, 30, tzinfo=timezone.utc)}
 
