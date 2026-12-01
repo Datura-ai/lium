@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 import requests
 
 from .exceptions import ClusterNotListedError, LiumRateLimitError, LiumServerError, PodStartError
+from .utils import parse_api_timestamp
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .client import Lium
@@ -134,6 +135,8 @@ def run_job(
     # estimate and statement range is anchored to this moment, taken before the rent request
     rented_at = datetime.now(timezone.utc)
     deadline_at = rented_at + timedelta(seconds=deadline_s)
+    # a caller's own limit goes to the server only, which counts it from pod start (one clock); see the boot step
+    termination_hours = rent_kwargs.pop("termination_hours", None)
     # a per-call suffix even on a caller's name, so only this call's pod can ever match it
     result = JobResult(status=ERROR, name=f"{name or 'job'}-{uuid.uuid4().hex[:8]}")
     stop_at = deadline_at
@@ -141,7 +144,7 @@ def run_job(
         try:
             # the server's own removal, sent with the rent: whole hours from boot, so a kill -9 before
             # the exact schedule below is acknowledged still leaves a pod that ends on its own
-            hours = min(720, math.ceil(deadline_s / 3600), rent_kwargs.pop("termination_hours", None) or 720)
+            hours = min(720, math.ceil(deadline_s / 3600), termination_hours or 720)
             rented = lium.rent(gpu_type=gpu_type, gpu_count=gpu_count, name=result.name,
                                termination_hours=hours, **rent_kwargs)
             result.pod_id = rented.pod["id"]
@@ -162,9 +165,12 @@ def run_job(
             budget_at = rented_at + timedelta(hours=max_cost_usd / rented.price_per_hour)
             stop_at = min(deadline_at, budget_at)
         stopped_by = BUDGET_EXHAUSTED if stop_at < deadline_at else TIMED_OUT
-        # the safety net: the pod goes at the earlier limit even when this process does not get to remove it
-        lium.schedule_termination(result.pod_id, termination_time=_iso(stop_at))
-        result.removal_scheduled_at = _iso(stop_at)  # only once acknowledged
+        # the safety net: the pod goes at the earlier limit even when this process does not get to remove it. A
+        # pending schedule clears the rent's termination_hours on the server, so send it only when it is surely the
+        # earlier end; otherwise the server counts termination_hours from pod start and the cutoff waits for boot
+        if stop_at <= rented_at + timedelta(hours=hours):
+            lium.schedule_termination(result.pod_id, termination_time=_iso(stop_at))
+            result.removal_scheduled_at = _iso(stop_at)  # only once acknowledged
 
         def left() -> float:
             return (stop_at - datetime.now(timezone.utc)).total_seconds()
@@ -178,8 +184,15 @@ def run_job(
             result.status = stopped_by if left() <= 1 else BOOT_FAILED
             result.error = "the pod did not become ready in time"
             return result
-        if left() > 1:  # at boot the server replaces the exact end with boot + termination_hours: set it again
+        # with no pending schedule the server set boot + termination_hours at boot: stop at the earlier of that end
+        # and the budget/deadline cutoff, and send the cutoff only when it is the earlier one
+        server_end = parse_api_timestamp(pod.removal_scheduled_at)
+        if server_end is not None and server_end < stop_at:
+            stop_at, stopped_by = server_end, TIMED_OUT
+            result.removal_scheduled_at = _iso(stop_at)
+        elif left() > 1:
             lium.schedule_termination(result.pod_id, termination_time=_iso(stop_at))
+            result.removal_scheduled_at = _iso(stop_at)
 
         for local, remote in (inputs or {}).items():
             if left() <= 0:

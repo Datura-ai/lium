@@ -134,6 +134,37 @@ def test_run_job_schedules_removal_at_the_deadline_when_the_budget_lasts_longer(
     assert abs((_scheduled_at(lium) - before).total_seconds() - 600) < 5
 
 
+# termination_hours=1, an 8-minute boot, $2/h: which limit ends the pod, in minutes from the rent; the backend as it is
+# (a pending schedule clears termination_hours; otherwise the end is boot + termination_hours at boot)
+@pytest.mark.parametrize("deadline_min, cost_usd, end_min, status, pending", [
+    (180, 100, 68, "timed_out", False),  # termination_hours, counted from pod start
+    (65, 100, 65, "timed_out", False),  # the deadline, later than rent + 1 h but before boot + 1 h
+    (180, 2.2, 66, "budget_exhausted", False),  # the budget, likewise
+    (50, 100, 50, "timed_out", True),  # a deadline before rent + 1 h is surely earlier: scheduled while pending
+])
+def test_run_job_with_termination_hours_after_a_slow_boot(lium, monkeypatch, deadline_min, cost_usd, end_min,
+                                                         status, pending):
+    monkeypatch.setattr(lium, "exec", _exec_raises(TimeoutError("exec timed out")))
+    rented_at = datetime.now(timezone.utc)
+
+    def ready(pod, timeout):
+        booted, sent = _pod(pod["name"]), lium.calls["schedules"]
+        booted.removal_scheduled_at = sent[-1][1] if sent else (
+            rented_at + timedelta(minutes=8, hours=lium.calls["rent"]["termination_hours"])
+        ).isoformat().replace("+00:00", "Z")
+        return booted
+
+    monkeypatch.setattr(lium, "wait_ready", ready)
+    result = lium.run_job(command="sleep 9999", gpu_type="H100", max_cost_usd=cost_usd,
+                          deadline_s=deadline_min * 60, termination_hours=1)
+
+    assert lium.calls["rent"]["termination_hours"] == 1
+    assert len(lium.calls["schedules"]) == (2 if pending else int(end_min != 68))
+    assert result.status == status
+    removal = datetime.fromisoformat(result.removal_scheduled_at.replace("Z", "+00:00"))
+    assert abs((removal - rented_at).total_seconds() - end_min * 60) < 5
+
+
 def test_run_job_schedules_removal_when_the_budget_is_spent_and_reports_budget_exhausted(lium, monkeypatch):
     monkeypatch.setattr(lium, "exec", _exec_raises(TimeoutError("exec timed out")))
     before = datetime.now(timezone.utc)
