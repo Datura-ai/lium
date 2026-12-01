@@ -91,12 +91,16 @@ def test_pack_prefers_the_dockerfiles_own_ignore_file(tmp_path):
 @pytest.mark.parametrize("nested", ["app", "app\nnotes"])
 def test_pack_leaves_out_credential_files_by_default_unless_re_included(tmp_path, nested):
     defaults = [".env", f"{nested}/.env.local", ".git/HEAD", f"{nested}/.ssh/config", ".aws/credentials", "tls.pem",
-                f"{nested}/tls.key", "id_ed25519", f"{nested}/id_rsa", ".netrc", f"{nested}/.npmrc"]
-    kept = [".env.example", f"{nested}/main.py", "id_map.json", f"{nested}/id_map.json", "assets/sample\n01.txt"]
+                f"{nested}/tls.key", "id_ed25519", f"{nested}/id_rsa", ".netrc", f"{nested}/.npmrc",
+                f"{nested}/.env.example.bak", ".env.example\n", f"{nested}/.env.template\n"]
+    kept = [".env.example", f"{nested}/.env.example", f"{nested}/main.py", "id_map.json", f"{nested}/id_map.json",
+            "assets/sample\n01.txt", "assets/run\n02/manifest.json"]
     _tree(tmp_path, {**{name: "x" for name in defaults + kept + ["assets/sample02.txt"]},
-                     ".dockerignore": "!.env.example\nassets/**\n"})
+                     ".dockerignore": "assets/**\nassets/**/manifest.json\n"})
 
-    assert _names(build_context.pack(tmp_path)) == sorted(kept + [".dockerignore", nested, "assets"])
+    assert _names(build_context.pack(tmp_path)) == sorted(kept + [".dockerignore", nested, "assets", "assets/run\n02"])
+    (tmp_path / ".dockerignore").write_text("assets/**\n!tls.pem\n")
+    assert "tls.pem" in _names(build_context.pack(tmp_path))
 
 
 def test_pack_drops_local_owners(tmp_path):

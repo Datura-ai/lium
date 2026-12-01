@@ -237,13 +237,18 @@ def test_on_a_terminal_rm_all_still_asks_and_no_means_no(monkeypatch, every_pod)
     monkeypatch.setattr(rm_module, "Lium", _RecordingLium)
     monkeypatch.setattr(interactive, "stdin_is_terminal", lambda: True)
     questions: list[str] = []
-    monkeypatch.setattr(ui.Confirm, "ask", lambda message, default=False, **_: questions.append(message) or False)
-
-    result = CliRunner().invoke(cli, ["rm", every_pod])
+    with monkeypatch.context() as m:
+        m.setattr(ui.Confirm, "ask", lambda message, default=False, **_: questions.append(message) or False)
+        result = CliRunner().invoke(cli, ["rm", every_pod])
 
     assert result.exit_code == 0, result.output
     assert questions == ["Remove all 2 pods (eager-wolf-aa, brave-otter-11)?"]
     assert _RecordingLium.removed == []
+
+    result = CliRunner().invoke(cli, ["rm", every_pod, "--format", "json"], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert len(json.loads(result.stdout)["removed"]) == 2
+    assert "Remove all 2 pods (eager-wolf-aa, brave-otter-11)?" in result.stderr
 
 
 def test_on_a_terminal_rm_all_with_yes_asks_nothing(monkeypatch):
