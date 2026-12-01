@@ -33,6 +33,7 @@ from lium.provider._routes import (
     EXECUTOR_PODS,
     EXECUTOR_VERIFICATION,
     EXECUTORS,
+    INTRO_PRICE,
     LOGIN_EMAIL,
     LOGIN_FLEXIBLE,
     LOGIN_TOTP,
@@ -75,6 +76,7 @@ from lium.provider.models import (
     ProviderStatus,
     SafeProviderResponse,
     SetEmailPayload,
+    SetIntroPricePayload,
     SetMachineRequestSubscriptionPayload,
     SetMinGpuCountForRentalPayload,
     SetOptInRequest,
@@ -675,6 +677,21 @@ class ProviderClient:
             json_body=payload,
         )
 
+    def set_node_intro_price(
+        self, node_id: str, intro_price_per_gpu: float | None, intro_hours: int | None
+    ) -> dict[str, Any]:
+        """``PUT /executors/{id}/intro-price`` -- both None removes the intro price."""
+        payload = _build_payload(
+            SetIntroPricePayload,
+            hint_for=lambda _e: _INTRO_PRICE_HINT,
+            intro_price_per_gpu=intro_price_per_gpu,
+            intro_hours=intro_hours,
+        )
+        return self._http.put(
+            INTRO_PRICE.format(id=_safe_id(node_id, label="node_id")),
+            json_body=payload,
+        )
+
     def update_node_gpu(
         self, node_id: str, *, gpu_type: str, gpu_count: int
     ) -> dict[str, Any]:
@@ -956,6 +973,11 @@ _NOTICE_PERIOD_FIELD_HINTS = {
     "reason": "reason: at most 500 characters",
     "permanent_removal": "permanent_removal: True for a removal (no period_in_minute)",
 }
+
+
+_INTRO_PRICE_HINT = (
+    "Check intro_price_per_gpu above 0 and intro_hours 24 to 720, given together (both None removes the intro price)"
+)
 
 
 def _notice_period_hint(exc: Exception) -> str | None:
