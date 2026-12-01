@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 DEFAULT_IGNORES = (
-    "**/.env*", "**/.git", "**/.ssh", "**/.aws", "**/*.pem", "**/*.key", "**/id_*", "**/.netrc", "**/.npmrc",
+    "**/.env*", "**/.git", "**/.ssh", "**/.aws", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*", "**/id_dsa*", "**/.netrc", "**/.npmrc",
 )
 
 
