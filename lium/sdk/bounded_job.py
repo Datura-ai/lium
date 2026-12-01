@@ -165,9 +165,12 @@ def run_job(
             budget_at = rented_at + timedelta(hours=max_cost_usd / rented.price_per_hour)
             stop_at = min(deadline_at, budget_at)
         stopped_by = BUDGET_EXHAUSTED if stop_at < deadline_at else TIMED_OUT
-        # the safety net: the pod goes at the earlier limit even when this process does not get to remove it
-        lium.schedule_termination(result.pod_id, termination_time=_iso(stop_at))
-        result.removal_scheduled_at = _iso(stop_at)  # only once acknowledged
+        # the safety net: the pod goes at the earlier limit even when this process does not get to remove it. A
+        # pending schedule clears the rent's termination_hours on the server, so send it only when it is surely the
+        # earlier end; otherwise the server counts termination_hours from pod start and the cutoff waits for boot
+        if stop_at <= rented_at + timedelta(hours=hours):
+            lium.schedule_termination(result.pod_id, termination_time=_iso(stop_at))
+            result.removal_scheduled_at = _iso(stop_at)  # only once acknowledged
 
         def left() -> float:
             return (stop_at - datetime.now(timezone.utc)).total_seconds()
@@ -181,14 +184,15 @@ def run_job(
             result.status = stopped_by if left() <= 1 else BOOT_FAILED
             result.error = "the pod did not become ready in time"
             return result
-        # at boot the server replaces the exact end with boot + termination_hours: stop at the earlier of that end
-        # and the budget/deadline cutoff, and set the cutoff again only when it is the earlier one
+        # with no pending schedule the server set boot + termination_hours at boot: stop at the earlier of that end
+        # and the budget/deadline cutoff, and send the cutoff only when it is the earlier one
         server_end = parse_api_timestamp(pod.removal_scheduled_at)
         if server_end is not None and server_end < stop_at:
             stop_at, stopped_by = server_end, TIMED_OUT
             result.removal_scheduled_at = _iso(stop_at)
         elif left() > 1:
             lium.schedule_termination(result.pod_id, termination_time=_iso(stop_at))
+            result.removal_scheduled_at = _iso(stop_at)
 
         for local, remote in (inputs or {}).items():
             if left() <= 0:

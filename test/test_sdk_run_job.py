@@ -134,60 +134,35 @@ def test_run_job_schedules_removal_at_the_deadline_when_the_budget_lasts_longer(
     assert abs((_scheduled_at(lium) - before).total_seconds() - 600) < 5
 
 
-def _boots_after(lium, monkeypatch, boot_s):
-    """The pod boots ``boot_s`` after the rent; the server then sets its end to boot + termination_hours."""
+# termination_hours=1, an 8-minute boot, $2/h: which limit ends the pod, in minutes from the rent; the backend as it is
+# (a pending schedule clears termination_hours; otherwise the end is boot + termination_hours at boot)
+@pytest.mark.parametrize("deadline_min, cost_usd, end_min, status, pending", [
+    (180, 100, 68, "timed_out", False),  # termination_hours, counted from pod start
+    (65, 100, 65, "timed_out", False),  # the deadline, later than rent + 1 h but before boot + 1 h
+    (180, 2.2, 66, "budget_exhausted", False),  # the budget, likewise
+    (50, 100, 50, "timed_out", True),  # a deadline before rent + 1 h is surely earlier: scheduled while pending
+])
+def test_run_job_with_termination_hours_after_a_slow_boot(lium, monkeypatch, deadline_min, cost_usd, end_min,
+                                                         status, pending):
+    monkeypatch.setattr(lium, "exec", _exec_raises(TimeoutError("exec timed out")))
     rented_at = datetime.now(timezone.utc)
 
     def ready(pod, timeout):
-        booted = _pod(pod["name"])
-        booted.removal_scheduled_at = (
-            rented_at + timedelta(seconds=boot_s, hours=lium.calls["rent"]["termination_hours"])
+        booted, sent = _pod(pod["name"]), lium.calls["schedules"]
+        booted.removal_scheduled_at = sent[-1][1] if sent else (
+            rented_at + timedelta(minutes=8, hours=lium.calls["rent"]["termination_hours"])
         ).isoformat().replace("+00:00", "Z")
         return booted
 
     monkeypatch.setattr(lium, "wait_ready", ready)
-    return rented_at
-
-
-def _command_seconds(lium):
-    (_, timeout), = lium.calls["execs"]
-    return timeout - 30 + 120  # exec's timeout = time left - output_reserve_s (120) + 30
-
-
-def test_run_job_after_a_slow_boot_runs_the_full_termination_hours_from_pod_start(lium, monkeypatch):
-    rented_at = _boots_after(lium, monkeypatch, boot_s=8 * 60)
-
-    result = lium.run_job(command="true", gpu_type="H100", max_cost_usd=100, deadline_s=3 * 3600,
-                          termination_hours=1)
+    result = lium.run_job(command="sleep 9999", gpu_type="H100", max_cost_usd=cost_usd,
+                          deadline_s=deadline_min * 60, termination_hours=1)
 
     assert lium.calls["rent"]["termination_hours"] == 1
-    (_, pending_end), = lium.calls["schedules"]  # the cutoff while pending; the server's end stands after boot
-    assert abs((datetime.fromisoformat(pending_end.replace("Z", "+00:00")) - rented_at).total_seconds() - 3 * 3600) < 5
-    assert abs(_command_seconds(lium) - 68 * 60) < 5
-    assert result.ok
+    assert len(lium.calls["schedules"]) == (2 if pending else int(end_min != 68))
+    assert result.status == status
     removal = datetime.fromisoformat(result.removal_scheduled_at.replace("Z", "+00:00"))
-    assert abs((removal - rented_at).total_seconds() - 68 * 60) < 5
-
-
-def test_run_job_after_a_slow_boot_stops_at_a_deadline_earlier_than_the_termination_hours(lium, monkeypatch):
-    rented_at = _boots_after(lium, monkeypatch, boot_s=8 * 60)
-
-    lium.run_job(command="true", gpu_type="H100", max_cost_usd=100, deadline_s=50 * 60, termination_hours=1)
-
-    assert abs((_scheduled_at(lium) - rented_at).total_seconds() - 50 * 60) < 5
-    assert abs(_command_seconds(lium) - 50 * 60) < 5
-
-
-def test_run_job_after_a_slow_boot_stops_at_a_budget_earlier_than_the_termination_hours(lium, monkeypatch):
-    monkeypatch.setattr(lium, "exec", _exec_raises(TimeoutError("exec timed out")))
-    rented_at = _boots_after(lium, monkeypatch, boot_s=8 * 60)
-
-    # $1 at $2/h lasts 30 minutes
-    result = lium.run_job(command="sleep 9999", gpu_type="H100", max_cost_usd=1, deadline_s=3 * 3600,
-                          termination_hours=1)
-
-    assert abs((_scheduled_at(lium) - rented_at).total_seconds() - 30 * 60) < 5
-    assert result.status == "budget_exhausted"
+    assert abs((removal - rented_at).total_seconds() - end_min * 60) < 5
 
 
 def test_run_job_schedules_removal_when_the_budget_is_spent_and_reports_budget_exhausted(lium, monkeypatch):
