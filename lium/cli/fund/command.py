@@ -20,6 +20,7 @@ from lium.provider.chain_stack import missing_chain_stack_message
 from . import validation
 from .gamma import gamma_fund
 from .actions import (
+    LIUM_FUNDING_ADDRESS,
     LoadWalletAction,
     UnlockColdkeyAction,
     CheckWalletRegistrationAction,
@@ -155,12 +156,8 @@ def _alpha_fund(
     The amount is denominated in USD: ``GET /balance/convert/alpha`` quotes both the
     alpha amount to move and the subnet ``netuid`` to move it on (``requested_netuid``,
     checked against ``GET /balance/alpha/subnets``, or the pay API's
-    primary subnet when none is given), and
-    ``GET /wallet/company/`` supplies the destination coldkey. All three values are
-    resolved from pay-tao-api-v2 ONCE at the top of the flow — never hardcoded — so a
-    rotated netuid/address cannot silently send alpha into a black hole. Any API
-    failure ``raise``s ``LiumError`` (rendered as the JSON envelope under ``--json``)
-    before any on-chain call. Mirrors the TAO flow's wallet-load + registration.
+    primary subnet when none is given). Before wallet unlock, the coldkey returned by
+    ``GET /wallet/company/`` must match ``LIUM_FUNDING_ADDRESS``.
     """
     try:
         import bittensor as bt
@@ -245,6 +242,19 @@ def _alpha_fund(
         if subnet.name:
             subnet_label = f"netuid {requested_netuid}, {subnet.name}"
 
+    credentials = lium._create_transfer_app_credentials()
+    funding_address = ui.load(
+        "Resolving funding address", lambda: lium.company_wallet(credentials[0])
+    )
+    validation.verify_payment_recipient(funding_address, LIUM_FUNDING_ADDRESS)
+    _, fa_err = validation.validate_ss58(funding_address, bt)
+    if fa_err:
+        raise LiumError(f"pay API returned an invalid funding address: {fa_err}")
+    if funding_address == coldkey_ss58:
+        raise LiumError(
+            "pay API returned the caller's own coldkey as the funding address; aborting"
+        )
+
     # Ask for the coldkey password here, outside every spinner — registration and the
     # transfer both sign with it, and a prompt raised under ui.load lands glued to a
     # frozen spinner line, which reads as a hung command.
@@ -256,6 +266,7 @@ def _alpha_fund(
 
     # Register the wallet so the backend can attribute the deposit (mirrors TAO flow).
     reg_ctx = {
+        "credentials": credentials,
         "lium": lium,
         "wallet_address": coldkey_ss58,
         "bt_wallet": bt_wallet,
@@ -266,25 +277,6 @@ def _alpha_fund(
     )
     if not result.ok:
         raise LiumError(f"Failed to register wallet: {result.error}")
-    # app_id comes from the registration's single /tao/create-transfer parse when a
-    # new wallet was registered; otherwise discover it (still exactly one round-trip).
-    app_id = result.data.get("app_id") or lium._discover_app_id(bt_wallet)
-
-    # API-first resolution: destination coldkey first (404-fast, no chain), then the
-    # USD->alpha quote (503-prone). Both hard-fail (LiumError) on any API error.
-    funding_address = ui.load(
-        "Resolving funding address", lambda: lium.company_wallet(app_id)
-    )
-    # The destination is now trusted at runtime (no longer a source-pinned constant),
-    # so validate it before it can become a transfer target: it must be a well-formed
-    # SS58 and must not be the user's own coldkey. Abort (no fallback) otherwise.
-    funding_address, fa_err = validation.validate_ss58(funding_address, bt)
-    if fa_err:
-        raise LiumError(f"pay API returned an invalid funding address: {fa_err}")
-    if funding_address == coldkey_ss58:
-        raise LiumError(
-            "pay API returned the caller's own coldkey as the funding address; aborting"
-        )
     quote = ui.load(
         "Quoting alpha",
         lambda: lium.convert_alpha(usd_amount, netuid=requested_netuid),
