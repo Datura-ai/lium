@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 import requests
 
 from .exceptions import ClusterNotListedError, LiumRateLimitError, LiumServerError, PodStartError
+from .utils import parse_api_timestamp
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .client import Lium
@@ -134,11 +135,8 @@ def run_job(
     # estimate and statement range is anchored to this moment, taken before the rent request
     rented_at = datetime.now(timezone.utc)
     deadline_at = rented_at + timedelta(seconds=deadline_s)
-    # the server keeps the exact end scheduled below over termination_hours, so a caller's own limit
-    # must be in that end too, or the pod would run past it
+    # a caller's own limit goes to the server only, which counts it from pod start (one clock); see the boot step
     termination_hours = rent_kwargs.pop("termination_hours", None)
-    if termination_hours:
-        deadline_at = min(deadline_at, rented_at + timedelta(hours=termination_hours))
     # a per-call suffix even on a caller's name, so only this call's pod can ever match it
     result = JobResult(status=ERROR, name=f"{name or 'job'}-{uuid.uuid4().hex[:8]}")
     stop_at = deadline_at
@@ -183,7 +181,13 @@ def run_job(
             result.status = stopped_by if left() <= 1 else BOOT_FAILED
             result.error = "the pod did not become ready in time"
             return result
-        if left() > 1:  # at boot the server replaces the exact end with boot + termination_hours: set it again
+        # at boot the server replaces the exact end with boot + termination_hours: stop at the earlier of that end
+        # and the budget/deadline cutoff, and set the cutoff again only when it is the earlier one
+        server_end = parse_api_timestamp(pod.removal_scheduled_at)
+        if server_end is not None and server_end < stop_at:
+            stop_at, stopped_by = server_end, TIMED_OUT
+            result.removal_scheduled_at = _iso(stop_at)
+        elif left() > 1:
             lium.schedule_termination(result.pod_id, termination_time=_iso(stop_at))
 
         for local, remote in (inputs or {}).items():

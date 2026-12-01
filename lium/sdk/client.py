@@ -2064,7 +2064,9 @@ class Lium:
             max_download_bytes: Refuse an output file past this size (10 GiB); it is reported
                 in ``missing_outputs``.
             **rent_kwargs: Any other :meth:`rent` constraint (``max_price_per_gpu_hour``,
-                ``template_id``, ``min_vram_gb``, ``country``, ...).
+                ``template_id``, ``min_vram_gb``, ``country``, ...). A ``termination_hours`` is sent
+                with the rent and counted by the server from pod start, as for :meth:`rent`; once the
+                pod runs, the job stops at the earlier of that end and the budget/deadline cutoff.
 
         Returns:
             A :class:`JobResult`: ``status`` is one of ``succeeded``, ``failed``, ``timed_out``,
