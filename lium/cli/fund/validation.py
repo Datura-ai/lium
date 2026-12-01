@@ -2,6 +2,17 @@
 
 import math
 
+from lium.cli.utils import CliFailure
+
+
+def verify_payment_recipient(address: str, expected: str) -> None:
+    if address != expected:
+        raise CliFailure(
+            "untrusted_recipient",
+            f"This CLI version does not trust the address returned by Lium: {address!r}. No payment was signed.",
+            hint="Update the CLI with pip install -U lium.io.",
+        )
+
 
 def validate_amount(amount_str: str) -> tuple[float, str]:
     """Validate a fund amount (TAO or alpha).

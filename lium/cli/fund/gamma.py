@@ -29,6 +29,8 @@ from lium.sdk import Lium, LiumError
 from . import validation
 
 NETUID = 51
+GAMMA_SERVICE = "5FTVrwEpjvpNeKwczFtYjs62GHKKLHLCdqCThtj2unZouKg1"
+GAMMA_SPENDER = "5CksywENMjRzjaCQetV888Yf6ZsPb2kog5MTTxWjwAFCedpR"
 _UNITS = 10**9  # rao per TAO and units per gamma
 SLIPPAGE_BPS = 200  # the mint fails, costing only the fee, if the price moves 2% first
 
@@ -695,11 +697,12 @@ def _fund(
     )
     spendable()  # refuses before the password prompt; checked again after linking
 
+    role, payee = ("service", GAMMA_SERVICE) if spec_493 else ("spender", GAMMA_SPENDER)
     if json_output and not yes:
         raise LiumError("confirmation required: pass --yes")
     if not yes and not ui.confirm(
         f"Mint ~{expected / _UNITS:.2f} gamma (~${expected / _UNITS:.2f}) on SN51 with {tao:.6f} TAO "
-        f"from {coldkey_ss58}? Fails if under {min_out / _UNITS:.2f} gamma at inclusion.",
+        f"from {coldkey_ss58} to {role} {payee}? Fails if under {min_out / _UNITS:.2f} gamma at inclusion.",
         default=False,
     ):
         return
@@ -718,15 +721,15 @@ def _fund(
         "Linking wallet to your Lium account",
         lambda: lium.link_gamma_hotkey(coldkey_ss58, sign_challenge),
     )
+    recipient = link.get(role)
+    if not recipient:
+        raise LiumError(
+            f"Lium did not name a gamma {role}; the server may not support gamma top-ups yet"
+        )
+    validation.verify_payment_recipient(recipient, payee)
     # an Any proxy of the coldkey can spend the deposit meanwhile, with its own nonce: the payment is checked and
     # sized from what the deposit holds now
     held = spendable()
-    payee = link.get("service") if spec_493 else link.get("spender")
-    if not payee:
-        raise LiumError(
-            f"Lium did not name a gamma {'service' if spec_493 else 'spender'}; "
-            "the server may not support gamma top-ups yet"
-        )
 
     params = {
         "hotkey": coldkey_ss58,
@@ -974,7 +977,7 @@ def _fund(
                         "gamma_min": min_out / _UNITS,
                         "gamma_rest_spent": rest_spent / _UNITS,
                         "gamma_rest_pending": rest_pending / _UNITS,
-                        "service" if spec_493 else "spender": payee,
+                        role: payee,
                     },
                 },
                 sort_keys=True,

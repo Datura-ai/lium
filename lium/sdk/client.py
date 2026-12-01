@@ -5629,10 +5629,6 @@ class Lium:
     def _create_transfer_app_credentials(self) -> tuple[str, str]:
         """Read ``(app_id, customer_id)`` from the ``/tao/create-transfer`` redirect.
 
-        This is the single parse both :meth:`add_wallet` and :meth:`_discover_app_id`
-        share, so the alpha flow never issues more than one ``/tao/create-transfer``
-        round-trip.
-
         Like every pay call here it goes to the main Lium API with the caller's own
         key; the pay API's calls go through the backend's ``/tao/pay`` proxy, which
         holds the pay API's key.
@@ -5644,26 +5640,18 @@ class Lium:
         params = parse_qs(urlparse(redirect_url).query)
         return params["app_id"][0], params["customer_id"][0]
 
-    def _discover_app_id(self, bt_wallet: Any = None) -> str:
-        """Resolve the pay-app id without registering a wallet.
-
-        Reuses :meth:`_create_transfer_app_credentials`, so it works identically
-        whether or not the coldkey is already registered. ``bt_wallet`` is accepted
-        for call-site symmetry but unused (the create-transfer parse needs no wallet).
-        """
-        app_id, _ = self._create_transfer_app_credentials()
-        return app_id
-
-    def add_wallet(self, bt_wallet: Any) -> tuple[str, str]:
+    def add_wallet(
+        self, bt_wallet: Any, *, credentials: tuple[str, str] | None = None
+    ) -> tuple[str, str]:
         """Link your wallet to the user account.
 
         Args:
             bt_wallet: Wallet object exposing ``coldkey``/``coldkeypub`` for signing.
+            credentials: App and customer IDs already resolved for this payment.
 
         Returns:
             ``(app_id, customer_id)`` parsed from the ``/tao/create-transfer``
-            redirect. The alpha funding flow reuses them for the company-wallet
-            lookup, so it makes one POST.
+            redirect.
 
         Raises:
             LiumError: If verification or wallet polling fails.
@@ -5673,7 +5661,9 @@ class Lium:
         access_key = token["access_key"]
         challenge = _challenge_bytes(token.get("message", access_key))
         sig = bt_wallet.coldkey.sign(challenge).hex()
-        app_id, stripe_customer_id = self._create_transfer_app_credentials()
+        app_id, stripe_customer_id = (
+            credentials or self._create_transfer_app_credentials()
+        )
 
         verify_response = self._request(
             "POST",

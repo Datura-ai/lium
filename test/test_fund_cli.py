@@ -18,6 +18,7 @@ import lium.sdk as sdk
 from lium.cli.actions import ActionResult
 from lium.cli import balance as balance_module
 from lium.cli.cli import cli
+from lium.cli.fund.actions import LIUM_FUNDING_ADDRESS
 from lium.cli.fund import command as fund_module
 from lium.cli.utils import EXIT_CONFIGURATION_ERROR
 from lium.sdk import AlphaQuote, AlphaSubnet, AlphaSubnets, Config, Lium
@@ -278,10 +279,6 @@ from lium.cli.fund import actions as fund_actions  # noqa: E402
 
 HK = "5HotKeyExampleSS58AddressForTestingAAAAAAAAAAAAAAAAA"
 
-# Distinct from the TAO-path constant so tests prove the alpha destination is
-# sourced from the pay API (/wallet/company/) and not the hardcoded constant.
-FAKE_WALLET_HASH = "5CompanyWalletHashFromPayApiBBBBBBBBBBBBBBBBBBBBBBBBB"
-
 
 class FakeBalance:
     """Minimal alpha-denominated Balance: supports from_tao/set_unit/+/-/</.tao."""
@@ -435,7 +432,7 @@ def _patch_common(
     subtensor,
     valid_ss58=True,
     *,
-    wallet_hash=FAKE_WALLET_HASH,
+    wallet_hash=LIUM_FUNDING_ADDRESS,
     convert_netuids=(51,),
     alpha_per_usd=1.0,
     rate=1.0,
@@ -454,7 +451,7 @@ def _patch_common(
         served per call, last value repeating, so Phase-B drift can be exercised).
       - ``alpha_subnets()`` -> ``AlphaSubnets`` built from ``accepted``.
       - ``company_wallet(app_id)`` -> the funding ``wallet_hash``.
-      - ``_discover_app_id`` -> a fixed app id.
+      - ``_create_transfer_app_credentials`` -> fixed app and customer ids.
     ``record`` (a dict) collects the netuid each quote asked for and every
     ``alpha_subnets`` call, in order, under ``"calls"``.
     """
@@ -467,8 +464,8 @@ def _patch_common(
         def __init__(self):
             self._convert_calls = 0
 
-        def _discover_app_id(self, bt_wallet=None):
-            return "app-123"
+        def _create_transfer_app_credentials(self):
+            return "app-123", "customer-123"
 
         def company_wallet(self, app_id):
             if company_error is not None:
@@ -510,6 +507,8 @@ def _patch_common(
 
     class FakeReg:
         def execute(self, ctx):
+            if events is not None:
+                events.append("register")
             return ActionResult(ok=True, data={"registered": True})
 
     monkeypatch.setattr(fund_module, "Lium", FakeLium)
@@ -528,17 +527,13 @@ def test_alpha_happy_path(monkeypatch):
     assert "Done." in result.output
     assert sub.transfer_called
     kw = sub.transfer_kwargs
-    # Destination comes from /wallet/company/ (the fetched wallet_hash), NOT the
-    # TAO-path constant.
-    assert kw["destination_coldkey_ss58"] == FAKE_WALLET_HASH
+    assert kw["destination_coldkey_ss58"] == LIUM_FUNDING_ADDRESS
     assert kw["hotkey_ss58"] == HK
     assert kw["origin_netuid"] == 51 and kw["destination_netuid"] == 51
     assert kw["amount"].tao == 2.0 and kw["amount"].netuid == 51
 
 
-def test_alpha_unlocks_coldkey_before_any_spinner(monkeypatch):
-    # DAH-2585, alpha path: same invariant as the TAO path — the coldkey password
-    # prompt must be raised before the first spinner freezes on top of it.
+def test_alpha_unlocks_coldkey_outside_spinners_before_registration(monkeypatch):
     events = []
     sub = FakeSubtensor([[_stake(stake=5.0)]], fee=0.01)
     _patch_common(monkeypatch, sub, events=events)
@@ -549,9 +544,11 @@ def test_alpha_unlocks_coldkey_before_any_spinner(monkeypatch):
     )
 
     assert result.exit_code == 0, result.output
-    assert events[0] == "unlock_coldkey"
+    assert _open_spinners_at(events, "unlock_coldkey") == 0
+    assert events.index("unlock_coldkey") < events.index(
+        "ui.load:Checking wallet registration"
+    )
     assert events.count("unlock_coldkey") == 1
-    assert "ui.load:Checking wallet registration" in events
 
 
 def test_alpha_insufficient_free_alpha_aborts(monkeypatch):
@@ -868,7 +865,7 @@ def test_alpha_json_success_envelope(monkeypatch):
     assert tx["usd"] == 2.0
     assert tx["amount_alpha"] == 2.0
     assert tx["rate"] == 1.0
-    assert tx["dest_coldkey"] == FAKE_WALLET_HASH
+    assert tx["dest_coldkey"] == LIUM_FUNDING_ADDRESS
     assert tx["fee_alpha"] == 0.01
     assert tx["fee_modeled"] is True
     assert tx["fee_caveat"] is None
@@ -901,12 +898,7 @@ def test_alpha_amount_rejects_non_finite(monkeypatch):
     assert not sub.transfer_called
 
 
-def test_alpha_decoupled_from_funding_constants():
-    # Replaces test_alpha_dest_equals_tao_dest: the alpha path no longer derives its
-    # destination from the hardcoded constant (it comes from /wallet/company/), and
-    # the hardcoded netuid constant is deleted entirely. The TAO path still uses the
-    # shared funding-address constant.
-    assert not hasattr(fund_actions.ExecuteAlphaTransferAction, "LIUM_FUNDING_ADDRESS")
+def test_funding_constants():
     assert not hasattr(fund_actions, "NETUID")
     assert (
         fund_actions.ExecuteTransferAction.LIUM_FUNDING_ADDRESS
@@ -1133,17 +1125,26 @@ def test_netuid_rejects_negative():
     assert "--netuid" in result.output
 
 
-def test_alpha_dest_from_company_wallet(monkeypatch):
-    custom = "5DistinctCompanyWalletForThisTestCCCCCCCCCCCCCCCCCCC"
-    sub = FakeSubtensor([[_stake(stake=5.0)]], fee=0.01)
-    _patch_common(monkeypatch, sub, wallet_hash=custom)
+@pytest.mark.parametrize(
+    "recipient", ["5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY", "not-an-ss58"]
+)
+@pytest.mark.parametrize("flags", [[], ["--yes"], ["--yes", "--json"]])
+def test_alpha_rejects_untrusted_recipient(monkeypatch, recipient, flags):
+    events = []
+    _patch_common(monkeypatch, None, wallet_hash=recipient, events=events)
+    monkeypatch.setattr(sys.modules["bittensor"], "Subtensor", pytest.fail)
 
     result = CliRunner().invoke(
-        cli, ["fund", "--alpha", "-k", HK, "-w", "default", "-a", "2", "-y"]
+        cli, ["fund", "--alpha", "-k", HK, "-w", "default", "-a", "2", *flags]
     )
 
-    assert result.exit_code == 0, result.output
-    assert sub.transfer_kwargs["destination_coldkey_ss58"] == custom
+    assert result.exit_code != 0
+    assert "does not trust" in result.output
+    assert recipient in result.output and "pip install -U lium.io" in result.output
+    assert "No payment was signed" in " ".join(result.output.split())
+    if "--json" in flags:
+        assert json.loads(result.output)["error"]["code"] == "untrusted_recipient"
+    assert not events
 
 
 def test_alpha_hard_fail_on_503(monkeypatch):
@@ -1205,7 +1206,7 @@ def test_alpha_usd_caveat_in_prompt_output(monkeypatch):
 def test_alpha_shows_destination_before_confirm(monkeypatch):
     # The runtime-resolved destination coldkey must be visible before signing.
     sub = FakeSubtensor([[_stake(stake=5.0)]], fee=0.01)
-    _patch_common(monkeypatch, sub, wallet_hash=FAKE_WALLET_HASH)
+    _patch_common(monkeypatch, sub)
     seen = {}
     monkeypatch.setattr(
         fund_module.ui, "confirm", lambda msg, **k: seen.__setitem__("msg", msg) or False
@@ -1215,31 +1216,17 @@ def test_alpha_shows_destination_before_confirm(monkeypatch):
         cli, ["fund", "--alpha", "-k", HK, "-w", "default", "-a", "2"]
     )
 
-    assert FAKE_WALLET_HASH in result.output  # shown in the display block
-    assert FAKE_WALLET_HASH in seen["msg"]    # and in the confirm prompt
-    assert not sub.transfer_called
-
-
-def test_alpha_invalid_funding_address_aborts(monkeypatch):
-    # The hotkey is a valid SS58 but the API returns a bad funding hash -> abort.
-    bad = "not-an-ss58"
-    sub = FakeSubtensor([[_stake(stake=5.0)]], fee=0.01)
-    _patch_common(
-        monkeypatch, sub, valid_ss58=lambda a: a != bad, wallet_hash=bad
-    )
-
-    result = CliRunner().invoke(
-        cli, ["fund", "--alpha", "-k", HK, "-w", "default", "-a", "2", "-y"]
-    )
-
-    assert "invalid funding address" in result.output.lower()
+    assert LIUM_FUNDING_ADDRESS in result.output
+    assert LIUM_FUNDING_ADDRESS in seen["msg"]
     assert not sub.transfer_called
 
 
 def test_alpha_self_send_funding_address_aborts(monkeypatch):
-    # The API returns the caller's own coldkey as the destination -> abort.
     sub = FakeSubtensor([[_stake(stake=5.0)]], fee=0.01)
-    _patch_common(monkeypatch, sub, wallet_hash="coldkey")  # == loaded coldkey address
+    _patch_common(monkeypatch, sub)
+    wallet = _fake_bt_wallet()
+    wallet.coldkeypub.ss58_address = LIUM_FUNDING_ADDRESS
+    monkeypatch.setattr(sys.modules["bittensor"], "Wallet", lambda name: wallet)
 
     result = CliRunner().invoke(
         cli, ["fund", "--alpha", "-k", HK, "-w", "default", "-a", "2", "-y"]
@@ -1371,10 +1358,10 @@ def test_sdk_company_wallet_returns_hash(monkeypatch):
     def fake_request(method, endpoint, **kwargs):
         captured["endpoint"] = endpoint
         captured["kwargs"] = kwargs
-        return _Resp({"wallet_hash": "5Funding", "id": 1, "created": "now"})
+        return _Resp({"wallet_hash": LIUM_FUNDING_ADDRESS, "id": 1, "created": "now"})
 
     monkeypatch.setattr(lium, "_request", fake_request)
-    assert lium.company_wallet("app-1") == "5Funding"
+    assert lium.company_wallet("app-1") == LIUM_FUNDING_ADDRESS
     assert captured["endpoint"] == "/tao/pay/wallet/company/"
     assert captured["kwargs"]["params"] == {"app_id": "app-1"}
     # sec-audit-1012-4: the backend proxy with the caller's own key, never the pay API with a shared one
@@ -1392,7 +1379,7 @@ def test_sdk_company_wallet_404_propagates(monkeypatch):
         lium.company_wallet("app-1")
 
 
-def test_sdk_discover_app_id_single_create_transfer(monkeypatch):
+def test_sdk_transfer_credentials_single_create_transfer(monkeypatch):
     lium = _sdk_lium()
     calls = []
 
@@ -1404,7 +1391,7 @@ def test_sdk_discover_app_id_single_create_transfer(monkeypatch):
         return _Resp({"url": "https://pay/redirect?app_id=APP&customer_id=CUS"})
 
     monkeypatch.setattr(lium, "_request", fake_request)
-    assert lium._discover_app_id() == "APP"
+    assert lium._create_transfer_app_credentials() == ("APP", "CUS")
     assert calls.count("/tao/create-transfer") == 1
 
 
@@ -1412,8 +1399,9 @@ ACCESS_KEY = "fixture-access-key-" + "k" * 40
 HOTKEY = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
 
 
+@pytest.mark.parametrize("credentials", [None, ("APP", "CUS")])
 @pytest.mark.parametrize("account", [None, "a@b.c", "İnfo.CI@test.com"])
-def test_sdk_add_wallet_signs_the_bind_message_or_legacy_access_key(monkeypatch, account):
+def test_sdk_add_wallet_signs_the_bind_message_or_legacy_access_key(monkeypatch, account, credentials):
     lium = _sdk_lium()
     token = {"access_key": ACCESS_KEY}
     if account is not None:
@@ -1441,11 +1429,11 @@ def test_sdk_add_wallet_signs_the_bind_message_or_legacy_access_key(monkeypatch,
     bt_wallet = Mock()
     bt_wallet.coldkeypub.ss58_address = "coldkey"
     bt_wallet.coldkey.sign.return_value = b"\x01\x02"
-    app_id, customer_id = lium.add_wallet(bt_wallet)
+    app_id, customer_id = lium.add_wallet(bt_wallet, credentials=credentials)
 
     assert app_id == "APP" and customer_id == "CUS"
     bt_wallet.coldkey.sign.assert_called_once_with(token.get("message", ACCESS_KEY).encode("utf-8"))
-    assert calls.count("/tao/create-transfer") == 1
+    assert calls.count("/tao/create-transfer") == (1 if credentials is None else 0)
 
 
 def test_fund_no_alpha_uses_tao_path(monkeypatch):

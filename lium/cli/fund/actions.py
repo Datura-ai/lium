@@ -4,10 +4,6 @@ from typing import Any
 from lium.cli.actions import ActionResult
 from .validation import subtensor_class, wallet_class
 
-# Lium's on-chain funding coldkey for the legacy TAO transfer. The alpha path no
-# longer uses this constant — it resolves the destination coldkey from the pay API
-# at fund time (see ``_alpha_fund``) so a rotated address can never silently send
-# alpha into a black hole.
 LIUM_FUNDING_ADDRESS = "5FqACMtcegZxxopgu1g7TgyrnyD8skurr9QDPLPhxNQzsThe"
 
 
@@ -180,20 +176,11 @@ class CheckWalletRegistrationAction:
 
         needs_registration = wallet_address not in wallet_addresses
 
-        app_id = None
         if needs_registration:
-            # add_wallet returns (app_id, customer_id) parsed from the same
-            # /tao/create-transfer round-trip; the alpha flow reuses app_id so
-            # it never issues a second create-transfer. The TAO flow ignores it.
-            registration = lium.add_wallet(bt_wallet)
-            if registration:
-                app_id = registration[0]
+            lium.add_wallet(bt_wallet, credentials=ctx.get("credentials"))
             time.sleep(2)  # Allow registration to complete
 
-        return ActionResult(
-            ok=True,
-            data={"registered": not needs_registration, "app_id": app_id}
-        )
+        return ActionResult(ok=True, data={"registered": not needs_registration})
 
 
 class ExecuteTransferAction:

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import types
+from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
@@ -15,6 +16,8 @@ from lium.cli.fund import command as fund_module
 from lium.cli.fund import gamma as gamma_module
 from lium.cli.utils import try_lock
 
+SERVICE = "5FTVrwEpjvpNeKwczFtYjs62GHKKLHLCdqCThtj2unZouKg1"
+SPENDER = "5CksywENMjRzjaCQetV888Yf6ZsPb2kog5MTTxWjwAFCedpR"
 GAMMA_PER_TAO = 210_561_193_201  # sim_mint_gamma(51, 1 TAO) on finney, 13 Nov 2026
 LINK_CHALLENGE = b"Link hotkey 5Cold to Lium account 5ae44800-f135-4020-a99a-a60bd13ce858 for SN51 gamma credits at 1796100000"
 
@@ -385,7 +388,17 @@ ERROR_MAP = types.SimpleNamespace(
 )
 
 
-def _run(monkeypatch, args, substrate, calls=None, on_link=None, error_map=ERROR_MAP):
+def _run(
+    monkeypatch,
+    args,
+    substrate,
+    calls=None,
+    on_link=None,
+    error_map=ERROR_MAP,
+    recipients=None,
+):
+    if recipients is None:
+        recipients = {"spender": SPENDER, "service": SERVICE}
     events = []
     coldkey = types.SimpleNamespace(
         sign=lambda m: (events.append(("sign", m)), b"\x01\x02")[1]
@@ -411,12 +424,7 @@ def _run(monkeypatch, args, substrate, calls=None, on_link=None, error_map=ERROR
             events.append(("link", hotkey, sign(LINK_CHALLENGE)))
             if on_link:
                 on_link()
-            return {
-                "hotkey": hotkey,
-                "netuid": 51,
-                "spender": "5Spender",
-                "service": "5Service",
-            }
+            return {"hotkey": hotkey, "netuid": 51, **recipients}
 
     monkeypatch.setattr(fund_module, "LoadWalletAction", FakeLoadWalletAction)
     monkeypatch.setattr(gamma_module, "Lium", FakeLium)
@@ -490,13 +498,51 @@ def test_gamma_links_the_coldkey_and_mints_naming_the_spender(
         "netuid": 51,
         "amount": rao,
         "min_amount_out": expected * 98 // 100,
-        "spender": "5Spender",
+        "spender": SPENDER,
         "daily_spend_cap": None,
     }
     assert (
-        json.loads(result.output.strip().splitlines()[-1])["tx"]["spender"]
-        == "5Spender"
+        json.loads(result.output.strip().splitlines()[-1])["tx"]["spender"] == SPENDER
     )
+
+
+@pytest.mark.parametrize(
+    "chain,compose_method", [(FakeSubstrate, "compose_call"), (FakeV11Subtensor, "compose")]
+)
+@pytest.mark.parametrize(
+    "role,recipient,flags",
+    [
+        ("service", SPENDER, []),
+        ("spender", SERVICE, []),
+        ("service", actions_module.LIUM_FUNDING_ADDRESS, ["--yes"]),
+        ("spender", actions_module.LIUM_FUNDING_ADDRESS, ["--yes", "--json"]),
+        ("service", None, ["--yes"]),
+    ],
+)
+def test_gamma_rejects_recipient(monkeypatch, chain, compose_method, role, recipient, flags):
+    substrate = chain(spec_493=role == "service")
+    compose = Mock(wraps=getattr(substrate, compose_method))
+    monkeypatch.setattr(substrate, compose_method, compose)
+    confirm = Mock(return_value=True)
+    monkeypatch.setattr(gamma_module.ui, "confirm", confirm)
+    args = ["fund", "--gamma", "-w", "w", "-a", "25", *flags]
+    recipients = {role: recipient} if recipient else {}
+    result, events, _ = _run(monkeypatch, args, substrate, recipients=recipients)
+
+    assert result.exit_code != 0
+    if not flags:
+        expected = SERVICE if role == "service" else SPENDER
+        assert f"{role} {expected}" in confirm.call_args.args[0]
+    if recipient is None:
+        assert f"did not name a gamma {role}" in result.output
+    else:
+        assert recipient in result.output and "pip install -U lium.io" in result.output
+        assert "No payment was signed" in " ".join(result.output.split())
+    if "--json" in flags:
+        assert json.loads(result.output)["error"]["code"] == "untrusted_recipient"
+    compose.assert_not_called()
+    assert substrate.nonces == substrate.submissions == []
+    assert events == ["unlock", ("sign", LINK_CHALLENGE), ("link", "5Cold", "0x0102")]
 
 
 def _lost_reply(extrinsic):
@@ -570,10 +616,10 @@ def test_from_runtime_493_one_batch_mints_and_spends_at_the_service(
     )
     assert (spend_fn, spend) == (
         "spend_gamma",
-        {"service": "5Service", "netuid": 51, "amount": min_out + spent_extra},
+        {"service": SERVICE, "netuid": 51, "amount": min_out + spent_extra},
     )
     tx = json.loads(result.output.strip().splitlines()[-1])["tx"]
-    assert (tx["service"], tx["gamma_rest_spent"]) == ("5Service", rest / 10**9)
+    assert (tx["service"], tx["gamma_rest_spent"]) == (SERVICE, rest / 10**9)
     # the margin is spent right after, with the key already unlocked: the whole payment is credited
     assert substrate.submissions[1:] == (
         [
@@ -581,7 +627,7 @@ def test_from_runtime_493_one_batch_mints_and_spends_at_the_service(
                 (
                     "SubtensorModule",
                     "spend_gamma",
-                    {"service": "5Service", "netuid": 51, "amount": rest},
+                    {"service": SERVICE, "netuid": 51, "amount": rest},
                 ),
                 coldkey,
             )
@@ -616,7 +662,7 @@ def test_bittensor_11_on_runtime_493_batches_mint_and_spend(
     assert tag_mint == tag_spend == "composed"
     assert "spender" not in mint
     assert spend == {
-        "service": "5Service",
+        "service": SERVICE,
         "netuid": 51,
         "amount": mint["min_amount_out"] + spent_extra,
     }
@@ -625,7 +671,7 @@ def test_bittensor_11_on_runtime_493_batches_mint_and_spend(
             (
                 "SubtensorModule",
                 "spend_gamma",
-                {"service": "5Service", "netuid": 51, "amount": rest},
+                {"service": SERVICE, "netuid": 51, "amount": rest},
             )
         ]
         if rest
