@@ -16,6 +16,7 @@ from lium.cli.fund import gamma as gamma_module
 from lium.cli.utils import try_lock
 
 GAMMA_PER_TAO = 210_561_193_201  # sim_mint_gamma(51, 1 TAO) on finney, 13 Nov 2026
+LINK_CHALLENGE = b"Link hotkey 5Cold to Lium account 5ae44800-f135-4020-a99a-a60bd13ce858 for SN51 gamma credits at 1796100000"
 
 
 @pytest.fixture(autouse=True)
@@ -407,7 +408,7 @@ def _run(monkeypatch, args, substrate, calls=None, on_link=None, error_map=ERROR
 
     class FakeLium:
         def link_gamma_hotkey(self, hotkey, sign):
-            events.append(("link", hotkey, sign("challenge")))
+            events.append(("link", hotkey, sign(LINK_CHALLENGE)))
             if on_link:
                 on_link()
             return {
@@ -472,7 +473,7 @@ def test_gamma_links_the_coldkey_and_mints_naming_the_spender(
 
     assert result.exit_code == 0, result.output
     # bittensor 11 also signs the payload of the payment it prepared
-    assert events == ["unlock", ("sign", "challenge"), ("link", "5Cold", "0x0102")] + (
+    assert events == ["unlock", ("sign", LINK_CHALLENGE), ("link", "5Cold", "0x0102")] + (
         [] if chain is FakeSubstrate else [("sign", b"payload")]
     )
     (module, function, params), keypair = substrate.submitted
@@ -983,7 +984,7 @@ def test_a_runtime_upgrade_while_linking_refuses_the_payment_before_signing(
     )
     assert substrate.submissions == [] and _record() is None
     assert [
-        e for e in events if e[0] == "sign" and e[1] != "challenge"
+        e for e in events if e[0] == "sign" and e[1] != LINK_CHALLENGE
     ] == []  # only the link was signed
 
 

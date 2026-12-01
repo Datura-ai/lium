@@ -2,7 +2,7 @@
 set -euo pipefail
 
 INSTALL_DIR="${LIUM_INSTALL_DIR:-$HOME/.lium/bin}"
-REPO_SLUG="${LIUM_REPO_SLUG:-Datura-ai/lium-cli}"
+REPO_SLUG="${LIUM_REPO_SLUG:-Datura-ai/lium}"
 RELEASE_BASE="https://github.com/${REPO_SLUG}/releases"
 
 detect_os() {
