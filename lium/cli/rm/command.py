@@ -115,7 +115,7 @@ def human_approved_index_targets(matches: List[TargetMatch], yes: bool = False, 
         return False
 
 
-def human_approved_removing_every_pod(pods: List[PodInfo]) -> bool:
+def human_approved_removing_every_pod(pods: List[PodInfo], on_stderr: bool = False) -> bool:
     """Ask on a terminal before wiping the whole account.
 
     Reached only when a human can answer: the command skips it with ``--yes``,
@@ -123,7 +123,7 @@ def human_approved_removing_every_pod(pods: List[PodInfo]) -> bool:
     """
     listed_huids = ", ".join(pod.huid for pod in pods)
     try:
-        return ui.confirm(f"Remove all {len(pods)} pods ({listed_huids})?", hint="pass --yes to remove every pod without a prompt")
+        return ui.confirm(f"Remove all {len(pods)} pods ({listed_huids})?", hint="pass --yes to remove every pod without a prompt", stderr=on_stderr)
     except EOFError:
         # The terminal went away mid-prompt. No answer is not a yes.
         ui.warning("\nNo answer — nothing removed")
@@ -279,7 +279,8 @@ def rm_command(
             )
         )
 
-    if remove_all and not yes and not human_approved_removing_every_pod(plan.pods):
+    every_pod = remove_all or (targets or "").lower() == "all"  # resolve_targets reads `all` the same way
+    if every_pod and not yes and not human_approved_removing_every_pod(plan.pods, on_stderr=output_format == "json"):
         return
 
     if plan.index_matches and not human_approved_index_targets(

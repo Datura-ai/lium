@@ -16,8 +16,12 @@ import tarfile
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+DEFAULT_IGNORES = (
+    "**/.git", "**/.ssh", "**/.aws", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*", "**/id_dsa*", "**/.netrc", "**/.npmrc",
+)
 
-def _pattern_regex(pattern: str) -> re.Pattern:
+
+def _pattern_regex(pattern: str, *, flags: int = 0) -> re.Pattern:
     out = ""
     i = 0
     while i < len(pattern):
@@ -50,7 +54,7 @@ def _pattern_regex(pattern: str) -> re.Pattern:
         else:
             out += re.escape(char)
         i += 1
-    return re.compile(out)
+    return re.compile(out, flags)
 
 
 def read_dockerignore(context_dir: Path, dockerfile: Optional[Path] = None) -> List[Tuple[bool, re.Pattern]]:
@@ -64,10 +68,11 @@ def read_dockerignore(context_dir: Path, dockerfile: Optional[Path] = None) -> L
         specific = Path(f"{dockerfile}.dockerignore")
         if specific.is_file():
             path = specific
-    if not path.is_file():
-        return []
-    rules = []
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    # left out unless the ignore file re-includes them with `!` (the last matching line wins);
+    # `.env*` keeps files named exactly `.env.example`, `.env.sample` and `.env.template`
+    rules = [(False, re.compile(r"(?s:.*/)?\.env(?!\.(?:example|sample|template)\Z)[^/]*"))]
+    rules += [(False, _pattern_regex(pattern, flags=re.DOTALL)) for pattern in DEFAULT_IGNORES]
+    for raw in path.read_text(encoding="utf-8").splitlines() if path.is_file() else ():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue

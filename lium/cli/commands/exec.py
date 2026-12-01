@@ -5,6 +5,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import shlex
 import sys
 from dataclasses import asdict, dataclass
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Mapping, Optional, Tuple
 
 import click
+from rich.text import Text
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from lium.sdk import Lium, PodInfo, ssh_mux
@@ -49,6 +51,10 @@ PEP668_HINT = (
     "  pip install --break-system-packages <pkg>",
     "  python3 -m venv --system-site-packages /workspace/venv && /workspace/venv/bin/pip install <pkg>",
 )
+
+
+def _error_line(text: str) -> Text:
+    return Text(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text), style=console.theme.get("error"))
 
 
 @dataclass(frozen=True)
@@ -97,7 +103,7 @@ def print_execution_for_a_human(execution: PodExecution, show_pod_header: bool) 
 
     if not execution.succeeded:
         if execution.error:
-            console.error(f"Error: {execution.error}")
+            console.error(_error_line(f"Error: {execution.error}"))
         else:
             console.error(f"Command failed (exit code: {execution.exit_code})")
         if PEP668_MARKER in execution.stderr or PEP668_MARKER in execution.stdout:
@@ -184,7 +190,7 @@ def report_detached_executions(executions: list[DetachedExecution], json_output:
             # hint is a bounded read; a `tail -f` there would never come back.
             console.dim(f"  follow with: lium exec {execution.pod} \"tail -n 200 {execution.log}\"")
         else:
-            console.error(f"Failed to start on {execution.pod}: {execution.error}")
+            console.error(_error_line(f"Failed to start on {execution.pod}: {execution.error}"))
 
 
 def resolve_command_to_run(command: Optional[str], script: Optional[str]) -> str:
