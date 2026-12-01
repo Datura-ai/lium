@@ -9,6 +9,7 @@ import json
 import sys
 import types
 from decimal import Decimal
+from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
@@ -1394,18 +1395,29 @@ def test_sdk_transfer_credentials_single_create_transfer(monkeypatch):
     assert calls.count("/tao/create-transfer") == 1
 
 
+ACCESS_KEY = "fixture-access-key-" + "k" * 40
+HOTKEY = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+
+
 @pytest.mark.parametrize("credentials", [None, ("APP", "CUS")])
-def test_sdk_add_wallet_reuses_transfer_credentials(monkeypatch, credentials):
+@pytest.mark.parametrize("account", [None, "a@b.c", "İnfo.CI@test.com"])
+def test_sdk_add_wallet_signs_the_bind_message_or_legacy_access_key(monkeypatch, account, credentials):
     lium = _sdk_lium()
+    token = {"access_key": ACCESS_KEY}
+    if account is not None:
+        token["message"] = f"Link this wallet to the Lium account {account}.\n\nKey: {ACCESS_KEY}"
     calls = []
 
     def fake_request(method, endpoint, **kwargs):
         calls.append(endpoint)
         if endpoint == "/tao/pay/token/generate":
-            return _Resp({"access_key": "ak"})
+            assert kwargs["params"] == {"readable": "true"}
+            return _Resp(token)
         if endpoint == "/tao/create-transfer":
             return _Resp({"url": "https://pay/redirect?app_id=APP&customer_id=CUS"})
         if endpoint == "/tao/pay/token/verify":
+            assert kwargs["json"]["access_key"] == ACCESS_KEY
+            assert kwargs["json"]["signature"] == "0102"
             return _Resp({"status": "ok"})
         if endpoint == "/users/me":
             return _Resp({"stripe_customer_id": "CUS"})
@@ -1414,16 +1426,13 @@ def test_sdk_add_wallet_reuses_transfer_credentials(monkeypatch, credentials):
         raise AssertionError(f"unexpected endpoint {endpoint}")
 
     monkeypatch.setattr(lium, "_request", fake_request)
-    bt_wallet = types.SimpleNamespace(
-        coldkey=types.SimpleNamespace(
-            sign=lambda b: types.SimpleNamespace(hex=lambda: "sig")
-        ),
-        coldkeypub=types.SimpleNamespace(ss58_address="coldkey"),
-    )
-
+    bt_wallet = Mock()
+    bt_wallet.coldkeypub.ss58_address = "coldkey"
+    bt_wallet.coldkey.sign.return_value = b"\x01\x02"
     app_id, customer_id = lium.add_wallet(bt_wallet, credentials=credentials)
 
     assert app_id == "APP" and customer_id == "CUS"
+    bt_wallet.coldkey.sign.assert_called_once_with(token.get("message", ACCESS_KEY).encode("utf-8"))
     assert calls.count("/tao/create-transfer") == (1 if credentials is None else 0)
 
 
@@ -1455,32 +1464,34 @@ def test_sdk_wallets_without_stripe_customer_is_empty(monkeypatch):
     assert calls == ["/users/me"]
 
 
-def test_sdk_add_wallet_signs_the_readable_message_naming_the_account(monkeypatch):
-    lium = _sdk_lium()
-    signed, sent = [], {}
+@pytest.mark.parametrize("token", [{"message": "", "access_key": ACCESS_KEY}, {"message": None, "access_key": ACCESS_KEY},
+                                   {"access_key": "short"}])
+def test_add_wallet_refuses_invalid_challenge_before_signing_or_posting(token):
+    lium, wallet = _sdk_lium(), Mock()
+    lium._request = Mock(return_value=_Resp(token))
+    with pytest.raises(sdk.LiumError, match="Nothing was signed"):
+        lium.add_wallet(wallet)
+    wallet.coldkey.sign.assert_not_called()
+    lium._request.assert_called_once_with("GET", "/tao/pay/token/generate", params={"readable": "true"})
 
-    def fake_request(method, endpoint, **kwargs):
-        if endpoint == "/tao/pay/token/generate":
-            sent["params"] = kwargs.get("params")
-            return _Resp({"access_key": "ak", "message": "Link this wallet to the Lium account a@b.c.\n\nKey: ak"})
-        if endpoint == "/tao/create-transfer":
-            return _Resp({"url": "https://pay/redirect?app_id=APP&customer_id=CUS"})
-        if endpoint == "/tao/pay/token/verify":
-            assert kwargs["json"]["access_key"] == "ak"
-            return _Resp({"status": "ok"})
-        if endpoint == "/users/me":
-            return _Resp({"stripe_customer_id": "CUS"})
-        if endpoint.startswith("/tao/pay/wallet/available-wallets"):
-            return _Resp([{"wallet_hash": "coldkey"}])
-        raise AssertionError(f"unexpected endpoint {endpoint}")
 
-    monkeypatch.setattr(lium, "_request", fake_request)
-    bt_wallet = types.SimpleNamespace(
-        coldkey=types.SimpleNamespace(sign=lambda b: signed.append(b) or types.SimpleNamespace(hex=lambda: "sig")),
-        coldkeypub=types.SimpleNamespace(ss58_address="coldkey"),
-    )
+@pytest.mark.parametrize("message", ["0x" + "ab" * 32, "a" * 39, "a" * 1025, None,
+                                     *("a" * 40 + c for c in ("\t", "\r", "\x7f", "\0", "\u200b"))])
+def test_gamma_refuses_invalid_challenge_before_signing_or_posting(message):
+    lium, sign = _sdk_lium(), Mock()
+    lium._request = Mock(return_value=_Resp({"message": message}))
+    with pytest.raises(sdk.LiumError, match="Nothing was signed"):
+        lium.link_gamma_hotkey("5Cold", sign)
+    sign.assert_not_called()
+    lium._request.assert_called_once_with("GET", "/gamma/hotkeys/challenge", params={"hotkey": "5Cold"})
 
-    lium.add_wallet(bt_wallet)
 
-    assert sent["params"] == {"readable": "true"}
-    assert signed == [b"Link this wallet to the Lium account a@b.c.\n\nKey: ak"]
+@pytest.mark.parametrize("message", [f"Link hotkey {HOTKEY} to Lium account 5ae44800-f135-4020-a99a-a60bd13ce858 "
+                                     "for SN51 gamma credits at 1796100000", "é" * 40, "é" * 1024])
+def test_gamma_signs_utf8_bytes_and_posts_original_text(message):
+    lium, sign = _sdk_lium(), Mock(return_value="0x0102")
+    lium._request = Mock(return_value=_Resp({"message": message}))
+    lium.link_gamma_hotkey(HOTKEY, sign)
+    sign.assert_called_once_with(message.encode("utf-8"))
+    lium._request.assert_called_with("POST", "/gamma/hotkeys",
+                                     json={"hotkey": HOTKEY, "message": message, "signature": "0x0102"})

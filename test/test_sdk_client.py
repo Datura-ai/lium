@@ -1,4 +1,7 @@
+import subprocess
+import sys
 import warnings
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -30,6 +33,15 @@ class _Forbidden:
 
     def __exit__(self, *exc_info):
         return False
+
+
+def test_frozen_sdk_ignores_working_directory_dotenv(tmp_path):
+    (tmp_path / ".env").write_text("LIUM_BASE_URL=https://file.example/api\n")
+    env = {"HOME": str(tmp_path), "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "LIUM_API_KEY": "test"}
+    script = ("import sys; sys.frozen = True; from lium.sdk import Lium; config = Lium().config; "
+              "print(config.base_url, config.api_key)")
+    output = subprocess.check_output([sys.executable, "-c", script], cwd=tmp_path, env=env, text=True)
+    assert output.strip() == "https://lium.io/api test"
 
 
 def test_client_sets_version_header(monkeypatch):

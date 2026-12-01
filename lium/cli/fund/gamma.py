@@ -714,11 +714,12 @@ def _fund(
         )
     coldkey = bt_wallet.coldkey
 
+    def sign_challenge(message: bytes) -> str:
+        return "0x" + coldkey.sign(message).hex()
+
     link = ui.load(
         "Linking wallet to your Lium account",
-        lambda: lium.link_gamma_hotkey(
-            coldkey_ss58, lambda m: "0x" + coldkey.sign(m).hex()
-        ),
+        lambda: lium.link_gamma_hotkey(coldkey_ss58, sign_challenge),
     )
     recipient = link.get(role)
     if not recipient:
