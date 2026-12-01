@@ -2,6 +2,7 @@
 
 import codecs
 import errno
+import functools
 import getpass
 import hashlib
 import ipaddress
@@ -157,6 +158,18 @@ _POD_ID_SAFE = re.compile(r"[^A-Za-z0-9._-]")
 # "ForwardAgent yes" or "ForwardX11 yes" there never hands the local agent or display to a pod.
 # (The gateway hop runs with -F /dev/null and only relays a TCP stream, so it needs none.)
 OPENSSH_NO_FORWARDING_OPTIONS = ("-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ForwardX11Trusted=no")
+
+_RSYNC_DOWNLOAD_SAFETY = ("--munge-links", "--no-owner", "--no-group", "--no-devices", "--no-specials", "--chmod=u-s,g-s")
+
+
+@functools.cache
+def _rsync_download_safety_options() -> Tuple[str, ...]:
+    # openrsync (stock macOS) and rsync < 3.1 reject some of these: probe once, add them only where accepted
+    try:
+        probe = subprocess.run(["rsync", *_RSYNC_DOWNLOAD_SAFETY, "--version"], capture_output=True)
+    except OSError:
+        return ()
+    return _RSYNC_DOWNLOAD_SAFETY if probe.returncode == 0 else ()
 
 
 def _challenge_bytes(value: object) -> bytes:
@@ -5138,9 +5151,12 @@ class Lium:
         )
         remote_spec = f"{user}@{host}:{remote}"
         endpoints = [remote_spec, local] if download else [local, remote_spec]
+        options = self.rsync_options(bwlimit=bwlimit, exclude=exclude, delete=delete, partial=partial, progress=progress)
+        if download:
+            options = [*options, *_rsync_download_safety_options()]   # after -a, which turns owner/group/devices back on
         cmd = [
             "rsync",
-            *self.rsync_options(bwlimit=bwlimit, exclude=exclude, delete=delete, partial=partial, progress=progress),
+            *options,
             "-e", ssh_cmd,
             *endpoints,
         ]
@@ -5230,7 +5246,8 @@ class Lium:
 
         authorized = False
         try:
-            grant = self.exec(dst_pod, command=self.grant_transfer_key_command(authorized_line))
+            # rsync logs in once, right after the grant: the key only has to outlive that
+            grant = self.exec(dst_pod, command=self.grant_transfer_key_command(authorized_line, self.TRANSFER_TIMEOUT + 60))
             if not grant["success"]:
                 # `flock -w 30` gives up silently (exit 1) when another cp holds the lock
                 detail = grant["stderr"].strip() or f"exit {grant.get('exit_code')} (another copy may hold {self.TRANSFER_KEY_LOCK})"
@@ -5265,7 +5282,7 @@ class Lium:
             ssh_opts = f"ssh -i {key_path} -p {dst_port} {no_forwarding} {host_key_opts} -o LogLevel=ERROR"
             rsync_cmd = (
                 f"rsync {shlex.join(self.rsync_options(bwlimit=bwlimit, exclude=exclude, delete=delete))} "
-                f"-e {shlex.quote(ssh_opts)} {shlex.quote(src_path)} "
+                f"--timeout={self.TRANSFER_TIMEOUT} -e {shlex.quote(ssh_opts)} {shlex.quote(src_path)} "
                 f"{shlex.quote(f'{dst_user}@{dst_host}:{dst_path}')}"
             )
             result = self.exec(src_pod, command=rsync_cmd)
@@ -5293,6 +5310,9 @@ class Lium:
     # The private half of the transfer key travels to the source pod in this variable, over the
     # exec session's stdin (see ``exec(env=...)``): ``ps`` on the pod never shows it.
     TRANSFER_KEY_ENV = "LIUM_CP_PRIVATE_KEY"
+
+    # Seconds without I/O before the source pod's rsync gives up (rsync --timeout).
+    TRANSFER_TIMEOUT = 300
 
     @staticmethod
     def transfer_keypair() -> Tuple[str, str]:
@@ -5339,12 +5359,28 @@ class Lium:
         return f"flock -w 30 {cls.TRANSFER_KEY_LOCK} -c {shlex.quote(command)}"
 
     @classmethod
-    def grant_transfer_key_command(cls, authorized_line: str) -> str:
-        """The remote line that appends ``authorized_line`` to the pod's authorized_keys."""
+    def grant_transfer_key_command(cls, authorized_line: str, expires_in: int) -> str:
+        """The remote line that appends ``authorized_line`` to the pod's authorized_keys.
+
+        The line gets ``restrict`` and, where the pod's sshd is OpenSSH 9.1 or newer, an
+        ``expiry-time`` ``expires_in`` seconds from now on the pod's clock.
+        """
+        # sshd parses the line, so its version decides the options: `restrict` needs OpenSSH 7.2, an expiry-time
+        # ending in Z needs 9.1 (7.7-9.0 refuse the key). An sshd without -V still prints its version in the
+        # usage; a non-root session PATH can leave out the sbin directories it is installed in. The expiry is
+        # taken from the pod's clock, the one sshd checks it against.
+        options = (
+            'case "$(PATH="$PATH:/usr/sbin:/usr/local/sbin:/sbin" sshd -V 2>&1)" in '
+            "*OpenSSH_[1-6].*|*OpenSSH_7.[01][!0-9]*) o=;; "
+            "*OpenSSH_[78].*|*OpenSSH_9.0[!0-9]*) o='restrict ';; "
+            f"*OpenSSH_*) now=$(date +%s) && e=$(date -u -d @$((now+{expires_in})) +%Y%m%d%H%M%SZ 2>/dev/null) "
+            '&& o="restrict,expiry-time=\\"$e\\" " || o=\'restrict \';; '
+            "*) o='restrict ';; esac; "
+        )
         return (
             "mkdir -p ~/.ssh && chmod 700 ~/.ssh && "
             + cls._under_transfer_key_lock(
-                f"echo {shlex.quote(authorized_line)} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+                f'{options}echo "$o"{shlex.quote(authorized_line)} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
             )
         )
 
