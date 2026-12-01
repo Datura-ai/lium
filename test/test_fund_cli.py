@@ -1408,7 +1408,7 @@ def test_sdk_discover_app_id_single_create_transfer(monkeypatch):
     assert calls.count("/tao/create-transfer") == 1
 
 
-ACCESS_KEY = "eyJhbGciOiJIUzI1NiJ9.eyJjdXN0b21lcl9pZCI6IkNVUyJ9.c2lnbmF0dXJl"
+ACCESS_KEY = "fixture-access-key-" + "k" * 40
 HOTKEY = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
 
 
