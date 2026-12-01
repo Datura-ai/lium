@@ -15,6 +15,7 @@ from lium.provider.token_store import (
     CachedToken,
     TokenStore,
     _decode_jwt_exp,
+    portal_origin,
     with_refresh_retry,
 )
 
@@ -47,6 +48,44 @@ def test_save_and_load_round_trip(tmp_token_store: TokenStore) -> None:
     assert reloaded.provider_id == "provider-1"
 
 
+@pytest.mark.parametrize("url, other", [
+    ("https://other.example", "https://other.example:443"),
+    ("https://provider-api.lium.io:0", "https://provider-api.lium.io:0"),
+    ("http://provider-api.lium.io", "http://provider-api.lium.io:80"),
+    ("https://[::1]", "https://[::1]:443"),
+])
+def test_tokens_are_scoped_by_origin(tmp_token_store: TokenStore, url: str, other: str) -> None:
+    origin = portal_origin("https://Provider-API.lium.io/")
+    assert origin == portal_origin("https://provider-api.lium.io:443") == "https://provider-api.lium.io:443"
+    assert portal_origin(url) == other
+    exp = int(time.time()) + 3600
+    saved = tmp_token_store.save("5HK", _make_jwt(exp), origin=origin)
+    assert tmp_token_store.load("5HK", origin=other) is None
+    second = tmp_token_store.save("5HK", _make_jwt(exp + 1), origin=other)
+    assert tmp_token_store.load("5HK", origin=other) == second
+    tmp_token_store.clear("5HK", origin=other)
+    assert tmp_token_store.load("5HK", origin=other) is None
+    assert tmp_token_store.load("5HK") == saved
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_legacy_token_belongs_to_default_origin(tmp_token_store: TokenStore, replace: bool) -> None:
+    exp = int(time.time()) + 3600
+    token = _make_jwt(exp)
+    tmp_token_store.path.write_text(json.dumps({"5HK": {"token": token, "exp": exp}}))
+    other = "https://other.example:443"
+    assert tmp_token_store.load("5HK", origin=other) is None
+    tmp_token_store.clear("5HK", origin=other)
+    assert tmp_token_store.load("5HK") == CachedToken(token=token, exp=exp, hotkey="5HK")
+    if replace:
+        expected = tmp_token_store.save("5HK", _make_jwt(exp + 1))
+    else:
+        tmp_token_store.clear("5HK")
+        expected = None
+    assert "5HK" not in json.loads(tmp_token_store.path.read_text())
+    assert tmp_token_store.load("5HK") == expected
+
+
 def test_load_missing_returns_none(tmp_token_store: TokenStore) -> None:
     assert tmp_token_store.load("5HK") is None
 
@@ -69,10 +108,10 @@ def test_clear_specific_hotkey(tmp_token_store: TokenStore) -> None:
 def test_clear_all(tmp_token_store: TokenStore) -> None:
     exp = int(time.time()) + 3600
     tmp_token_store.save("5HK_A", _make_jwt(exp))
-    tmp_token_store.save("5HK_B", _make_jwt(exp))
+    tmp_token_store.save("5HK_B", _make_jwt(exp), origin="https://other.example:443")
     tmp_token_store.clear()
     assert tmp_token_store.load("5HK_A") is None
-    assert tmp_token_store.load("5HK_B") is None
+    assert tmp_token_store.load("5HK_B", origin="https://other.example:443") is None
 
 
 def test_save_creates_file_with_0600_perms(tmp_token_store: TokenStore) -> None:

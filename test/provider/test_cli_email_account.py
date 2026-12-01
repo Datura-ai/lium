@@ -9,6 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from lium.cli.provider.command import provider_command
+from lium.cli.settings import ConfigManager
 
 ACCOUNT = "acct-7f3a"  # what the portal calls miner_hotkey for a custodied account: an opaque id
 SESSION = pyjwt.encode({"exp": int(time.time()) + 3600}, "k" * 32, algorithm="HS256")
@@ -83,13 +84,60 @@ def test_api_token_from_env_is_the_bearer_and_the_account_comes_from_auth_me(tok
     assert _TokenHTTP.params["/executors"]["miner_hotkey"] == ACCOUNT
 
 
-def test_login_token_saves_it_for_later_commands(token_portal) -> None:
-    saved = CliRunner().invoke(provider_command, ["portal", "login", "--token"], input="lpk_xyz\n")
+@pytest.mark.parametrize("url_source, stored_origin, env_token, expected", [
+    ("group", "https://portal.example:443", None, "lpk_saved"),
+    ("leaf", "https://portal.example:443", None, "lpk_saved"),
+    ("leaf", "https://provider-api.lium.io:443", None, None),
+    ("env", "https://other.example:443", "lpk_env", "lpk_env"),
+    ("config", "https://portal.example:443", None, "lpk_saved"),
+    ("config", None, None, None),
+    ("default", None, None, "lpk_saved"),
+])
+def test_config_token_requires_matching_portal_origin(token_portal, monkeypatch, url_source, stored_origin, env_token, expected) -> None:
+    cfg = ConfigManager()
+    cfg.set("provider.token", "lpk_saved")
+    cfg.set("provider.active", "token")
+    if stored_origin is not None:
+        cfg.set("provider.token_origin", stored_origin)
+    if env_token is not None:
+        monkeypatch.setenv("LIUM_PROVIDER_TOKEN", env_token)
+    url = "https://Portal.Example/"
+    args = ["billing", "list"]
+    if url_source == "group":
+        monkeypatch.setenv("LIUM_PORTAL_URL", "https://other.example")
+        args[:0] = ["--portal-url", url]
+    elif url_source == "leaf":
+        args += ["--portal-url", url]
+    elif url_source == "env":
+        monkeypatch.setenv("LIUM_PORTAL_URL", url)
+    elif url_source == "config":
+        cfg.set("provider.portal_url", url)
+    listed = CliRunner().invoke(provider_command, args)
+    if expected is None:
+        assert listed.exit_code == 1 and "require --hotkey" in listed.output
+        assert token_portal == []
+    else:
+        assert listed.exit_code == 0, listed.output
+        assert token_portal[-1] == ("GET", "/provider-ledger/daily", expected)
+
+
+def test_login_token_saves_it_for_later_commands(token_portal, monkeypatch) -> None:
+    options = ["--portal-url", "https://Portal.Example/"]
+    saved = CliRunner().invoke(provider_command, [*options, "portal", "login", "--token"], input="lpk_xyz\n")
     assert saved.exit_code == 0, saved.output
     assert ACCOUNT in saved.output
-    listed = CliRunner().invoke(provider_command, ["billing", "list"])
+    assert ConfigManager().get_in_section("provider", "token_origin") == "https://portal.example:443"
+    listed = CliRunner().invoke(provider_command, [*options, "billing", "list"])
     assert listed.exit_code == 0, listed.output
     assert token_portal[-1] == ("GET", "/provider-ledger/daily", "lpk_xyz")
+    monkeypatch.setenv("LIUM_PROVIDER_TOKEN", "lpk_env")
+    logged_out = CliRunner().invoke(provider_command, [*options, "portal", "logout"])
+    assert logged_out.exit_code == 0, logged_out.output
+    cfg = ConfigManager()
+    assert cfg.get_in_section("provider", "token_origin") is None
+    assert cfg.get_in_section("provider", "token") is None
+    assert cfg.get_source("provider.token") == "env:LIUM_PROVIDER_TOKEN"
+    assert cfg.get("provider.token") == "lpk_env"
 
 
 def test_no_identity_error_names_both_ways_in(portal) -> None:

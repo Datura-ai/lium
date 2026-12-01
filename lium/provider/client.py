@@ -87,7 +87,12 @@ from lium.provider.models import (
     ValidatorWeight,
 )
 from lium.provider.portal_http import DEFAULT_PORTAL_URL, PortalHTTP
-from lium.provider.token_store import CachedToken, TokenStore, with_refresh_retry
+from lium.provider.token_store import (
+    CachedToken,
+    TokenStore,
+    portal_origin,
+    with_refresh_retry,
+)
 
 logger = logging.getLogger("lium.provider.client")
 
@@ -133,6 +138,7 @@ class ProviderClient:
         # with a token, the account id is read from /auth/me on first use (_safe_hotkey)
         self.account = account if keyless and not self.api_token else None
         self.portal_url = (portal_url or DEFAULT_PORTAL_URL).rstrip("/")
+        self.portal_origin = portal_origin(self.portal_url)
         self._signer: Signer | None = signer
         self._token_store = token_store or TokenStore()
         self._cached_token: CachedToken | None = None
@@ -176,7 +182,7 @@ class ProviderClient:
         signer = self.signer
         if not force:
             cached = with_refresh_retry(
-                lambda: self._token_store.load(signer.ss58_address)
+                lambda: self._token_store.load(signer.ss58_address, origin=self.portal_origin)
             )
             if cached is not None and not self._session_ended(cached):
                 self._cached_token = cached
@@ -193,7 +199,7 @@ class ProviderClient:
                 )
                 return LoginResponse(provider=provider_body, token=cached.token)
             if cached is not None:
-                with_refresh_retry(lambda: self._token_store.clear(signer.ss58_address))
+                with_refresh_retry(lambda: self._token_store.clear(signer.ss58_address, origin=self.portal_origin))
 
         payload = build_login_payload(signer)
         response = _login_response(self._signature_login(payload))
@@ -209,7 +215,7 @@ class ProviderClient:
 
         self._cached_token = with_refresh_retry(
             lambda: self._token_store.save(
-                signer.ss58_address, response.token, provider_id=response.provider.id
+                signer.ss58_address, response.token, provider_id=response.provider.id, origin=self.portal_origin
             )
         )
         return response
@@ -273,7 +279,7 @@ class ProviderClient:
             )
         self.account = response.provider.miner_hotkey
         self._cached_token = with_refresh_retry(
-            lambda: self._token_store.save(self.account, response.token, provider_id=response.provider.id)
+            lambda: self._token_store.save(self.account, response.token, provider_id=response.provider.id, origin=self.portal_origin)
         )
         return response
 
@@ -306,7 +312,7 @@ class ProviderClient:
         except Exception:  # pragma: no cover - defensive
             signer_addr = None
         if signer_addr:
-            with_refresh_retry(lambda: self._token_store.clear(signer_addr))
+            with_refresh_retry(lambda: self._token_store.clear(signer_addr, origin=self.portal_origin))
 
     def whoami(self) -> dict[str, Any]:
         """Call ``GET /auth/me`` and return the raw JSON body.
@@ -507,7 +513,7 @@ class ProviderClient:
             ss58 = self.signer.ss58_address
             provider_id = self._cached_token.provider_id if self._cached_token else None
             self._cached_token = with_refresh_retry(
-                lambda: self._token_store.save(ss58, token, provider_id=provider_id)
+                lambda: self._token_store.save(ss58, token, provider_id=provider_id, origin=self.portal_origin)
             )
         return body
 
@@ -885,7 +891,7 @@ class ProviderClient:
         except Exception:
             return None
         try:
-            cached = with_refresh_retry(lambda: self._token_store.load(ss58))
+            cached = with_refresh_retry(lambda: self._token_store.load(ss58, origin=self.portal_origin))
         except Exception:
             return None
         if cached is None:

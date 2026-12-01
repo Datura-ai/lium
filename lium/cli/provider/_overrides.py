@@ -33,6 +33,10 @@ from typing import Callable, TypeVar
 
 import click
 
+from lium.cli.settings import ConfigManager
+from lium.provider.portal_http import DEFAULT_PORTAL_URL
+from lium.provider.token_store import DEFAULT_PORTAL_ORIGIN, portal_origin
+
 F = TypeVar("F", bound=Callable[..., object])
 
 # (kwarg name on the wrapper, key in ``provider_opts``, is_flag).
@@ -64,6 +68,29 @@ def with_provider_overrides(f: F) -> F:
                     opts[dst] = True
             elif val is not None:
                 opts[dst] = val
+
+        cfg = ConfigManager()
+        opts["portal_url"] = opts.get("portal_url") or cfg.get("provider.portal_url") or DEFAULT_PORTAL_URL
+        account, token = cfg.get("provider.account"), cfg.get("provider.token")
+        if token and cfg.get_source("provider.token") != "env:LIUM_PROVIDER_TOKEN":
+            stored_origin = cfg.get_all().get("provider", {}).get("token_origin", DEFAULT_PORTAL_ORIGIN)
+            if not stored_origin or stored_origin != portal_origin(opts["portal_url"]):
+                token = None
+        active = cfg.get("provider.active")
+        if active == "account" and account:  # an exported token too: the account signed in to last wins
+            token = None
+        elif active == "token" and token:
+            account = None
+        signed_in = (active == "account" and account) or (active == "token" and token)
+        config_hotkey = cfg.get("provider.hotkey")
+        opts.update(
+            coldkey=opts.get("coldkey") or cfg.get("provider.coldkey"),
+            set_aside_hotkey=config_hotkey if signed_in and not opts.get("hotkey") else None,
+            hotkey=opts.get("hotkey") or (None if signed_in else config_hotkey),
+            active=active if signed_in else None,
+            account=account,
+            token=token,
+        )
         return f(*args, **kwargs)
 
     # Apply options bottom-up. Inner-most ``click.option`` calls are
@@ -106,7 +133,6 @@ def with_provider_overrides(f: F) -> F:
         "--portal-url",
         "_override_portal_url",
         default=None,
-        envvar="LIUM_PORTAL_URL",
         hidden=True,
         help="Same as the group --portal-url flag.",
     )(wrapper)

@@ -133,8 +133,7 @@ def _login_token(ctx: click.Context, token: str) -> None:
     except ProviderError as e:
         ctx.exit(emit_error(ctx, e))
         return
-    ConfigManager().set("provider.token", token)
-    ConfigManager().set("provider.active", "token")
+    ConfigManager().set_in_section("provider", "token", token, token_origin=client.portal_origin, active="token")
     render(
         ctx,
         {"provider_id": me.get("provider_id") or me.get("id"), "account": me.get("miner_hotkey"), "token_present": True},
@@ -174,6 +173,8 @@ def logout(ctx: click.Context) -> None:
     if client.api_token or client.account:
         cfg = ConfigManager()
         cfg.unset("provider.token" if client.api_token else "provider.account")  # an exported LIUM_PROVIDER_TOKEN stays set
+        if client.api_token:
+            cfg.unset("provider.token_origin")
         cfg.unset("provider.active")  # back to the configured hotkey, if any
     render(
         ctx,
