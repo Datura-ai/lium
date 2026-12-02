@@ -256,9 +256,10 @@ def run_job(
             if _remove(lium, result.pod_id):
                 result.cleanup = "removed"
             else:
-                # a schedule replaces the rent's termination_hours on the server. With the pod's server end unknown
-                # (it never became ready here) nothing is sent: the server's own termination_hours ends the pod
-                if result.removal_scheduled_at is None and server_end is not None and stop_at > datetime.now(timezone.utc):
+                # a schedule replaces the rent's termination_hours on the server. Before the pod's server end is read
+                # this only retries the schedule sent right after the rent, under the same rule; never another time
+                due = server_end is not None or stop_at <= rented_at + timedelta(hours=hours)
+                if result.removal_scheduled_at is None and due and stop_at > datetime.now(timezone.utc):
                     try:  # idempotent; the job may have failed before the first schedule was acknowledged
                         lium.schedule_termination(result.pod_id, termination_time=_iso(stop_at))
                         result.removal_scheduled_at = _iso(stop_at)
@@ -268,7 +269,7 @@ def run_job(
             ended = datetime.now(timezone.utc)
             if result.cleanup == "scheduled":
                 ended = max(ended, parse_api_timestamp(result.removal_scheduled_at) or stop_at)
-            elif result.cleanup == "unknown" and server_end is None and result.removal_scheduled_at is None:
+            elif result.cleanup == "unknown" and server_end is None:
                 ended = max(ended, rented_at + timedelta(hours=hours))  # the estimate only: the rent's own limit, at least
             result.estimated_cost_usd = round(
                 (result.price_per_hour or 0.0) * (ended - rented_at).total_seconds() / 3600, 6
