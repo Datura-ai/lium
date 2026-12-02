@@ -413,6 +413,78 @@ def test_run_job_delete_that_keeps_failing_leaves_the_scheduled_removal_and_esti
     assert result.cost_usd is None  # the statement's 0.0421 is still accruing, not the final cost
 
 
+@pytest.mark.parametrize("skew_s", [0, 15 * 60])
+def test_run_job_unready_pod_with_a_failed_delete_sends_no_client_clock_schedule(lium, monkeypatch, skew_s):
+    # termination_hours=1, a 3-hour deadline, boot_timeout 5 s: the pod is not ready in time and every DELETE fails. Any
+    # schedule replaces termination_hours on the server, and a time from this machine's clock (15 minutes fast here) can
+    # be later than the server's own end, a paid extension; nothing is sent and the rent's own limit ends the pod
+    lium.calls["delete_fails"] = 99
+    monkeypatch.setattr(lium, "wait_ready", lambda pod, timeout: None)
+    class _Fast(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=skew_s)
+
+    monkeypatch.setattr(bounded_job, "datetime", _Fast)
+
+    r = lium.run_job(command="true", gpu_type="H100", max_cost_usd=100, deadline_s=3 * 3600, boot_timeout=5,
+                     termination_hours=1)
+
+    assert lium.calls["schedules"] == []
+    assert (r.status, r.cleanup, r.removal_scheduled_at) == ("boot_failed", "unknown", None)
+    assert r.estimated_cost_usd == pytest.approx(2.0, abs=0.01)  # at least the rent's own hour, not the deadline
+
+
+@pytest.mark.parametrize("cut", ["error", "interrupt"])
+def test_run_job_a_failed_first_schedule_is_retried_at_the_budget_cutoff(lium, monkeypatch, cut):
+    # a 24-hour deadline at $2/h with a $5 budget: the removal right after the rent (rent + 2.5 h) fails once, the pod is
+    # still deploying so every DELETE fails; the cleanup sends that same cutoff, so the budget still bounds the pod
+    lium.calls["delete_fails"] = 99
+    sent = lium.calls["schedules"]
+
+    def first_fails(pod, termination_time):
+        if not sent:
+            sent.append(None)
+            raise (KeyboardInterrupt() if cut == "interrupt" else RuntimeError("503"))
+        sent.append((pod, termination_time))
+
+    monkeypatch.setattr(lium, "schedule_termination", first_fails)
+    before = datetime.now(timezone.utc)
+    if cut == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            lium.run_job(command="true", gpu_type="H100", max_cost_usd=5, deadline_s=24 * 3600)
+    else:
+        r = lium.run_job(command="true", gpu_type="H100", max_cost_usd=5, deadline_s=24 * 3600)
+        assert (r.status, r.cleanup) == ("error", "scheduled")
+        assert r.estimated_cost_usd == pytest.approx(5.0, abs=0.01)
+    assert len(sent) == 2 and sent[1][0] == "pod-1"
+    at = datetime.fromisoformat(sent[1][1].replace("Z", "+00:00"))
+    assert before + timedelta(hours=2.5) <= at <= datetime.now(timezone.utc) + timedelta(hours=2.5)
+
+
+def test_run_job_fallback_already_past_is_not_sent(lium, monkeypatch):
+    # the job outlived rent + termination_hours before the cleanup: nothing is scheduled (that would clear the server's
+    # own termination_hours end), and the cleanup is not claimed
+    clock = {"now": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)}
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    def slow_unready(pod, timeout):
+        clock["now"] += timedelta(hours=2)
+        return None
+
+    lium.calls["delete_fails"] = 99
+    monkeypatch.setattr(bounded_job, "datetime", _Clock)
+    monkeypatch.setattr(lium, "wait_ready", slow_unready)
+
+    r = lium.run_job(command="true", gpu_type="H100", max_cost_usd=100, deadline_s=3 * 3600, termination_hours=1)
+
+    assert lium.calls["schedules"] == [] and (r.cleanup, r.removal_scheduled_at) == ("unknown", None)
+
+
 def test_run_job_counts_a_slow_rent_response_in_the_budget_and_the_statement(lium, monkeypatch):
     clock = {"now": datetime(2026, 10, 15, 23, 59, 30, tzinfo=timezone.utc)}
 

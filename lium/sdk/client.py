@@ -2087,7 +2087,10 @@ class Lium:
             **rent_kwargs: Any other :meth:`rent` constraint (``max_price_per_gpu_hour``,
                 ``template_id``, ``min_vram_gb``, ``country``, ...). A ``termination_hours`` is sent
                 with the rent and counted by the server from pod start, as for :meth:`rent`; once the
-                pod runs, the job stops at the earlier of that end and the budget/deadline cutoff.
+                pod runs, the job stops at the earlier of that end and the budget/deadline cutoff. If
+                the pod never became ready and its deletion fails, the cleanup only retries the
+                removal sent right after the rent (when the budget/deadline cutoff is the earlier end);
+                otherwise the server's own ``termination_hours`` ends the pod (``cleanup`` is ``"unknown"``).
 
         Returns:
             A :class:`JobResult`: ``status`` is one of ``succeeded``, ``failed``, ``timed_out``,

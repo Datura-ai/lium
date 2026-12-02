@@ -140,6 +140,7 @@ def run_job(
     # a per-call suffix even on a caller's name, so only this call's pod can ever match it
     result = JobResult(status=ERROR, name=f"{name or 'job'}-{uuid.uuid4().hex[:8]}")
     stop_at = deadline_at
+    server_end = None  # the pod's end on the server, read once it is ready
     try:
         try:
             # the server's own removal, sent with the rent: whole hours from boot, so a kill -9 before
@@ -255,7 +256,10 @@ def run_job(
             if _remove(lium, result.pod_id):
                 result.cleanup = "removed"
             else:
-                if result.removal_scheduled_at is None:
+                # a schedule replaces the rent's termination_hours on the server. Before the pod's server end is read
+                # this only retries the schedule sent right after the rent, under the same rule; never another time
+                due = server_end is not None or stop_at <= rented_at + timedelta(hours=hours)
+                if result.removal_scheduled_at is None and due and stop_at > datetime.now(timezone.utc):
                     try:  # idempotent; the job may have failed before the first schedule was acknowledged
                         lium.schedule_termination(result.pod_id, termination_time=_iso(stop_at))
                         result.removal_scheduled_at = _iso(stop_at)
@@ -264,7 +268,9 @@ def run_job(
                 result.cleanup = "scheduled" if result.removal_scheduled_at else "unknown"
             ended = datetime.now(timezone.utc)
             if result.cleanup == "scheduled":
-                ended = max(ended, stop_at)
+                ended = max(ended, parse_api_timestamp(result.removal_scheduled_at) or stop_at)
+            elif result.cleanup == "unknown" and server_end is None:
+                ended = max(ended, rented_at + timedelta(hours=hours))  # the estimate only: the rent's own limit, at least
             result.estimated_cost_usd = round(
                 (result.price_per_hour or 0.0) * (ended - rented_at).total_seconds() / 3600, 6
             )
