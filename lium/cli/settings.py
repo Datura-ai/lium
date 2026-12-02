@@ -150,11 +150,13 @@ class ConfigManager:
         """Read an option from a section whose name itself contains a dot (``[workspace.<name>]``)."""
         return self._config.get(section, option, fallback=None)
 
-    def set_in_section(self, section: str, option: str, value: str) -> None:
-        """Set an option in a section whose name itself contains a dot (``[workspace.<name>]``)."""
+    def set_in_section(self, section: str, option: str, value: str, **options: str) -> None:
+        """Save an option and any extra ``**options`` in the same section in one write."""
         if not self._config.has_section(section):
             self._config.add_section(section)
         self._config.set(section, option, value)
+        for name, setting in options.items():
+            self._config.set(section, name, setting)
         self._save_config()
 
     def sections(self, prefix: str) -> list:

@@ -37,7 +37,6 @@ from lium.cli.provider.queries import (
 )
 from lium.cli.provider.status import status_command
 from lium.cli.provider.sync import sync_command
-from lium.cli.settings import ConfigManager
 from lium.cli.utils import json_output_requested
 from lium.provider.errors import ProviderError
 
@@ -109,34 +108,11 @@ def provider_command(
     registration on SN51 itself is done directly with ``btcli subnet
     register``.
     """
-    # Resolve coldkey/hotkey/portal_url once, here, so every subcommand sees
-    # the same merged view: ``--flag`` → ``LIUM_PROVIDER_*`` env (handled by
-    # Click) → ``[provider]`` section of ``~/.lium/config.ini``. Doing it here
-    # (rather than only in build_client) means early arg checks in
-    # subcommands -- e.g. "portal login requires --hotkey" -- also honour
-    # the config-file fallback.
-    cfg = ConfigManager()
     ctx.ensure_object(dict)
-    # an e-mail account's id (`portal login --email`) and a portal API token (lpk_…: LIUM_PROVIDER_TOKEN or
-    # `portal login --token`); a hotkey given as --hotkey / LIUM_PROVIDER_HOTKEY always wins over both
-    account, token = cfg.get("provider.account"), cfg.get("provider.token")
-    # from config, the identity of the latest `portal login` is the one commands act on (`provider.active`)
-    active = cfg.get("provider.active")
-    if active == "account" and account:  # an exported token too: the account signed in to last wins
-        token = None
-    elif active == "token" and token:
-        account = None
-    signed_in = (active == "account" and account) or (active == "token" and token)
-    config_hotkey = cfg.get("provider.hotkey")
     ctx.obj["provider_opts"] = {
-        "coldkey": coldkey or cfg.get("provider.coldkey"),
-        "hotkey": hotkey or (None if signed_in else config_hotkey),
-        # the configured hotkey a sign-in set aside, and which sign-in: guards name it instead of asking for one
-        "set_aside_hotkey": config_hotkey if signed_in and not hotkey else None,
-        "active": active if signed_in else None,
-        "account": account,
-        "token": token,
-        "portal_url": portal_url or cfg.get("provider.portal_url"),
+        "coldkey": coldkey,
+        "hotkey": hotkey,
+        "portal_url": portal_url,
         "json": json_mode or json_output_requested(),
         "debug": debug,
         "yes": yes_flag,
@@ -146,7 +122,6 @@ def provider_command(
     # Persona gate is invoked from each spend-affecting subcommand instead of
     # here -- otherwise ``lium provider <subcmd> --help`` would prompt before
     # Click could short-circuit on the help flag.
-    del coldkey, hotkey, yes_flag
 
 
 @provider_command.result_callback()

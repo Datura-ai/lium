@@ -1,9 +1,4 @@
-"""Helper to build a ``ProviderClient`` from a Click context (M2).
-
-The flag → env → ``~/.lium/config.ini`` resolution happens once in the
-``provider`` Click group callback, so by the time we reach here the values in
-``ctx.obj["provider_opts"]`` are already merged.
-"""
+"""Helper to build a ``ProviderClient`` from a Click context (M2)."""
 
 from __future__ import annotations
 

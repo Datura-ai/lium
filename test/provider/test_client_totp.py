@@ -115,6 +115,7 @@ def test_login_sends_the_authenticator_code_when_the_portal_asks_for_it(
     fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
 ) -> None:
     token = _make_jwt(int(time.time()) + 3600)
+    tmp_token_store.save(fake_signer.ss58_address, _make_jwt(int(time.time()) + 7200))
     portal = _SequencedPortal(
         [_mfa_challenge_body(fake_signer.ss58_address), _login_response_body(token, fake_signer.ss58_address)]
     )
@@ -125,7 +126,8 @@ def test_login_sends_the_authenticator_code_when_the_portal_asks_for_it(
 
     assert response.token == token
     assert portal.posts[1] == ("/auth/login-totp", {"mfa_token": "challenge-1", "code": "123456"}, False)
-    assert tmp_token_store.load(fake_signer.ss58_address).token == token
+    cached = tmp_token_store.load(fake_signer.ss58_address, origin="https://portal.example.com:443")
+    assert cached is not None and cached.token == token
 
 
 def test_login_without_a_code_source_refuses_an_authenticator_account(
@@ -139,7 +141,7 @@ def test_login_without_a_code_source_refuses_an_authenticator_account(
 
     assert excinfo.value.code == "PORTAL_AUTH_TOTP_REQUIRED"
     assert [path for path, _, _ in portal.posts] == ["/auth/login-flexible"]
-    assert tmp_token_store.load(fake_signer.ss58_address) is None
+    assert tmp_token_store.load(fake_signer.ss58_address, origin="https://portal.example.com:443") is None
 
 
 def test_a_wrong_authenticator_code_is_its_own_error_not_a_forbidden_action(
@@ -160,7 +162,7 @@ def test_a_wrong_authenticator_code_is_its_own_error_not_a_forbidden_action(
         client.login()
 
     assert excinfo.value.code == "PORTAL_AUTH_TOTP_INVALID"
-    assert tmp_token_store.load(fake_signer.ss58_address) is None
+    assert tmp_token_store.load(fake_signer.ss58_address, origin="https://portal.example.com:443") is None
 
 
 def test_email_sign_in_sends_the_authenticator_code_too(
@@ -181,7 +183,8 @@ def test_email_sign_in_sends_the_authenticator_code_too(
 
     assert response.token == token
     assert portal.posts[1] == ("/auth/login-totp", {"mfa_token": "challenge-1", "code": "123456"}, False)
-    assert tmp_token_store.load("acct-1").token == token
+    cached = tmp_token_store.load("acct-1", origin="https://portal.example.com:443")
+    assert cached is not None and cached.token == token
 
 
 def test_set_email_asks_for_a_second_code(

@@ -25,6 +25,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlsplit
 
 import jwt as pyjwt
 
@@ -32,8 +33,25 @@ from lium.provider.errors import (
     PORTAL_AUTH_REFRESH_RACE,
     ProviderError,
 )
+from lium.provider.portal_http import DEFAULT_PORTAL_URL
 
 DEFAULT_TOKEN_PATH = Path.home() / ".lium" / "provider-portal-token.json"
+
+
+def portal_origin(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return ""
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    port = port if port is not None else {"https": 443, "http": 80}.get(parts.scheme)
+    return f"{parts.scheme}://{host}:{port}" if host and port is not None else ""
+
+
+DEFAULT_PORTAL_ORIGIN = portal_origin(DEFAULT_PORTAL_URL)
 
 
 @dataclass(frozen=True)
@@ -52,7 +70,7 @@ class CachedToken:
 
 
 class TokenStore:
-    """JSON file holding ``{hotkey: {token, exp, provider_id}}`` records."""
+    """JSON file holding tokens keyed by portal origin and hotkey."""
 
     def __init__(self, path: Path | str | None = None) -> None:
         self.path = Path(path) if path is not None else DEFAULT_TOKEN_PATH
@@ -60,11 +78,13 @@ class TokenStore:
     # ------------------------------------------------------------------
     # Public API
 
-    def load(self, hotkey: str) -> CachedToken | None:
+    def load(self, hotkey: str, origin: str = DEFAULT_PORTAL_ORIGIN) -> CachedToken | None:
         """Return the cached token for ``hotkey`` if present and not expired."""
         with self._locked():
             data = self._read_all()
-            entry = data.get(hotkey)
+            entry = data.get(f"{origin}/{hotkey}")
+            if not isinstance(entry, dict) or entry.get("origin") != origin:
+                entry = data.get(hotkey) if origin == DEFAULT_PORTAL_ORIGIN and "://" not in hotkey else None
             if not entry:
                 return None
             try:
@@ -82,27 +102,33 @@ class TokenStore:
             return cached
 
     def save(
-        self, hotkey: str, token: str, *, provider_id: str | None = None
+        self, hotkey: str, token: str, *, provider_id: str | None = None, origin: str = DEFAULT_PORTAL_ORIGIN
     ) -> CachedToken:
         """Persist a token; returns the resulting :class:`CachedToken`."""
         exp = _decode_jwt_exp(token)
         with self._locked():
             data = self._read_all()
-            data[hotkey] = {"token": token, "exp": exp, "provider_id": provider_id}
+            if origin == DEFAULT_PORTAL_ORIGIN and "://" not in hotkey:
+                data.pop(hotkey, None)
+            data[f"{origin}/{hotkey}"] = {"token": token, "exp": exp, "provider_id": provider_id, "origin": origin}
             self._write_all(data)
         return CachedToken(token=token, exp=exp, provider_id=provider_id, hotkey=hotkey)
 
-    def clear(self, hotkey: str | None = None) -> None:
-        """Remove ``hotkey`` (or all entries) from the cache."""
+    def clear(self, hotkey: str | None = None, origin: str = DEFAULT_PORTAL_ORIGIN) -> None:
+        """Remove ``hotkey`` for the portal origin, or clear the entire cache."""
         with self._locked():
-            if not self.path.exists():
-                return
             if hotkey is None:
                 self._write_all({})
                 return
             data = self._read_all()
-            if hotkey in data:
-                del data[hotkey]
+            count = len(data)
+            key = f"{origin}/{hotkey}"
+            entry = data.get(key)
+            if isinstance(entry, dict) and entry.get("origin") == origin:
+                del data[key]
+            if origin == DEFAULT_PORTAL_ORIGIN and "://" not in hotkey:
+                data.pop(hotkey, None)
+            if len(data) != count:
                 self._write_all(data)
 
     # ------------------------------------------------------------------
@@ -232,5 +258,6 @@ __all__ = [
     "DEFAULT_TOKEN_PATH",
     "CachedToken",
     "TokenStore",
+    "portal_origin",
     "with_refresh_retry",
 ]
