@@ -165,6 +165,35 @@ def test_a_wrong_authenticator_code_is_its_own_error_not_a_forbidden_action(
     assert tmp_token_store.load(fake_signer.ss58_address, origin="https://portal.example.com:443") is None
 
 
+def test_a_passkey_only_account_is_told_how_to_sign_in_from_the_cli(
+    fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
+) -> None:
+    """The portal refuses a code for an account with passkeys and no authenticator app; the CLI cannot ask for a
+    passkey, so it names the ways that work instead of "wrong code"."""
+
+    class _PasskeyOnlyPortal(_SequencedPortal):
+        def post(self, path: str, *, json_body: dict | None = None, auth: bool = True) -> dict:
+            if path == "/auth/login-totp":
+                self.posts.append((path, json_body or {}, auth))
+                raise ProviderAuthError(
+                    "portal forbade the requested action",
+                    code="PORTAL_FORBIDDEN",
+                    context={"body": {"detail": {"totp": "The authenticator app is off for this account. Use a passkey."}}},
+                )
+            return super().post(path, json_body=json_body, auth=auth)
+
+    portal = _PasskeyOnlyPortal([_mfa_challenge_body(fake_signer.ss58_address)])
+    client = _build_client(portal, tmp_token_store, fake_signer)
+    client.totp_code = lambda: "123456"
+
+    with pytest.raises(ProviderAuthError) as excinfo:
+        client.login()
+
+    assert excinfo.value.code == "PORTAL_AUTH_PASSKEY_ONLY"
+    assert "--token" in str(excinfo.value)
+    assert tmp_token_store.load(fake_signer.ss58_address, origin="https://portal.example.com:443") is None
+
+
 def test_email_sign_in_sends_the_authenticator_code_too(
     fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
 ) -> None:

@@ -61,6 +61,7 @@ from lium.provider.errors import (
     PORTAL_AUTH_EXPIRED,
     PORTAL_AUTH_INVALID,
     PORTAL_AUTH_TOTP_INVALID,
+    PORTAL_AUTH_PASSKEY_ONLY,
     PORTAL_AUTH_TOTP_REQUIRED,
     PORTAL_FORBIDDEN,
     ProviderAuthError,
@@ -256,6 +257,13 @@ class ProviderClient:
             # the portal answers a wrong code with 403, which elsewhere means a refused action
             if e.code != PORTAL_FORBIDDEN:
                 raise
+            if _is_passkey_only(e):
+                raise ProviderAuthError(
+                    "this account signs in with passkeys only, and the CLI cannot ask for a passkey: sign in with "
+                    "`lium provider portal login --token` and a portal API token, or turn on the authenticator app too",
+                    code=PORTAL_AUTH_PASSKEY_ONLY,
+                    context=e.context,
+                ) from e
             raise ProviderAuthError(
                 "wrong or expired authenticator code", code=PORTAL_AUTH_TOTP_INVALID, context=e.context
             ) from e
@@ -1113,3 +1121,14 @@ __all__ = [
     "discord_connected_from_profile",
     "with_discord_eligibility",
 ]
+
+
+# the portal's TOTP_APP_OFF_DETAIL: passkeys on, the authenticator app off
+PASSKEY_ONLY_DETAIL = "The authenticator app is off for this account. Use a passkey."
+
+
+def _is_passkey_only(error: ProviderAuthError) -> bool:
+    body = (error.context or {}).get("body")
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return isinstance(detail, dict) and detail.get("totp") == PASSKEY_ONLY_DETAIL
+

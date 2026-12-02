@@ -153,10 +153,24 @@ def _signed_in(body: dict, ask_code) -> tuple[str | None, str | None]:
         return None, f"two-factor request failed: {e}"
     if response.status_code == 401:
         return None, "login refused: wrong or expired two-factor code"
+    if response.status_code == 409 and _two_factor_detail(response) == PASSKEY_ONLY_DETAIL:
+        return None, (
+            "this account signs in with passkeys only, and the CLI cannot ask for a passkey: "
+            "turn on the authenticator app too in Account Settings on lium.io"
+        )
     if response.status_code >= 400:
         return None, f"two-factor login failed with HTTP {response.status_code}"
     token = _json_object(response).get("token")
     return (token, None) if token else (None, "login returned no session token")
+
+
+# the backend's TOTP_APP_OFF_DETAIL: passkeys on, the authenticator app off
+PASSKEY_ONLY_DETAIL = "The authenticator app is off for this account. Use a passkey."
+
+
+def _two_factor_detail(response) -> str | None:
+    message = _json_object(response).get("message")
+    return message.get("totp") if isinstance(message, dict) else None
 
 
 def session_token(login_path: str, credentials: dict, ask_code=None) -> tuple[str | None, str | None]:
