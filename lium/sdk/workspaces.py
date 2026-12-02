@@ -17,11 +17,6 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 import requests
 
 from .exceptions import LiumAuthError, LiumError, LiumSessionError, LiumTwoFactorRequired
-
-PASSKEY_ONLY = (
-    "This account signs in with passkeys only, and the CLI cannot ask for a passkey: "
-    "turn on the authenticator app too in Account Settings on lium.io"
-)
 from .models import WorkspaceInfo, WorkspaceMember
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -29,6 +24,10 @@ if TYPE_CHECKING:  # pragma: no cover
 
 WORKSPACE_HEADER = "X-Lium-Workspace-Id"
 NOT_ENABLED = "Workspaces are not enabled on this server"
+PASSKEY_ONLY = (
+    "This account signs in with passkeys only, and the CLI cannot ask for a passkey: "
+    "turn on the authenticator app too in Account Settings on lium.io"
+)
 NEEDS_SESSION = (
     "This needs a browser session, not an API key: run `lium workspaces login` "
     "(or set LIUM_SESSION_TOKEN)"
@@ -121,7 +120,9 @@ class WorkspacesClient:
             # 409: the account has passkeys and no authenticator app, so no code can finish this sign-in
             if not str(e).startswith("API error 409"):
                 raise
-            raise LiumSessionError(PASSKEY_ONLY, request_id=e.request_id) from e
+            raise LiumSessionError(
+                PASSKEY_ONLY, hint="Turn on the authenticator app, then run the login again", request_id=e.request_id
+            ) from e
         return self._keep_token(response.json().get("token"))
 
     def _keep_token(self, token: Optional[str]) -> str:
