@@ -928,3 +928,19 @@ def test_two_factor_without_a_terminal_or_code_asks_nothing_and_names_the_flag(h
     text = " ".join(result.output.split())
     assert result.exit_code == 2 and "Input required: Two-factor code" in text and "--totp-code" in text
     assert not any(c.request.url.endswith("/auth/login-totp") for c in responses.calls)
+
+
+@responses.activate
+def test_a_passkey_only_account_is_told_the_cli_cannot_ask_for_a_passkey(home):
+    me()
+    responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    responses.add(responses.POST, f"{API}/auth/login-totp", status=409,
+                  json={"message": {"totp": "The authenticator app is off for this account. Use a passkey."}})
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--code", "000000", "--password-stdin",
+                 input="pw\n")
+
+    assert result.exit_code == EXIT_API_ERROR
+    output = " ".join(result.output.split())
+    assert "passkeys only" in output and "authenticator app" in output
+

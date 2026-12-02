@@ -552,6 +552,20 @@ def test_a_given_code_answers_once_then_a_terminal_is_asked(monkeypatch, stored_
     assert codes == ["123456", "654321"]
 
 
+def test_a_passkey_only_account_is_told_the_cli_cannot_ask_for_a_passkey(monkeypatch, stored_config):
+    app_off = {"message": {"totp": "The authenticator app is off for this account. Use a passkey."}}
+    monkeypatch.setattr(
+        signup_actions.requests, "post",
+        lambda url, **kwargs: FakeResponse(409, app_off) if url.endswith("/auth/login-totp") else FakeResponse(200, CHALLENGE),
+    )
+
+    result = signup_actions.MintBillingKeyAction(
+        email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source("123456")
+    ).execute({})
+
+    assert result.ok is False and "passkeys only" in result.error
+
+
 def test_a_wrong_two_factor_code_is_named_and_no_key_is_kept(monkeypatch, stored_config):
     monkeypatch.setattr(
         signup_actions.requests, "post",
