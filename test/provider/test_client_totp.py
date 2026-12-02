@@ -165,23 +165,24 @@ def test_a_wrong_authenticator_code_is_its_own_error_not_a_forbidden_action(
     assert tmp_token_store.load(fake_signer.ss58_address, origin="https://portal.example.com:443") is None
 
 
-def test_a_passkey_only_account_is_told_how_to_sign_in_from_the_cli(
+class _PasskeyOnlyPortal(_SequencedPortal):
+    """Refuses a code the way the portal does for an account with passkeys and no authenticator app."""
+
+    def post(self, path: str, *, json_body: dict | None = None, auth: bool = True) -> dict:
+        if path == "/auth/login-totp":
+            self.posts.append((path, json_body or {}, auth))
+            raise ProviderAuthError(
+                "portal forbade the requested action",
+                code="PORTAL_FORBIDDEN",
+                context={"body": {"detail": {"totp": "The authenticator app is off for this account. Use a passkey."}}},
+            )
+        return super().post(path, json_body=json_body, auth=auth)
+
+
+def test_a_passkey_only_account_without_a_browser_step_is_told_how_to_sign_in(
     fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
 ) -> None:
-    """The portal refuses a code for an account with passkeys and no authenticator app; the CLI cannot ask for a
-    passkey, so it names the ways that work instead of "wrong code"."""
-
-    class _PasskeyOnlyPortal(_SequencedPortal):
-        def post(self, path: str, *, json_body: dict | None = None, auth: bool = True) -> dict:
-            if path == "/auth/login-totp":
-                self.posts.append((path, json_body or {}, auth))
-                raise ProviderAuthError(
-                    "portal forbade the requested action",
-                    code="PORTAL_FORBIDDEN",
-                    context={"body": {"detail": {"totp": "The authenticator app is off for this account. Use a passkey."}}},
-                )
-            return super().post(path, json_body=json_body, auth=auth)
-
+    """An SDK caller that set no ``confirm_in_browser`` gets the ways that work instead of "wrong code"."""
     portal = _PasskeyOnlyPortal([_mfa_challenge_body(fake_signer.ss58_address)])
     client = _build_client(portal, tmp_token_store, fake_signer)
     client.totp_code = lambda: "123456"
@@ -190,8 +191,155 @@ def test_a_passkey_only_account_is_told_how_to_sign_in_from_the_cli(
         client.login()
 
     assert excinfo.value.code == "PORTAL_AUTH_PASSKEY_ONLY"
-    assert "--token" in str(excinfo.value)
+    assert "browser" in str(excinfo.value) and "--token" in str(excinfo.value)
     assert tmp_token_store.load(fake_signer.ss58_address, origin="https://portal.example.com:443") is None
+
+
+# --- browser second step (DAH-7580) ------------------------------------------------------------------------------
+
+_START = {
+    "session_id": "sess-1",
+    "browser_url": "https://portal.example.com/cli-login/appr-1",
+    "expires_in_seconds": 300,
+    "match_code": "K7QX4M",
+}
+
+
+def _browser_client(
+    portal: _FakePortal, tmp_token_store: TokenStore, fake_signer: LocalKeypairSigner, polls: list[dict]
+) -> tuple[ProviderClient, list]:
+    """A client whose browser step records the start answer and polls ``polls`` in order."""
+    client = _build_client(portal, tmp_token_store, fake_signer)
+    seen: list = []
+
+    def confirm(start: dict, poll: Any) -> dict | None:
+        seen.append(start)
+        while True:
+            answer = poll(start["session_id"])
+            if answer["status"] != "pending":
+                return answer if answer["status"] == "approved" else None
+
+    client.confirm_in_browser = confirm
+    portal.get = lambda path, *, params=None, auth=True: portal.gets.append((path, auth)) or polls.pop(0)  # type: ignore[method-assign]
+    return client, seen
+
+
+def test_no_code_source_confirms_in_the_browser_and_caches_the_approved_token(
+    fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
+) -> None:
+    token = _make_jwt(int(time.time()) + 3600)
+    portal = _SequencedPortal([_mfa_challenge_body(fake_signer.ss58_address), _START])
+    approved = {"status": "approved", **_login_response_body(token, fake_signer.ss58_address)}
+    client, seen = _browser_client(portal, tmp_token_store, fake_signer, [{"status": "pending"}, approved])
+
+    response = client.login()
+
+    assert response.token == token and seen == [_START]
+    path, body, auth = portal.posts[1]
+    assert (path, body["mfa_token"], auth) == ("/auth/cli-login", "challenge-1", False)
+    assert portal.gets == [("/auth/cli-login/poll/sess-1", False)] * 2
+    assert "/auth/login-totp" not in [p for p, _, _ in portal.posts]
+    cached = tmp_token_store.load(fake_signer.ss58_address, origin="https://portal.example.com:443")
+    assert cached is not None and cached.token == token
+
+
+def test_an_empty_code_at_the_prompt_confirms_in_the_browser(
+    fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
+) -> None:
+    token = _make_jwt(int(time.time()) + 3600)
+    portal = _SequencedPortal([_mfa_challenge_body(fake_signer.ss58_address), _START])
+    approved = {"status": "approved", **_login_response_body(token, fake_signer.ss58_address)}
+    client, _ = _browser_client(portal, tmp_token_store, fake_signer, [approved])
+    client.totp_code = lambda: "999999"  # the step-up source; a sign-in asks sign_in_code first
+    client.sign_in_code = lambda: "  "
+
+    assert client.login().token == token
+    assert [p for p, _, _ in portal.posts] == ["/auth/login-flexible", "/auth/cli-login"]
+
+
+def test_a_passkey_only_account_falls_back_to_the_browser(
+    fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
+) -> None:
+    token = _make_jwt(int(time.time()) + 3600)
+    portal = _PasskeyOnlyPortal([_mfa_challenge_body(fake_signer.ss58_address), _START])
+    approved = {"status": "approved", **_login_response_body(token, fake_signer.ss58_address)}
+    client, _ = _browser_client(portal, tmp_token_store, fake_signer, [approved])
+    client.totp_code = lambda: "123456"
+
+    assert client.login().token == token
+    assert [p for p, _, _ in portal.posts] == ["/auth/login-flexible", "/auth/login-totp", "/auth/cli-login"]
+
+
+def test_an_expired_browser_step_says_to_log_in_again(
+    fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
+) -> None:
+    portal = _SequencedPortal([_mfa_challenge_body(fake_signer.ss58_address), _START])
+    client, _ = _browser_client(portal, tmp_token_store, fake_signer, [{"status": "pending"}, {"status": "expired"}])
+
+    with pytest.raises(ProviderAuthError) as excinfo:
+        client.login()
+
+    assert excinfo.value.code == "PORTAL_AUTH_EXPIRED"
+    assert "expired" in str(excinfo.value) and "login again" in str(excinfo.value)
+    assert tmp_token_store.load(fake_signer.ss58_address, origin="https://portal.example.com:443") is None
+
+
+def test_a_given_code_still_signs_in_with_the_code(
+    fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
+) -> None:
+    token = _make_jwt(int(time.time()) + 3600)
+    portal = _SequencedPortal(
+        [_mfa_challenge_body(fake_signer.ss58_address), _login_response_body(token, fake_signer.ss58_address)]
+    )
+    client, seen = _browser_client(portal, tmp_token_store, fake_signer, [])
+    client.totp_code = lambda: "123456"
+
+    assert client.login().token == token
+    assert portal.posts[1] == ("/auth/login-totp", {"mfa_token": "challenge-1", "code": "123456"}, False)
+    assert seen == []
+
+
+def test_the_cli_helper_prints_the_url_and_code_and_polls_every_two_seconds(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from lium.cli.init import auth
+
+    opened: list[str] = []
+    slept: list[float] = []
+    monkeypatch.setattr(auth.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(auth.time, "sleep", slept.append)
+    answers = iter([{"status": "pending"}, {"status": "approved", "token": "t"}])
+
+    assert auth.confirm_in_browser(_START, lambda sid: next(answers)) == {"status": "approved", "token": "t"}
+
+    err = capsys.readouterr().err
+    assert "Confirm this sign-in in your browser: https://portal.example.com/cli-login/appr-1" in err
+    assert "Code: K7QX4M" in err
+    assert opened == [_START["browser_url"]] and slept == [2]
+
+
+def test_the_cli_helper_survives_a_browser_that_cannot_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lium.cli.init import auth
+
+    def _boom(url: str) -> bool:
+        raise RuntimeError("no display")
+
+    monkeypatch.setattr(auth.webbrowser, "open", _boom)
+    assert auth.confirm_in_browser(_START, lambda sid: {"status": "expired"}) is None
+
+
+def test_the_portal_login_command_attaches_the_browser_step_and_other_commands_do_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lium.cli.provider import _client
+    from lium.provider.client import ProviderClient as _Client
+
+    monkeypatch.setattr(_client, "is_interactive", lambda: False)
+    login = _client.attach_totp_code(_Client(portal_url="https://p.example.com", account="a"), None, browser=True)
+    other = _client.attach_totp_code(_Client(portal_url="https://p.example.com", account="a"), None)
+
+    assert login.confirm_in_browser is _client.confirm_in_browser and login.totp_code is None
+    assert other.confirm_in_browser is None
 
 
 def test_email_sign_in_sends_the_authenticator_code_too(

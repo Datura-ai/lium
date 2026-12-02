@@ -14,6 +14,9 @@ LOGIN_EMAIL = "/auth/login-email"
 LOGIN_FLEXIBLE = "/auth/login-flexible"
 # second step for an account with an authenticator app (portal DAH-4455)
 LOGIN_TOTP = "/auth/login-totp"
+# the same second step in a browser page (passkey or code), polled by the CLI (DAH-7580)
+CLI_LOGIN = "/auth/cli-login"
+CLI_LOGIN_POLL = "/auth/cli-login/poll/{session_id}"
 LOGOUT = "/auth/logout"
 ME = "/auth/me"
 DISCORD_OAUTH_URL = "/auth/me/discord/oauth-url"
@@ -70,6 +73,8 @@ __all__ = [
     "EXECUTOR_PODS",
     "EXECUTOR_VERIFICATION",
     "EXECUTORS",
+    "CLI_LOGIN",
+    "CLI_LOGIN_POLL",
     "LOGIN_EMAIL",
     "LOGIN_FLEXIBLE",
     "LOGIN_TOTP",

@@ -32,8 +32,8 @@ def portal_command() -> None:
 @click.option(
     "--totp-code",
     metavar="CODE",
-    help="Authenticator code or recovery code, for an account with an authenticator app "
-    "(asked for in a terminal when omitted).",
+    help="Authenticator code or recovery code, for an account with two-factor sign-in "
+    "(asked for in a terminal when omitted; Enter there, or no terminal, confirms the sign-in in a browser page).",
 )
 @click.option(
     "--email",
@@ -72,7 +72,7 @@ def login(ctx: click.Context, force: bool, totp_code: str | None, email: str | N
             )
         )
 
-    client = build_client(ctx, totp_code)
+    client = build_client(ctx, totp_code, browser=True)
     try:
         response = client.login(force=force)
     except ProviderError as e:
@@ -108,7 +108,9 @@ def _login_email(ctx: click.Context, email: str, totp_code: str | None) -> None:
     password = os.environ.get("LIUM_PROVIDER_PASSWORD") or click.prompt("Password", hide_input=True)
     opts = (ctx.obj or {}).get("provider_opts") or {}
     # the account id is only known after sign-in; the e-mail is a placeholder until then
-    client = attach_totp_code(ProviderClient(portal_url=opts.get("portal_url"), account=email), totp_code)
+    client = attach_totp_code(
+        ProviderClient(portal_url=opts.get("portal_url"), account=email), totp_code, browser=True
+    )
     try:
         response = client.login_email(email, password)
     except ProviderError as e:

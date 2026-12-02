@@ -1,7 +1,11 @@
 import os, sys, time, requests, webbrowser
-from typing import Optional
+from typing import Callable, Optional
+
+import click
 
 from lium.cli import ui
+
+SECOND_STEP_PROMPT = "Authenticator code (or press Enter to confirm in your browser)"
 
 class quiet_fds:
     """Redirect stdout/stderr to /dev/null (silences child processes)."""
@@ -59,3 +63,26 @@ def browser_auth() -> Optional[str]:
         ui.info(f"Opening browser failed. Please, open the page for authentication: {browser_url}")
 
     return poll_auth(session_id)
+
+
+def confirm_in_browser(start: dict, poll: Callable[[str], dict]) -> Optional[dict]:
+    """The second sign-in step in a browser (DAH-7580): `start` is the server's start answer.
+
+    Prints the page and its match code (on stderr, so `--json` output stays clean), tries to open the page,
+    and polls every 2 s. Returns the approved poll answer, or None once the server says expired or time is up.
+    """
+    click.echo(f"Confirm this sign-in in your browser: {start['browser_url']}", err=True)
+    click.echo(f"Code: {start['match_code']}", err=True)
+    try:
+        with quiet_fds():
+            webbrowser.open(start["browser_url"])
+    except Exception:
+        pass  # the printed URL is enough (SSH, no display)
+    deadline = time.monotonic() + start["expires_in_seconds"]
+    while True:
+        answer = poll(start["session_id"])
+        if answer.get("status") == "approved":
+            return answer
+        if answer.get("status") == "expired" or time.monotonic() >= deadline:
+            return None
+        time.sleep(2)

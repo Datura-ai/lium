@@ -918,29 +918,101 @@ def test_a_wrong_two_factor_code_is_refused_as_a_login(home):
     assert "Invalid API key" not in result.output and "[session]" not in config_text(home)
 
 
-@responses.activate
-def test_two_factor_without_a_terminal_or_code_asks_nothing_and_names_the_flag(home):
-    me()
+BROWSER_START = {
+    "session_id": "sess-1",
+    "browser_url": "https://lium.io/cli/confirm/appr-1",
+    "expires_in_seconds": 300,
+    "match_code": "K7QX4M",
+}
+APPROVED = {"status": "approved", "session_token": "eyJ.browser.session"}
+
+
+@pytest.fixture
+def browser(monkeypatch):
+    """The browser second step (DAH-7580) without a browser or real waits; returns the URLs it opened."""
+    opened = []
+    monkeypatch.setattr("lium.cli.init.auth.webbrowser.open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr("lium.cli.init.auth.time.sleep", lambda s: None)
+    return opened
+
+
+def browser_step(*polls):
     responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    responses.add(responses.POST, f"{API}/cli-auth/init", json=BROWSER_START)
+    for answer in polls:
+        responses.add(responses.GET, f"{API}/cli-auth/poll/sess-1", json=answer)
+
+
+def browser_calls():
+    return [c for c in responses.calls if "/cli-auth/" in c.request.url]
+
+
+@responses.activate
+def test_two_factor_without_a_terminal_or_code_confirms_in_the_browser(home, browser):
+    browser_step({"status": "pending"}, APPROVED)
 
     result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n")
 
-    text = " ".join(result.output.split())
-    assert result.exit_code == 2 and "Input required: Two-factor code" in text and "--totp-code" in text
+    assert result.exit_code == 0, result.output
+    assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
+    assert "Confirm this sign-in in your browser: https://lium.io/cli/confirm/appr-1" in result.output
+    assert "Code: K7QX4M" in result.output
+    assert browser == ["https://lium.io/cli/confirm/appr-1"]
+    init, *polls = browser_calls()
+    assert json.loads(init.request.body)["mfa_token"] == "mfa.fixture.token"
+    assert "X-API-KEY" not in init.request.headers and len(polls) == 2
     assert not any(c.request.url.endswith("/auth/login-totp") for c in responses.calls)
 
 
 @responses.activate
-def test_a_passkey_only_account_is_told_the_cli_cannot_ask_for_a_passkey(home):
-    me()
+def test_enter_at_the_code_prompt_confirms_in_the_browser(home, browser, monkeypatch):
+    monkeypatch.setattr("lium.cli.workspaces.command.is_interactive", lambda: True)
+    browser_step(APPROVED)
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Authenticator code (or press Enter to confirm in your browser)" in result.output
+    assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
+    assert not any(c.request.url.endswith("/auth/login-totp") for c in responses.calls)
+
+
+@responses.activate
+def test_a_code_at_the_prompt_still_signs_in_with_the_code(home, browser, monkeypatch):
+    monkeypatch.setattr("lium.cli.workspaces.command.is_interactive", lambda: True)
     responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    responses.add(responses.POST, f"{API}/auth/login-totp", json=fixture("login"))
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n123456\n")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(responses.calls[1].request.body) == {"mfa_token": "mfa.fixture.token", "code": "123456"}
+    assert browser_calls() == [] and browser == []
+
+
+@responses.activate
+def test_a_passkey_only_account_confirms_in_the_browser(home, browser):
+    """login-totp answers 409 for passkeys without the app: the browser page can ask for the passkey."""
+    browser_step(APPROVED)
     responses.add(responses.POST, f"{API}/auth/login-totp", status=409,
                   json={"message": {"totp": "The authenticator app is off for this account. Use a passkey."}})
 
     result = run("workspaces", "login", "--email", "ana@example.com", "--code", "000000", "--password-stdin",
                  input="pw\n")
 
+    assert result.exit_code == 0, result.output
+    assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
+    assert len(browser_calls()) == 2
+
+
+@responses.activate
+def test_an_expired_browser_step_says_to_run_the_login_again(home, browser):
+    browser_step({"status": "pending"}, {"status": "expired"})
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n")
+
     assert result.exit_code == EXIT_API_ERROR
     output = " ".join(result.output.split())
-    assert "passkeys only" in output and "authenticator app" in output
+    assert "browser sign-in expired" in output and "lium workspaces login" in output
+    assert "[session]" not in config_text(home)
 

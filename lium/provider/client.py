@@ -18,11 +18,14 @@ M3 will add the executor lifecycle; M4 the SSH node-install; M5 the AC9 demo.
 from __future__ import annotations
 
 import logging
+import platform
 import re as _re
 import time
 from typing import Any, Callable
 
 from lium.provider._routes import (
+    CLI_LOGIN,
+    CLI_LOGIN_POLL,
     DISCORD_OAUTH_URL,
     ESTIMATED_REWARDS,
     EXECUTOR_BY_ID,
@@ -146,6 +149,11 @@ class ProviderClient:
         # Asked for the authenticator code (or a recovery code) when the portal
         # answers a sign-in with ``mfa_required``; None refuses that sign-in.
         self.totp_code: Callable[[], str] | None = None
+        # Asked instead of ``totp_code`` for a sign-in only: an empty answer means "confirm in the browser".
+        self.sign_in_code: Callable[[], str] | None = None
+        # Runs the browser second step (DAH-7580): gets the ``/auth/cli-login`` answer and a poll function,
+        # returns the approved poll answer or None when it expired. None keeps the code-only sign-in.
+        self.confirm_in_browser: Callable[[dict, Callable[[str], dict]], dict | None] | None = None
         # True once a sign-in of this client needed a code: only such an account is asked again
         # for a step-up (`set_email`), so an account without an authenticator is never prompted.
         self._totp_in_use = False
@@ -235,8 +243,9 @@ class ProviderClient:
             raise ProviderAuthError(str(detail["miner"]), code=HOTKEY_NOT_REGISTERED, context=e.context) from e
 
     def _finish_totp_sign_in(self, response: LoginResponse) -> LoginResponse:
-        """Send the authenticator code for a sign-in the portal answered with ``mfa_required``."""
-        if self.totp_code is None:
+        """Finish a sign-in the portal answered with ``mfa_required``: the authenticator code, or the browser step."""
+        ask = self.sign_in_code or self.totp_code
+        if ask is None and self.confirm_in_browser is None:
             raise ProviderAuthError(
                 "this account has an authenticator app: pass --totp-code, or run "
                 "`lium provider portal login` in a terminal to be asked for the code",
@@ -248,7 +257,10 @@ class ProviderClient:
                 code=PORTAL_AUTH_INVALID,
                 context={"provider_id": response.provider.id},
             )
-        totp_payload = {"mfa_token": response.mfa_token, "code": self.totp_code().strip()}
+        code = ask().strip() if ask else ""
+        if not code:
+            return self._browser_sign_in(response.mfa_token)
+        totp_payload = {"mfa_token": response.mfa_token, "code": code}
         try:
             return _login_response(
                 self._http.post(LOGIN_TOTP, json_body=totp_payload, auth=False)
@@ -257,16 +269,34 @@ class ProviderClient:
             # the portal answers a wrong code with 403, which elsewhere means a refused action
             if e.code != PORTAL_FORBIDDEN:
                 raise
-            if _is_passkey_only(e):
+            if not _is_passkey_only(e):
                 raise ProviderAuthError(
-                    "this account signs in with passkeys only, and the CLI cannot ask for a passkey: sign in with "
-                    "`lium provider portal login --token` and a portal API token, or turn on the authenticator app too",
+                    "wrong or expired authenticator code", code=PORTAL_AUTH_TOTP_INVALID, context=e.context
+                ) from e
+            if self.confirm_in_browser is None:
+                raise ProviderAuthError(
+                    "this account signs in with passkeys only: run `lium provider portal login` to confirm the "
+                    "sign-in in a browser, or use `lium provider portal login --token` and a portal API token",
                     code=PORTAL_AUTH_PASSKEY_ONLY,
                     context=e.context,
                 ) from e
+            return self._browser_sign_in(response.mfa_token)
+
+    def _browser_sign_in(self, mfa_token: str) -> LoginResponse:
+        """The second step in a browser page: ``/auth/cli-login``, then poll until approved (DAH-7580)."""
+        if self.confirm_in_browser is None:
+            raise ProviderAuthError("an empty authenticator code", code=PORTAL_AUTH_TOTP_INVALID)
+        start = self._http.post(
+            CLI_LOGIN, json_body={"mfa_token": mfa_token, "device_name": platform.node() or None}, auth=False
+        )
+        answer = self.confirm_in_browser(
+            start, lambda session_id: self._http.get(CLI_LOGIN_POLL.format(session_id=session_id), auth=False)
+        )
+        if answer is None:
             raise ProviderAuthError(
-                "wrong or expired authenticator code", code=PORTAL_AUTH_TOTP_INVALID, context=e.context
-            ) from e
+                "the browser sign-in expired or was already used: run the login again", code=PORTAL_AUTH_EXPIRED
+            )
+        return _login_response(answer)
 
     def login_email(self, email: str, password: str) -> LoginResponse:
         """``POST /auth/login-email``: sign in to an account made with e-mail (no key of its own).
