@@ -2075,8 +2075,8 @@ class Lium:
                 ``template_id``, ``min_vram_gb``, ``country``, ...). A ``termination_hours`` is sent
                 with the rent and counted by the server from pod start, as for :meth:`rent`; once the
                 pod runs, the job stops at the earlier of that end and the budget/deadline cutoff. If
-                the pod never became ready and its deletion fails, the removal scheduled instead is no
-                later than the rent plus ``termination_hours``.
+                the pod never became ready and its deletion fails, no removal is scheduled in its
+                place: the server's own ``termination_hours`` ends the pod (``cleanup`` is ``"unknown"``).
 
         Returns:
             A :class:`JobResult`: ``status`` is one of ``succeeded``, ``failed``, ``timed_out``,

@@ -413,22 +413,26 @@ def test_run_job_delete_that_keeps_failing_leaves_the_scheduled_removal_and_esti
     assert result.cost_usd is None  # the statement's 0.0421 is still accruing, not the final cost
 
 
-def test_run_job_unready_pod_with_a_failed_delete_is_not_scheduled_past_termination_hours(lium, monkeypatch):
-    # termination_hours=1, a 3-hour deadline, boot_timeout 5 s: the pod is not ready in time and every DELETE fails. A
-    # schedule at the deadline would clear termination_hours on the server, so a pod booting 8 minutes after the rent got
-    # nearly 3 hours instead of 1; the fallback is capped at rent + termination_hours
+@pytest.mark.parametrize("skew_s", [0, 15 * 60])
+def test_run_job_unready_pod_with_a_failed_delete_sends_no_client_clock_schedule(lium, monkeypatch, skew_s):
+    # termination_hours=1, a 3-hour deadline, boot_timeout 5 s: the pod is not ready in time and every DELETE fails. Any
+    # schedule replaces termination_hours on the server, and a time from this machine's clock (15 minutes fast here) can
+    # be later than the server's own end, a paid extension; nothing is sent and the rent's own limit ends the pod
     lium.calls["delete_fails"] = 99
     monkeypatch.setattr(lium, "wait_ready", lambda pod, timeout: None)
-    rented_at = datetime.now(timezone.utc)
+    class _Fast(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=skew_s)
+
+    monkeypatch.setattr(bounded_job, "datetime", _Fast)
 
     r = lium.run_job(command="true", gpu_type="H100", max_cost_usd=100, deadline_s=3 * 3600, boot_timeout=5,
                      termination_hours=1)
 
-    (pod_id, when), = lium.calls["schedules"]
-    removal = datetime.fromisoformat(when.replace("Z", "+00:00"))
-    assert pod_id == "pod-1" and abs((removal - rented_at).total_seconds() - 3600) < 5
-    assert (r.status, r.cleanup, r.removal_scheduled_at) == ("boot_failed", "scheduled", when)
-    assert r.estimated_cost_usd == pytest.approx(2.0, abs=0.01)  # billed until that removal, not the deadline
+    assert lium.calls["schedules"] == []
+    assert (r.status, r.cleanup, r.removal_scheduled_at) == ("boot_failed", "unknown", None)
+    assert r.estimated_cost_usd == pytest.approx(2.0, abs=0.01)  # at least the rent's own hour, not the deadline
 
 
 def test_run_job_fallback_already_past_is_not_sent(lium, monkeypatch):
