@@ -6,12 +6,15 @@ long transfer needs, and `Lium.cp` / `lium cp` move data straight from one pod
 to another, granting and revoking a one-off key around the copy.
 """
 
+import functools
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
 import warnings
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +32,13 @@ from lium.cli.utils import (
     EXIT_SSH_ERROR,
 )
 from lium.sdk import Config, Lium, LiumError, PodInfo
+from lium.sdk import client as client_module
+from lium.sdk.client import _RSYNC_DOWNLOAD_SAFETY
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rsync_probe(monkeypatch):
+    monkeypatch.setattr(client_module, "_rsync_download_safety_options", functools.cache(client_module._rsync_download_safety_options.__wrapped__))
 
 
 def _pod(pod_id: str = "pod-1", name: str = "dev", huid: str = "swift-fox-c8", host: str = "1.2.3.4", port: int = 20299) -> PodInfo:
@@ -116,7 +126,35 @@ def test_rsync_download_reverses_the_endpoints(monkeypatch):
 
     _RecordingLium().rsync(SRC, local="./out", remote="/workspace/out/", download=True)
 
-    assert calls[0][0][-2:] == ["root@1.2.3.4:/workspace/out/", "./out"]
+    assert calls[-1][0][-2:] == ["root@1.2.3.4:/workspace/out/", "./out"]
+
+
+@pytest.mark.parametrize("probe", [0, 1, FileNotFoundError])
+def test_rsync_download_adds_the_safety_flags_only_where_the_local_rsync_accepts_them(monkeypatch, probe):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if "--version" in cmd and probe is FileNotFoundError:
+            raise FileNotFoundError("rsync")
+        return SimpleNamespace(returncode=probe if "--version" in cmd else 0, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    client = _RecordingLium()
+    with pytest.raises(ValueError, match="bwlimit"):
+        client.rsync(SRC, local="./out", remote="/b", download=True, bwlimit=0)
+    assert calls == [], "an invalid call runs no probe"
+
+    client.rsync(SRC, local="./a", remote="/b")
+    assert not any("--version" in c for c in calls), "an upload runs no probe"
+    client.rsync(SRC, local="./out", remote="/b", download=True)
+    client.rsync(SRC, local="./out", remote="/b", download=True)
+
+    assert [c for c in calls if "--version" in c] == [["rsync", *_RSYNC_DOWNLOAD_SAFETY, "--version"]]
+    added = set(_RSYNC_DOWNLOAD_SAFETY) if probe == 0 else set()
+    upload, *downloads = [c for c in calls if "--version" not in c]
+    assert not set(_RSYNC_DOWNLOAD_SAFETY) & set(upload)
+    assert len(downloads) == 2 and all(set(_RSYNC_DOWNLOAD_SAFETY) & set(c) == added for c in downloads)
 
 
 def test_rsync_progress_streams_to_the_terminal(monkeypatch):
@@ -212,7 +250,7 @@ def test_cp_grants_a_one_off_key_copies_and_revokes_it(dst_pinned):
     private_key = client.envs[0][Lium.TRANSFER_KEY_ENV]
     assert private_key.startswith("-----BEGIN OPENSSH PRIVATE KEY-----") and private_key not in place_key
     public_key = _public_key_of(private_key)
-    assert f"echo '{public_key} lium-cp-" in _under_lock(grant) and ">> ~/.ssh/authorized_keys" in grant
+    assert f"echo \"$o\"'{public_key} lium-cp-" in _under_lock(grant) and ">> ~/.ssh/authorized_keys" in grant
     # the source verifies the destination with the key this client pinned, never with accept-anything
     key_path = re.search(r"/tmp/lium-cp-[0-9a-f]{12}", place_key).group(0)
     assert DST_PIN in pin_copy and f"> {key_path}.known_hosts" in pin_copy
@@ -265,8 +303,54 @@ def test_cp_authorises_only_the_key_this_client_made_whatever_the_source_prints(
     assert "ssh-keygen" not in " ".join(c for _, c in client.sent), "no key is made on the source pod"
     public_key = _public_key_of(client.envs[0][Lium.TRANSFER_KEY_ENV])
     marker = re.search(r"lium-cp-[0-9a-f]{12}", grant).group(0)
-    assert f"echo '{public_key} {marker}' >> ~/.ssh/authorized_keys" in _under_lock(grant)
+    assert f"echo \"$o\"'{public_key} {marker}' >> ~/.ssh/authorized_keys" in _under_lock(grant)
     assert " " not in public_key.split(" ", 1)[1] and "\\" not in public_key, "one key, no shell escapes"
+
+
+@pytest.mark.skipif(not shutil.which("flock"), reason="the grant runs under util-linux flock")
+@pytest.mark.parametrize("sshd_version, prefix, setup", [
+    ("OpenSSH_9.6p1 Ubuntu-3ubuntu13.5, OpenSSL 3.0.13 30 Jan 2024", r'restrict,expiry-time="(\d{14})Z" ', "path"),
+    ("OpenSSH_8.9p1 Ubuntu-3ubuntu0.10, OpenSSL 3.0.2 15 Mar 2022", "restrict ", "path"),
+    ("unknown option -- V\nOpenSSH_7.1p2, OpenSSL 1.0.2g\nusage: sshd [-46DdeiqTt]", "", "path"),
+    (None, "restrict ", "path"),
+    ("OpenSSH_9.6p1", r'restrict,expiry-time="(\d{14})Z" ', "sshd-outside-session-path"),
+    ("OpenSSH_9.6p1", "restrict ", "clock-read-fails"),
+])
+def test_cp_grant_limits_the_key_to_what_the_destination_sshd_parses(dst_pinned, tmp_path, sshd_version, prefix, setup):
+    client = _cp_client()
+    client.cp(SRC, "/a", DST, "/b")
+    grant = next(c for pod, c in client.sent if pod == DST.huid and ">> ~/.ssh/authorized_keys" in c)
+    revoke = next(c for _, c in client.sent if "grep -vF" in c)
+    copy = next(c for _, c in client.sent if c.startswith("rsync"))
+    assert f" --timeout={Lium.TRANSFER_TIMEOUT} -e " in copy
+
+    bin_dir, sbin_dir = tmp_path / "bin", tmp_path / "sbin"
+    for directory in (bin_dir, sbin_dir):
+        directory.mkdir()
+    scripts = {}
+    if sshd_version:
+        sshd = (sbin_dir if setup == "sshd-outside-session-path" else bin_dir) / "sshd"
+        scripts[sshd] = f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(sshd_version)} >&2\nexit 1\n"
+    if setup == "clock-read-fails":
+        scripts[bin_dir / "date"] = '#!/bin/sh\n[ "$1" != +%s ] || exit 1\nexec /bin/date "$@"\n'
+    for script, text in scripts.items():
+        script.write_text(text)
+        script.chmod(0o755)
+    assert ":/usr/sbin:/usr/local/sbin:/sbin" in grant
+    grant = grant.replace(":/usr/sbin:/usr/local/sbin:/sbin", f":{sbin_dir}")
+    env = {"HOME": str(tmp_path), "PATH": f"{bin_dir}:/usr/bin:/bin", "SHELL": "/bin/sh"}
+    subprocess.run(grant, shell=True, env=env, check=True)
+    keys = tmp_path / ".ssh" / "authorized_keys"
+    marker = re.search(r"lium-cp-[0-9a-f]{12}", grant).group(0)
+    line = re.fullmatch(prefix + re.escape(f"{_public_key_of(client.envs[0][Lium.TRANSFER_KEY_ENV])} {marker}\n"), keys.read_text())
+    assert line, keys.read_text()
+    if line.groups():
+        expiry = datetime.strptime(line.group(1), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+        expected = datetime.now(timezone.utc) + timedelta(seconds=Lium.TRANSFER_TIMEOUT + 60)
+        assert abs(expiry - expected) < timedelta(seconds=10)
+
+    subprocess.run(revoke, shell=True, env=env, check=True)
+    assert keys.read_text() == ""
 
 
 def test_transfer_keypair_is_fresh_and_matches():
