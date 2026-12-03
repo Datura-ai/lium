@@ -818,3 +818,37 @@ def test_new_partition_is_read_after_udev_has_processed_it(monkeypatch):
 
     assert gpu_splitting._prepare_partition(plan, set()) == "/dev/vdd1"
     assert commands.index(["partprobe", "/dev/vdd"]) < commands.index(["udevadm", "settle"])
+
+
+@pytest.mark.parametrize("settle_code", [1, 2])
+def test_a_failed_udev_settle_stops_before_the_partition_is_used(monkeypatch, settle_code):
+    # exit 1 is a settle timeout, 2 any other error: the partition is not known to be ready, so nothing goes on
+    commands: list[list[str]] = []
+
+    def runner(args, check=True, capture=True):
+        commands.append(args)
+        code = settle_code if args == ["udevadm", "settle"] else 0
+        if check and code:
+            raise RuntimeError(f"Command failed ({code}): {' '.join(args)}")
+        return CommandResult(args, "", "", code)
+
+    monkeypatch.setattr(gpu_splitting, "run_command", runner)
+    monkeypatch.setattr(gpu_splitting, "_partition_paths_for_disk", lambda *_: {"/dev/vdd1"})
+    target = TargetPlan(
+        selection_mode="explicit",
+        requested_device="/dev/vdd",
+        resolved_target="/dev/vdd",
+        parent_disk="/dev/vdd",
+        classification="blank_disk",
+        needs_partition_creation=True,
+        needs_format=True,
+        existing_fs_type=None,
+        selection_reason="Selected explicit blank disk",
+        needs_new_gpt=True,
+    )
+    plan = type("Plan", (), {"target": target})()
+
+    with pytest.raises(RuntimeError, match="udevadm settle"):
+        gpu_splitting._prepare_partition(plan, set())
+    assert commands[-1] == ["udevadm", "settle"]
+    assert target.created_partition_path is None
