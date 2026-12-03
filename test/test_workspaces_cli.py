@@ -958,7 +958,7 @@ def test_two_factor_without_a_terminal_or_code_confirms_in_the_browser_on_this_m
 
     def follow():
         sent = json.loads(browser_calls()[0].request.body)
-        with urllib.request.urlopen(f"{sent['redirect_uri']}?code=code-1&state={sent['state']}", timeout=5) as page:
+        with urllib.request.urlopen(f"http://127.0.0.1:{sent['redirect_port']}/callback?code=code-1&state={sent['state']}", timeout=5) as page:
             pages.append(page.read())
 
     def open_page(url):
@@ -980,7 +980,7 @@ def test_two_factor_without_a_terminal_or_code_confirms_in_the_browser_on_this_m
     assert "Code:" not in result.output and b"Your terminal is signed in" in pages[0]
     init, token = browser_calls()
     sent = json.loads(init.request.body)
-    assert sent["mfa_token"] == "mfa.fixture.token" and sent["redirect_uri"].startswith("http://127.0.0.1:")
+    assert sent["mfa_token"] == "mfa.fixture.token" and isinstance(sent["redirect_port"], int)
     assert {"code_challenge", "state"} <= sent.keys()
     assert json.loads(token.request.body)["code"] == "code-1"
     assert "X-API-KEY" not in init.request.headers
@@ -993,7 +993,7 @@ def test_a_refused_loopback_code_says_to_run_the_login_again(home, monkeypatch):
 
     def follow():
         sent = json.loads(browser_calls()[0].request.body)
-        urllib.request.urlopen(f"{sent['redirect_uri']}?code=code-1&state={sent['state']}", timeout=5).close()
+        urllib.request.urlopen(f"http://127.0.0.1:{sent['redirect_port']}/callback?code=code-1&state={sent['state']}", timeout=5).close()
 
     monkeypatch.setattr(
         "lium.cli.init.auth.webbrowser.open", lambda url: threading.Thread(target=follow, daemon=True).start() or True
@@ -1024,7 +1024,7 @@ def test_no_browser_prints_the_link_and_code_and_polls(home, browser):
     assert browser == []
     init, *polls = browser_calls()
     assert json.loads(init.request.body)["mfa_token"] == "mfa.fixture.token"
-    assert "redirect_uri" not in json.loads(init.request.body)
+    assert "redirect_port" not in json.loads(init.request.body)
     assert "X-API-KEY" not in init.request.headers and len(polls) == 2
     assert not any(c.request.url.endswith("/auth/login-totp") for c in responses.calls)
 

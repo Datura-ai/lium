@@ -141,7 +141,8 @@ def confirm_in_browser(
         server.state, server.code = secrets.token_urlsafe(24), None
         answer = start(
             {
-                "redirect_uri": f"http://127.0.0.1:{server.server_port}/callback",
+                # the port only: a 127.0.0.1 URL in the body trips the server's WAF; it builds the callback URL
+                "redirect_port": server.server_port,
                 "code_challenge": challenge,
                 "state": server.state,
             }

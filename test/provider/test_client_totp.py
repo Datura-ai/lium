@@ -313,7 +313,7 @@ def test_the_loopback_code_and_verifier_are_traded_for_the_sign_in(
         ]
     )
     client = _build_client(portal, tmp_token_store, fake_signer)
-    loopback = {"redirect_uri": "http://127.0.0.1:53682/callback", "code_challenge": "c" * 43, "state": "s" * 32}
+    loopback = {"redirect_port": 53682, "code_challenge": "c" * 43, "state": "s" * 32}
     client.confirm_in_browser = lambda start, poll, redeem: start(loopback) and redeem("code-1", "v" * 64)
 
     assert client.login().token == token
@@ -381,7 +381,7 @@ def _fake_browser(started: list[dict], state: str | None = None, path: str = "/c
 
     def follow() -> None:
         fields = started[0]
-        port = urlsplit(fields["redirect_uri"]).port
+        port = fields["redirect_port"]
         url = f"http://127.0.0.1:{port}{path}?code=code-1&state={state or fields['state']}"
         try:
             with urllib.request.urlopen(url, timeout=5) as page:
@@ -422,7 +422,7 @@ def test_the_cli_helper_listens_on_127_0_0_1_and_trades_the_handed_back_code(
 
     assert answer == {"token": "t"}
     fields = started[0]
-    assert re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/callback", fields["redirect_uri"])
+    assert isinstance(fields["redirect_port"], int) and 0 < fields["redirect_port"] < 65536
     assert re.fullmatch(r"[A-Za-z0-9_-]{16,128}", fields["state"])
     (code, verifier), = redeemed
     assert code == "code-1" and re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier)

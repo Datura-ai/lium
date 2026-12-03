@@ -128,8 +128,8 @@ class WorkspacesClient:
     def start_browser_second_step(self, mfa_token: str, **loopback: str) -> Dict[str, Any]:
         """``POST /cli-auth/init`` with the challenge: ``session_id``, ``browser_url``, ``match_code``, ``expires_in_seconds``.
 
-        ``loopback`` (``redirect_uri``, ``code_challenge``, ``state``) asks for the RFC 8252 loopback flow: no match
-        code, and the confirmed page sends a one-use code to ``redirect_uri`` for ``redeem_browser_code``.
+        ``loopback`` (``redirect_port``, ``code_challenge``, ``state``) asks for the RFC 8252 loopback flow: no match
+        code, and the confirmed page sends a one-use code to ``http://127.0.0.1:<redirect_port>/callback`` for ``redeem_browser_code``.
         """
         try:
             return self._lium._request(
