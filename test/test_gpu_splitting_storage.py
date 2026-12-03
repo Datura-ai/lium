@@ -785,3 +785,36 @@ def test_a_disk_without_a_dev_node_is_left_out(monkeypatch):
     runner = _lsblk([_dev("nvme0n1", "disk", [_dev("nvme0n1p1", "part", pkname="nvme0n1")]), _dev("sda", "disk")])
     monkeypatch.setattr(storage.os.path, "exists", lambda path: path == "/dev/sda")
     assert [d.path for d in storage.load_block_devices(runner)] == ["/dev/sda"]
+
+
+def test_new_partition_is_read_after_udev_has_processed_it(monkeypatch):
+    # udev publishes the new partition only after its add event is processed; settle waits for that
+    commands: list[list[str]] = []
+    settled = {"done": False}
+
+    def runner(args, check=True, capture=True):
+        commands.append(args)
+        if args == ["udevadm", "settle"]:
+            settled["done"] = True
+        return CommandResult(args, "", "", 0)
+
+    monkeypatch.setattr(gpu_splitting, "run_command", runner)
+    monkeypatch.setattr(
+        gpu_splitting, "_partition_paths_for_disk", lambda *_: {"/dev/vdd1"} if settled["done"] else set()
+    )
+    target = TargetPlan(
+        selection_mode="explicit",
+        requested_device="/dev/vdd",
+        resolved_target="/dev/vdd",
+        parent_disk="/dev/vdd",
+        classification="blank_disk",
+        needs_partition_creation=True,
+        needs_format=True,
+        existing_fs_type=None,
+        selection_reason="Selected explicit blank disk",
+        needs_new_gpt=True,
+    )
+    plan = type("Plan", (), {"target": target})()
+
+    assert gpu_splitting._prepare_partition(plan, set()) == "/dev/vdd1"
+    assert commands.index(["partprobe", "/dev/vdd"]) < commands.index(["udevadm", "settle"])
