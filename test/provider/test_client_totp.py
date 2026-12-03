@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 from typing import Any
 
@@ -212,10 +213,11 @@ def _browser_client(
     client = _build_client(portal, tmp_token_store, fake_signer)
     seen: list = []
 
-    def confirm(start: dict, poll: Any) -> dict | None:
-        seen.append(start)
+    def confirm(start: Any, poll: Any, redeem: Any) -> dict | None:
+        started = start({})
+        seen.append(started)
         while True:
-            answer = poll(start["session_id"])
+            answer = poll(started["session_id"])
             if answer["status"] != "pending":
                 return answer if answer["status"] == "approved" else None
 
@@ -299,23 +301,151 @@ def test_a_given_code_still_signs_in_with_the_code(
     assert seen == []
 
 
-def test_the_cli_helper_prints_the_url_and_code_and_polls_every_two_seconds(
+def test_the_loopback_code_and_verifier_are_traded_for_the_sign_in(
+    fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
+) -> None:
+    token = _make_jwt(int(time.time()) + 3600)
+    portal = _SequencedPortal(
+        [
+            _mfa_challenge_body(fake_signer.ss58_address),
+            {**_START, "match_code": None},
+            _login_response_body(token, fake_signer.ss58_address),
+        ]
+    )
+    client = _build_client(portal, tmp_token_store, fake_signer)
+    loopback = {"redirect_uri": "http://127.0.0.1:53682/callback", "code_challenge": "c" * 43, "state": "s" * 32}
+    client.confirm_in_browser = lambda start, poll, redeem: start(loopback) and redeem("code-1", "v" * 64)
+
+    assert client.login().token == token
+    path, body, auth = portal.posts[1]
+    assert (path, auth) == ("/auth/cli-login", False) and body["mfa_token"] == "challenge-1"
+    assert {k: body[k] for k in loopback} == loopback
+    assert portal.posts[2] == ("/auth/cli-login/token", {"code": "code-1", "code_verifier": "v" * 64}, False)
+
+
+def test_a_refused_loopback_code_says_to_log_in_again(
+    fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
+) -> None:
+    from lium.provider.errors import ProviderError
+
+    portal = _SequencedPortal([_mfa_challenge_body(fake_signer.ss58_address), {**_START, "match_code": None}])
+    client = _build_client(portal, tmp_token_store, fake_signer)
+
+    def refuse(path: str, *, json_body: dict | None = None, auth: bool = True) -> dict:
+        raise ProviderError("portal rejected the request (400)", code="PORTAL_REQUEST_REJECTED")
+
+    def confirm(start: Any, poll: Any, redeem: Any) -> dict | None:
+        start({})
+        portal.post = refuse  # type: ignore[method-assign]
+        return redeem("code-1", "wrong-verifier")
+
+    client.confirm_in_browser = confirm
+
+    with pytest.raises(ProviderAuthError) as excinfo:
+        client.login()
+
+    assert excinfo.value.code == "PORTAL_AUTH_EXPIRED"
+
+
+def test_the_cli_helper_with_no_browser_prints_the_url_and_code_and_polls_every_two_seconds(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from lium.cli.init import auth
 
     opened: list[str] = []
     slept: list[float] = []
+    starts: list[dict] = []
     monkeypatch.setattr(auth.webbrowser, "open", lambda url: opened.append(url) or True)
     monkeypatch.setattr(auth.time, "sleep", slept.append)
     answers = iter([{"status": "pending"}, {"status": "approved", "token": "t"}])
 
-    assert auth.confirm_in_browser(_START, lambda sid: next(answers)) == {"status": "approved", "token": "t"}
+    answer = auth.confirm_in_browser(
+        lambda fields: starts.append(fields) or _START, lambda sid: next(answers), None, no_browser=True
+    )
 
+    assert answer == {"status": "approved", "token": "t"} and starts == [{}]
     err = capsys.readouterr().err
-    assert "Confirm this sign-in in your browser: https://portal.example.com/cli-login/appr-1" in err
+    assert "Open this page on any device: https://portal.example.com/cli-login/appr-1" in err
     assert "Code: K7QX4M" in err
-    assert opened == [_START["browser_url"]] and slept == [2]
+    assert opened == [] and slept == [2]
+
+
+def _fake_browser(started: list[dict], state: str | None = None, path: str = "/callback"):
+    """Plays the browser: once the page is 'opened', follows the hand-back the server would send it."""
+    import urllib.error
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    pages: list[bytes] = []
+    threads: list[threading.Thread] = []
+
+    def follow() -> None:
+        fields = started[0]
+        port = urlsplit(fields["redirect_uri"]).port
+        url = f"http://127.0.0.1:{port}{path}?code=code-1&state={state or fields['state']}"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as page:
+                pages.append(page.read())
+        except urllib.error.HTTPError as e:
+            pages.append(e.read())
+
+    def open_page(url: str) -> bool:
+        threads.append(threading.Thread(target=follow, daemon=True))
+        threads[-1].start()
+        return True
+
+    def read_pages() -> list[bytes]:
+        for thread in threads:
+            thread.join(5)
+        return pages
+
+    return open_page, read_pages
+
+
+def test_the_cli_helper_listens_on_127_0_0_1_and_trades_the_handed_back_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import hashlib
+    import re
+    from lium.cli.init import auth
+
+    started: list[dict] = []
+    redeemed: list[tuple[str, str]] = []
+    open_page, read_pages = _fake_browser(started)
+    monkeypatch.setattr(auth.webbrowser, "open", open_page)
+
+    answer = auth.confirm_in_browser(
+        lambda fields: started.append(fields) or {**_START, "match_code": None},
+        lambda sid: pytest.fail("the loopback flow never polls"),
+        lambda code, verifier: redeemed.append((code, verifier)) or {"token": "t"},
+    )
+
+    assert answer == {"token": "t"}
+    fields = started[0]
+    assert re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/callback", fields["redirect_uri"])
+    assert re.fullmatch(r"[A-Za-z0-9_-]{16,128}", fields["state"])
+    (code, verifier), = redeemed
+    assert code == "code-1" and re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier)
+    digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    assert fields["code_challenge"] == digest
+    assert b"Your terminal is signed in" in read_pages()[0]
+    assert "Code:" not in capsys.readouterr().err
+
+
+def test_the_cli_helper_ignores_a_hand_back_with_the_wrong_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lium.cli.init import auth
+
+    started: list[dict] = []
+    open_page, read_pages = _fake_browser(started, state="not-the-state-we-sent")
+    monkeypatch.setattr(auth.webbrowser, "open", open_page)
+
+    answer = auth.confirm_in_browser(
+        lambda fields: started.append(fields) or {**_START, "match_code": None, "expires_in_seconds": 2},
+        None,
+        lambda code, verifier: pytest.fail("a wrong state is never traded"),
+    )
+
+    assert answer is None and b"not the sign-in" in read_pages()[0]
 
 
 def test_the_cli_helper_survives_a_browser_that_cannot_open(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -325,7 +455,8 @@ def test_the_cli_helper_survives_a_browser_that_cannot_open(monkeypatch: pytest.
         raise RuntimeError("no display")
 
     monkeypatch.setattr(auth.webbrowser, "open", _boom)
-    assert auth.confirm_in_browser(_START, lambda sid: {"status": "expired"}) is None
+    answer = auth.confirm_in_browser(lambda fields: {**_START, "expires_in_seconds": 0}, None, None)
+    assert answer is None
 
 
 def test_the_portal_login_command_attaches_the_browser_step_and_other_commands_do_not(
@@ -336,9 +467,14 @@ def test_the_portal_login_command_attaches_the_browser_step_and_other_commands_d
 
     monkeypatch.setattr(_client, "is_interactive", lambda: False)
     login = _client.attach_totp_code(_Client(portal_url="https://p.example.com", account="a"), None, browser=True)
+    headless = _client.attach_totp_code(
+        _Client(portal_url="https://p.example.com", account="a"), None, browser=True, no_browser=True
+    )
     other = _client.attach_totp_code(_Client(portal_url="https://p.example.com", account="a"), None)
 
-    assert login.confirm_in_browser is _client.confirm_in_browser and login.totp_code is None
+    assert login.confirm_in_browser.func is _client.confirm_in_browser and login.totp_code is None
+    assert login.confirm_in_browser.keywords == {"no_browser": False}
+    assert headless.confirm_in_browser.keywords == {"no_browser": True}
     assert other.confirm_in_browser is None
 
 

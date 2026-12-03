@@ -125,14 +125,18 @@ class WorkspacesClient:
             raise LiumSessionError(PASSKEY_ONLY, request_id=e.request_id) from e
         return self._keep_token(response.json().get("token"))
 
-    def start_browser_second_step(self, mfa_token: str) -> Dict[str, Any]:
-        """``POST /cli-auth/init`` with the challenge: ``session_id``, ``browser_url``, ``match_code``, ``expires_in_seconds``."""
+    def start_browser_second_step(self, mfa_token: str, **loopback: str) -> Dict[str, Any]:
+        """``POST /cli-auth/init`` with the challenge: ``session_id``, ``browser_url``, ``match_code``, ``expires_in_seconds``.
+
+        ``loopback`` (``redirect_uri``, ``code_challenge``, ``state``) asks for the RFC 8252 loopback flow: no match
+        code, and the confirmed page sends a one-use code to ``redirect_uri`` for ``redeem_browser_code``.
+        """
         try:
             return self._lium._request(
                 "POST",
                 "/cli-auth/init",
                 headers=self._plain_headers(),
-                json={"mfa_token": mfa_token, "device_name": platform.node() or None},
+                json={"mfa_token": mfa_token, "device_name": platform.node() or None, **loopback},
             ).json()
         except LiumAuthError as e:
             # 401: the challenge is no longer live
@@ -143,6 +147,23 @@ class WorkspacesClient:
         body = self._lium._request("GET", f"/cli-auth/poll/{session_id}", headers=self._plain_headers()).json()
         if body.get("status") == "approved":
             self._keep_token(body.get("session_token"))
+        return body
+
+    def redeem_browser_code(self, code: str, code_verifier: str) -> Dict[str, Any]:
+        """``POST /cli-auth/token``: the loopback code and the PKCE verifier give the session token, once."""
+        try:
+            body = self._lium._request(
+                "POST",
+                "/cli-auth/token",
+                headers=self._plain_headers(),
+                json={"code": code, "code_verifier": code_verifier},
+            ).json()
+        except LiumError as e:
+            # 400: the code expired, was used, or the verifier does not match
+            if not str(e).startswith("API error 400"):
+                raise
+            raise LiumSessionError(BROWSER_EXPIRED, request_id=e.request_id) from e
+        self._keep_token(body.get("session_token"))
         return body
 
     def _keep_token(self, token: Optional[str]) -> str:

@@ -230,13 +230,18 @@ def workspaces_use_command(workspace: str):
     "--password-stdin", is_flag=True, help="Read the password from stdin (for scripts) instead of prompting"
 )
 @click.option("--totp-code", "--code", "code", help="Two-factor code from your authenticator app, or a recovery code (asked for when needed)")
+@click.option(
+    "--no-browser", is_flag=True, help="Confirm the browser page on another device: print its link and a code to compare"
+)
 @handle_errors
-def workspaces_login_command(email: Optional[str], password_stdin: bool, code: Optional[str]):
+def workspaces_login_command(email: Optional[str], password_stdin: bool, code: Optional[str], no_browser: bool):
     """Sign in with e-mail and password; the session token is kept for the session-only subcommands.
 
     Accounts created with GitHub or Google sign-in set a password with "Forgot password" on lium.io first.
     With two-factor sign-in on, the code is asked for after the password (or pass --totp-code; --code is the same);
     press Enter instead to confirm the sign-in in a browser page (passkey or code), which a passkey-only account always does.
+    The page opens on this machine and hands the sign-in back to a one-time 127.0.0.1 address; with --no-browser its
+    link and a code to compare are printed for another device instead.
     Without a terminal (or with LIUM_NONINTERACTIVE=1) nothing is asked: pass --email and --password-stdin; without
     --totp-code the browser page's URL is printed and the command waits for it.
     """
@@ -265,8 +270,12 @@ def workspaces_login_command(email: Optional[str], password_stdin: bool, code: O
                 if str(e) != PASSKEY_ONLY:
                     raise
         if token is None:
-            start = lium.workspaces.start_browser_second_step(challenge.mfa_token)
-            if confirm_in_browser(start, lium.workspaces.poll_browser_second_step) is None:
+            if confirm_in_browser(
+                lambda loopback: lium.workspaces.start_browser_second_step(challenge.mfa_token, **loopback),
+                lium.workspaces.poll_browser_second_step,
+                lium.workspaces.redeem_browser_code,
+                no_browser=no_browser,
+            ) is None:
                 raise LiumSessionError(BROWSER_EXPIRED) from None
             token = lium.workspaces.session_token
     settings.set("session.token", token)

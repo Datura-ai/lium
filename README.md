@@ -288,7 +288,7 @@ Teams share a workspace whose billing owner pays. An API key is bound to one wor
 - `lium workspaces [list]` - The workspace this key acts in (the role shown is the account's the key runs as — the billing owner's for a team key); every workspace you belong to, with your own role, after `lium workspaces login`
 - `lium workspaces members [WORKSPACE]` - Members, roles and who pays
 - `lium workspaces use <WORKSPACE>` - Default workspace for every command (`~/.lium/config.ini`); run it as `LIUM_API_KEY=<a key bound to it> lium workspaces use <WORKSPACE>` to save that key for `--workspace`
-- `lium workspaces login [--totp-code CODE]` - Sign in once (e-mail + password, plus the two-factor code when the account has it on, or press Enter to confirm with a passkey or code in a browser page) for the session-only subcommands below; needs no API key, and with none saved `lium keys` runs on the session alone
+- `lium workspaces login [--totp-code CODE] [--no-browser]` - Sign in once (e-mail + password, plus the two-factor code when the account has it on, or press Enter to confirm with a passkey or code in a browser page on this machine; `--no-browser` prints a link and a code to confirm on another device) for the session-only subcommands below; needs no API key, and with none saved `lium keys` runs on the session alone
 - `lium workspaces create <NAME> [--use]` - Create a workspace; you are its owner and billing owner
 - `lium workspaces invite <EMAIL> [WORKSPACE] [--role member|admin|owner]` - E-mail an invitation (no account needed yet)
 - `lium workspaces remove <USER_ID_OR_EMAIL> [WORKSPACE] [--yes]` - Remove a member, asks first (owners and the billing owner cannot be; the server says so)
@@ -406,6 +406,7 @@ lium config set provider.coldkey miner-prod        # one-time: persist wallet id
 lium config set provider.hotkey  miner-1
 lium provider portal login                         # JWT exchange via hotkey signature
 lium provider portal login --totp-code <CODE>     # account with an authenticator app (a terminal asks instead)
+lium provider portal login --no-browser           # confirm the browser step on another device (link + code)
                                                    # without a code: confirm in the browser page it prints (passkeys too)
 lium provider config set-email <EMAIL> --totp-code <CODE>  # signs in, then asks for a second code
 lium provider status                               # registration, portal session, nodes, weights

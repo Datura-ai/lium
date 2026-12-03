@@ -948,18 +948,83 @@ def browser_calls():
 
 
 @responses.activate
-def test_two_factor_without_a_terminal_or_code_confirms_in_the_browser(home, browser):
-    browser_step({"status": "pending"}, APPROVED)
+def test_two_factor_without_a_terminal_or_code_confirms_in_the_browser_on_this_machine(home, monkeypatch):
+    """Default (RFC 8252 loopback + PKCE): the page hands a one-use code back to 127.0.0.1, traded with the verifier."""
+    import threading
+    import urllib.request
+
+    pages = []
+    follower = []
+
+    def follow():
+        sent = json.loads(browser_calls()[0].request.body)
+        with urllib.request.urlopen(f"{sent['redirect_uri']}?code=code-1&state={sent['state']}", timeout=5) as page:
+            pages.append(page.read())
+
+    def open_page(url):
+        follower.append(threading.Thread(target=follow, daemon=True))
+        follower[0].start()
+        return True
+
+    monkeypatch.setattr("lium.cli.init.auth.webbrowser.open", open_page)
+    responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    responses.add(responses.POST, f"{API}/cli-auth/init", json={**BROWSER_START, "match_code": None})
+    responses.add(responses.POST, f"{API}/cli-auth/token", json={"session_token": "eyJ.browser.session"})
 
     result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n")
 
     assert result.exit_code == 0, result.output
     assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
     assert "Confirm this sign-in in your browser: https://lium.io/cli/confirm/appr-1" in result.output
+    follower[0].join(5)
+    assert "Code:" not in result.output and b"Your terminal is signed in" in pages[0]
+    init, token = browser_calls()
+    sent = json.loads(init.request.body)
+    assert sent["mfa_token"] == "mfa.fixture.token" and sent["redirect_uri"].startswith("http://127.0.0.1:")
+    assert {"code_challenge", "state"} <= sent.keys()
+    assert json.loads(token.request.body)["code"] == "code-1"
+    assert "X-API-KEY" not in init.request.headers
+
+
+@responses.activate
+def test_a_refused_loopback_code_says_to_run_the_login_again(home, monkeypatch):
+    import threading
+    import urllib.request
+
+    def follow():
+        sent = json.loads(browser_calls()[0].request.body)
+        urllib.request.urlopen(f"{sent['redirect_uri']}?code=code-1&state={sent['state']}", timeout=5).close()
+
+    monkeypatch.setattr(
+        "lium.cli.init.auth.webbrowser.open", lambda url: threading.Thread(target=follow, daemon=True).start() or True
+    )
+    responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    responses.add(responses.POST, f"{API}/cli-auth/init", json={**BROWSER_START, "match_code": None})
+    responses.add(responses.POST, f"{API}/cli-auth/token", status=400,
+                  json={"detail": "Invalid or expired sign-in code"})
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n")
+
+    assert result.exit_code == EXIT_API_ERROR
+    assert "browser sign-in expired" in " ".join(result.output.split())
+    assert "[session]" not in config_text(home)
+
+
+@responses.activate
+def test_no_browser_prints_the_link_and_code_and_polls(home, browser):
+    browser_step({"status": "pending"}, APPROVED)
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", "--no-browser",
+                 input="pw\n")
+
+    assert result.exit_code == 0, result.output
+    assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
+    assert "Open this page on any device: https://lium.io/cli/confirm/appr-1" in result.output
     assert "Code: K7QX4M" in result.output
-    assert browser == ["https://lium.io/cli/confirm/appr-1"]
+    assert browser == []
     init, *polls = browser_calls()
     assert json.loads(init.request.body)["mfa_token"] == "mfa.fixture.token"
+    assert "redirect_uri" not in json.loads(init.request.body)
     assert "X-API-KEY" not in init.request.headers and len(polls) == 2
     assert not any(c.request.url.endswith("/auth/login-totp") for c in responses.calls)
 
@@ -969,7 +1034,8 @@ def test_enter_at_the_code_prompt_confirms_in_the_browser(home, browser, monkeyp
     monkeypatch.setattr("lium.cli.workspaces.command.is_interactive", lambda: True)
     browser_step(APPROVED)
 
-    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n\n")
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", "--no-browser",
+                 input="pw\n\n")
 
     assert result.exit_code == 0, result.output
     assert "Authenticator code (or press Enter to confirm in your browser)" in result.output
@@ -998,7 +1064,7 @@ def test_a_passkey_only_account_confirms_in_the_browser(home, browser):
                   json={"message": {"totp": "The authenticator app is off for this account. Use a passkey."}})
 
     result = run("workspaces", "login", "--email", "ana@example.com", "--code", "000000", "--password-stdin",
-                 input="pw\n")
+                 "--no-browser", input="pw\n")
 
     assert result.exit_code == 0, result.output
     assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
@@ -1009,7 +1075,8 @@ def test_a_passkey_only_account_confirms_in_the_browser(home, browser):
 def test_an_expired_browser_step_says_to_run_the_login_again(home, browser):
     browser_step({"status": "pending"}, {"status": "expired"})
 
-    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n")
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", "--no-browser",
+                 input="pw\n")
 
     assert result.exit_code == EXIT_API_ERROR
     output = " ".join(result.output.split())

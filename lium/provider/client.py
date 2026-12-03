@@ -26,6 +26,7 @@ from typing import Any, Callable
 from lium.provider._routes import (
     CLI_LOGIN,
     CLI_LOGIN_POLL,
+    CLI_LOGIN_TOKEN,
     DISCORD_OAUTH_URL,
     ESTIMATED_REWARDS,
     EXECUTOR_BY_ID,
@@ -67,6 +68,7 @@ from lium.provider.errors import (
     PORTAL_AUTH_PASSKEY_ONLY,
     PORTAL_AUTH_TOTP_REQUIRED,
     PORTAL_FORBIDDEN,
+    PORTAL_REQUEST_REJECTED,
     ProviderAuthError,
     ProviderConfigError,
     ProviderError,
@@ -151,9 +153,10 @@ class ProviderClient:
         self.totp_code: Callable[[], str] | None = None
         # Asked instead of ``totp_code`` for a sign-in only: an empty answer means "confirm in the browser".
         self.sign_in_code: Callable[[], str] | None = None
-        # Runs the browser second step (DAH-7580): gets the ``/auth/cli-login`` answer and a poll function,
-        # returns the approved poll answer or None when it expired. None keeps the code-only sign-in.
-        self.confirm_in_browser: Callable[[dict, Callable[[str], dict]], dict | None] | None = None
+        # Runs the browser second step (DAH-7580): gets a start function (taking the loopback fields), a poll
+        # function and a redeem function, returns the sign-in answer or None when it expired. None keeps the
+        # code-only sign-in.
+        self.confirm_in_browser: Callable[..., dict | None] | None = None
         # True once a sign-in of this client needed a code: only such an account is asked again
         # for a step-up (`set_email`), so an account without an authenticator is never prompted.
         self._totp_in_use = False
@@ -286,11 +289,27 @@ class ProviderClient:
         """The second step in a browser page: ``/auth/cli-login``, then poll until approved (DAH-7580)."""
         if self.confirm_in_browser is None:
             raise ProviderAuthError("an empty authenticator code", code=PORTAL_AUTH_TOTP_INVALID)
-        start = self._http.post(
-            CLI_LOGIN, json_body={"mfa_token": mfa_token, "device_name": platform.node() or None}, auth=False
-        )
+        def redeem(code: str, code_verifier: str) -> dict:
+            try:
+                return self._http.post(
+                    CLI_LOGIN_TOKEN, json_body={"code": code, "code_verifier": code_verifier}, auth=False
+                )
+            except ProviderError as e:
+                # 400: the code expired, was used, or the verifier does not match
+                if e.code != PORTAL_REQUEST_REJECTED:
+                    raise
+                raise ProviderAuthError(
+                    "the browser sign-in expired or was already used: run the login again", code=PORTAL_AUTH_EXPIRED
+                ) from e
+
         answer = self.confirm_in_browser(
-            start, lambda session_id: self._http.get(CLI_LOGIN_POLL.format(session_id=session_id), auth=False)
+            lambda loopback: self._http.post(
+                CLI_LOGIN,
+                json_body={"mfa_token": mfa_token, "device_name": platform.node() or None, **loopback},
+                auth=False,
+            ),
+            lambda session_id: self._http.get(CLI_LOGIN_POLL.format(session_id=session_id), auth=False),
+            redeem,
         )
         if answer is None:
             raise ProviderAuthError(

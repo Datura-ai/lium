@@ -36,6 +36,12 @@ def portal_command() -> None:
     "(asked for in a terminal when omitted; Enter there, or no terminal, confirms the sign-in in a browser page).",
 )
 @click.option(
+    "--no-browser",
+    is_flag=True,
+    help="Confirm that browser page on another device: print its link and a code to compare, "
+    "instead of opening a browser on this machine.",
+)
+@click.option(
     "--email",
     default=None,
     help="Sign in to an account made with e-mail (no key). The password is read from "
@@ -50,13 +56,15 @@ def portal_command() -> None:
 )
 @with_provider_overrides
 @click.pass_context
-def login(ctx: click.Context, force: bool, totp_code: str | None, email: str | None, use_token: bool) -> None:
+def login(
+    ctx: click.Context, force: bool, totp_code: str | None, no_browser: bool, email: str | None, use_token: bool
+) -> None:
     opts = (ctx.obj or {}).get("provider_opts") or {}
     if use_token:
         _login_token(ctx, click.prompt("API token", hide_input=True).strip())
         return
     if email:
-        _login_email(ctx, email, totp_code)
+        _login_email(ctx, email, totp_code, no_browser)
         return
     if not opts.get("hotkey"):
         # a plain login is a hotkey login, also while an e-mail account or token is the active identity
@@ -72,7 +80,7 @@ def login(ctx: click.Context, force: bool, totp_code: str | None, email: str | N
             )
         )
 
-    client = build_client(ctx, totp_code, browser=True)
+    client = build_client(ctx, totp_code, browser=True, no_browser=no_browser)
     try:
         response = client.login(force=force)
     except ProviderError as e:
@@ -104,12 +112,12 @@ def login(ctx: click.Context, force: bool, totp_code: str | None, email: str | N
     )
 
 
-def _login_email(ctx: click.Context, email: str, totp_code: str | None) -> None:
+def _login_email(ctx: click.Context, email: str, totp_code: str | None, no_browser: bool = False) -> None:
     password = os.environ.get("LIUM_PROVIDER_PASSWORD") or click.prompt("Password", hide_input=True)
     opts = (ctx.obj or {}).get("provider_opts") or {}
     # the account id is only known after sign-in; the e-mail is a placeholder until then
     client = attach_totp_code(
-        ProviderClient(portal_url=opts.get("portal_url"), account=email), totp_code, browser=True
+        ProviderClient(portal_url=opts.get("portal_url"), account=email), totp_code, browser=True, no_browser=no_browser
     )
     try:
         response = client.login_email(email, password)
