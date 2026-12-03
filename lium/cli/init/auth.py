@@ -1,7 +1,17 @@
-import os, sys, time, requests, webbrowser
-from typing import Optional
+import base64, hashlib, os, secrets, sys, time, requests, webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Callable, Optional
+from urllib.parse import parse_qs, urlsplit
+
+import click
 
 from lium.cli import ui
+
+SECOND_STEP_PROMPT = "Authenticator code (or press Enter to confirm in your browser)"
+SIGNED_IN_PAGE = (
+    b"<!doctype html><meta charset=utf-8><title>Signed in</title>"
+    b"<p>Your terminal is signed in. You can close this page and go back to your terminal.</p>"
+)
 
 class quiet_fds:
     """Redirect stdout/stderr to /dev/null (silences child processes)."""
@@ -59,3 +69,90 @@ def browser_auth() -> Optional[str]:
         ui.info(f"Opening browser failed. Please, open the page for authentication: {browser_url}")
 
     return poll_auth(session_id)
+
+
+class _HandBack(BaseHTTPRequestHandler):
+    """The one request the browser makes once the person confirms: `/callback?code=..&state=..`."""
+
+    timeout = 5  # an idle connection (a browser preconnect) must not block the real hand-back
+
+    def do_GET(self):
+        query = parse_qs(urlsplit(self.path).query)
+        server = self.server
+        ok = (
+            urlsplit(self.path).path == "/callback"
+            and secrets.compare_digest(query.get("state", [""])[0], server.state)
+            and bool(query.get("code", [""])[0])
+        )
+        if ok:
+            server.code = query["code"][0]
+        self.send_response(200 if ok else 400)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(SIGNED_IN_PAGE if ok else b"<p>This is not the sign-in this terminal is waiting for.</p>")
+
+    def log_message(self, *_):
+        pass  # no request log on the terminal
+
+
+def pkce_pair() -> tuple[str, str]:
+    """A random PKCE verifier (64 URL-safe characters) and its S256 challenge (RFC 7636)."""
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def _wait_for_hand_back(server: HTTPServer, deadline: float) -> Optional[str]:
+    while server.code is None and time.monotonic() < deadline:
+        server.timeout = max(0.1, min(1.0, deadline - time.monotonic()))
+        server.handle_request()
+    return server.code
+
+
+def confirm_in_browser(
+    start: Callable[[dict], dict],
+    poll: Callable[[str], dict],
+    redeem: Callable[[str, str], dict],
+    *,
+    no_browser: bool = False,
+) -> Optional[dict]:
+    """The second sign-in step in a browser (DAH-7580); returns the server's sign-in answer, or None when time is up.
+
+    By default (RFC 8252 loopback + PKCE): listens once on 127.0.0.1 at a random port, starts the request with that
+    address, a PKCE challenge and a random state, opens the page, and trades the code the browser hands back for the
+    session. With `no_browser`: prints the page and its match code for another device and polls every 2 s.
+    `start` takes the extra start fields; messages go to stderr so `--json` output stays clean.
+    """
+    if no_browser:
+        answer = start({})
+        click.echo(f"Open this page on any device: {answer['browser_url']}", err=True)
+        click.echo(f"Code: {answer['match_code']}", err=True)
+        deadline = time.monotonic() + answer["expires_in_seconds"]
+        while True:
+            polled = poll(answer["session_id"])
+            if polled.get("status") == "approved":
+                return polled
+            if polled.get("status") == "expired" or time.monotonic() >= deadline:
+                return None
+            time.sleep(2)
+
+    verifier, challenge = pkce_pair()
+    with HTTPServer(("127.0.0.1", 0), _HandBack) as server:
+        server.state, server.code = secrets.token_urlsafe(24), None
+        answer = start(
+            {
+                # the port only: a 127.0.0.1 URL in the body trips the server's WAF; it builds the callback URL
+                "redirect_port": server.server_port,
+                "code_challenge": challenge,
+                "state": server.state,
+            }
+        )
+        click.echo(f"Confirm this sign-in in your browser: {answer['browser_url']}", err=True)
+        click.echo("Browser on another device? Press Ctrl-C and run the login again with --no-browser.", err=True)
+        try:
+            with quiet_fds():
+                webbrowser.open(answer["browser_url"])
+        except Exception:
+            pass  # the printed URL is enough (no display)
+        code = _wait_for_hand_back(server, time.monotonic() + answer["expires_in_seconds"])
+    return redeem(code, verifier) if code else None

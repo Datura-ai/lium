@@ -12,6 +12,7 @@ acknowledgements (``{"message": …}``), the invitation and the API-key rows are
 JSON, because the CLI shows the server's own message and prints a key once — nothing reshapes them.
 """
 
+import platform
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import requests
@@ -25,9 +26,10 @@ if TYPE_CHECKING:  # pragma: no cover
 WORKSPACE_HEADER = "X-Lium-Workspace-Id"
 NOT_ENABLED = "Workspaces are not enabled on this server"
 PASSKEY_ONLY = (
-    "This account signs in with passkeys only, and the CLI cannot ask for a passkey: "
-    "turn on the authenticator app too in Account Settings on lium.io"
+    "This account signs in with passkeys only: finish the sign-in in a browser "
+    "(start_browser_second_step, or `lium workspaces login`)"
 )
+BROWSER_EXPIRED = "The browser sign-in expired or was already used: run `lium workspaces login` again"
 NEEDS_SESSION = (
     "This needs a browser session, not an API key: run `lium workspaces login` "
     "(or set LIUM_SESSION_TOKEN)"
@@ -120,10 +122,49 @@ class WorkspacesClient:
             # 409: the account has passkeys and no authenticator app, so no code can finish this sign-in
             if not str(e).startswith("API error 409"):
                 raise
-            raise LiumSessionError(
-                PASSKEY_ONLY, hint="Turn on the authenticator app, then run the login again", request_id=e.request_id
-            ) from e
+            raise LiumSessionError(PASSKEY_ONLY, request_id=e.request_id) from e
         return self._keep_token(response.json().get("token"))
+
+    def start_browser_second_step(self, mfa_token: str, **loopback: str) -> Dict[str, Any]:
+        """``POST /cli-auth/init`` with the challenge: ``session_id``, ``browser_url``, ``match_code``, ``expires_in_seconds``.
+
+        ``loopback`` (``redirect_port``, ``code_challenge``, ``state``) asks for the RFC 8252 loopback flow: no match
+        code, and the confirmed page sends a one-use code to ``http://127.0.0.1:<redirect_port>/callback`` for ``redeem_browser_code``.
+        """
+        try:
+            return self._lium._request(
+                "POST",
+                "/cli-auth/init",
+                headers=self._plain_headers(),
+                json={"mfa_token": mfa_token, "device_name": platform.node() or None, **loopback},
+            ).json()
+        except LiumAuthError as e:
+            # 401: the challenge is no longer live
+            raise LiumSessionError(BROWSER_EXPIRED, request_id=e.request_id) from e
+
+    def poll_browser_second_step(self, session_id: str) -> Dict[str, Any]:
+        """``GET /cli-auth/poll/{session_id}``; an ``approved`` answer's session token is kept on this client."""
+        body = self._lium._request("GET", f"/cli-auth/poll/{session_id}", headers=self._plain_headers()).json()
+        if body.get("status") == "approved":
+            self._keep_token(body.get("session_token"))
+        return body
+
+    def redeem_browser_code(self, code: str, code_verifier: str) -> Dict[str, Any]:
+        """``POST /cli-auth/token``: the loopback code and the PKCE verifier give the session token, once."""
+        try:
+            body = self._lium._request(
+                "POST",
+                "/cli-auth/token",
+                headers=self._plain_headers(),
+                json={"code": code, "code_verifier": code_verifier},
+            ).json()
+        except LiumError as e:
+            # 400: the code expired, was used, or the verifier does not match
+            if not str(e).startswith("API error 400"):
+                raise
+            raise LiumSessionError(BROWSER_EXPIRED, request_id=e.request_id) from e
+        self._keep_token(body.get("session_token"))
+        return body
 
     def _keep_token(self, token: Optional[str]) -> str:
         if not token:
@@ -225,4 +266,4 @@ class WorkspacesClient:
         return self._lium.api_keys.create(name, workspace_id=workspace_id).raw
 
 
-__all__ = ["WorkspacesClient", "WORKSPACE_HEADER", "NOT_ENABLED", "NEEDS_SESSION"]
+__all__ = ["WorkspacesClient", "WORKSPACE_HEADER", "NOT_ENABLED", "NEEDS_SESSION", "PASSKEY_ONLY", "BROWSER_EXPIRED"]

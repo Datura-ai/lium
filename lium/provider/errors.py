@@ -72,7 +72,7 @@ _HINTS: dict[str, str] = {
     PORTAL_AUTH_REFRESH_RACE: "Another lium provider process is refreshing the token; retry in a moment.",
     PORTAL_AUTH_TOTP_REQUIRED: "Run `lium provider portal login --totp-code <code>` with your authenticator code or a recovery code.",
     PORTAL_AUTH_TOTP_INVALID: "The authenticator code was wrong or expired. Run the command again with a fresh code from your authenticator app, or a recovery code.",
-    PORTAL_AUTH_PASSKEY_ONLY: "Sign in with `lium provider portal login --token` and a portal API token (Account settings > API tokens), or turn on the authenticator app too.",
+    PORTAL_AUTH_PASSKEY_ONLY: "Run `lium provider portal login` to confirm the sign-in with your passkey in a browser, or use `lium provider portal login --token` and a portal API token (Account settings > API tokens).",
     PORTAL_FORBIDDEN: "The portal accepted the token but refused the action for this hotkey (e.g. machine-request detail needs a validator-verified node).",
     PORTAL_CONTRACT_DRIFT: "Portal payload schema mismatch. The portal API may have changed; report to maintainers.",
     PORTAL_NOT_FOUND: "The portal returned 404 for that resource (wrong UUID or already removed).",

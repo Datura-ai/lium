@@ -918,29 +918,168 @@ def test_a_wrong_two_factor_code_is_refused_as_a_login(home):
     assert "Invalid API key" not in result.output and "[session]" not in config_text(home)
 
 
-@responses.activate
-def test_two_factor_without_a_terminal_or_code_asks_nothing_and_names_the_flag(home):
-    me()
+BROWSER_START = {
+    "session_id": "sess-1",
+    "browser_url": "https://lium.io/cli/confirm/appr-1",
+    "expires_in_seconds": 300,
+    "match_code": "K7QX4M",
+}
+APPROVED = {"status": "approved", "session_token": "eyJ.browser.session"}
+
+
+@pytest.fixture
+def browser(monkeypatch):
+    """The browser second step (DAH-7580) without a browser or real waits; returns the URLs it opened."""
+    opened = []
+    monkeypatch.setattr("lium.cli.init.auth.webbrowser.open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr("lium.cli.init.auth.time.sleep", lambda s: None)
+    return opened
+
+
+def browser_step(*polls):
     responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    responses.add(responses.POST, f"{API}/cli-auth/init", json=BROWSER_START)
+    for answer in polls:
+        responses.add(responses.GET, f"{API}/cli-auth/poll/sess-1", json=answer)
+
+
+def browser_calls():
+    return [c for c in responses.calls if "/cli-auth/" in c.request.url]
+
+
+@responses.activate
+def test_two_factor_without_a_terminal_or_code_confirms_in_the_browser_on_this_machine(home, monkeypatch):
+    """Default (RFC 8252 loopback + PKCE): the page hands a one-use code back to 127.0.0.1, traded with the verifier."""
+    import threading
+    import urllib.request
+
+    pages = []
+    follower = []
+
+    def follow():
+        sent = json.loads(browser_calls()[0].request.body)
+        with urllib.request.urlopen(f"http://127.0.0.1:{sent['redirect_port']}/callback?code=code-1&state={sent['state']}", timeout=5) as page:
+            pages.append(page.read())
+
+    def open_page(url):
+        follower.append(threading.Thread(target=follow, daemon=True))
+        follower[0].start()
+        return True
+
+    monkeypatch.setattr("lium.cli.init.auth.webbrowser.open", open_page)
+    responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    responses.add(responses.POST, f"{API}/cli-auth/init", json={**BROWSER_START, "match_code": None})
+    responses.add(responses.POST, f"{API}/cli-auth/token", json={"session_token": "eyJ.browser.session"})
 
     result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n")
 
-    text = " ".join(result.output.split())
-    assert result.exit_code == 2 and "Input required: Two-factor code" in text and "--totp-code" in text
+    assert result.exit_code == 0, result.output
+    assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
+    assert "Confirm this sign-in in your browser: https://lium.io/cli/confirm/appr-1" in result.output
+    follower[0].join(5)
+    assert "Code:" not in result.output and b"Your terminal is signed in" in pages[0]
+    init, token = browser_calls()
+    sent = json.loads(init.request.body)
+    assert sent["mfa_token"] == "mfa.fixture.token" and isinstance(sent["redirect_port"], int)
+    assert {"code_challenge", "state"} <= sent.keys()
+    assert json.loads(token.request.body)["code"] == "code-1"
+    assert "X-API-KEY" not in init.request.headers
+
+
+@responses.activate
+def test_a_refused_loopback_code_says_to_run_the_login_again(home, monkeypatch):
+    import threading
+    import urllib.request
+
+    def follow():
+        sent = json.loads(browser_calls()[0].request.body)
+        urllib.request.urlopen(f"http://127.0.0.1:{sent['redirect_port']}/callback?code=code-1&state={sent['state']}", timeout=5).close()
+
+    monkeypatch.setattr(
+        "lium.cli.init.auth.webbrowser.open", lambda url: threading.Thread(target=follow, daemon=True).start() or True
+    )
+    responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    responses.add(responses.POST, f"{API}/cli-auth/init", json={**BROWSER_START, "match_code": None})
+    responses.add(responses.POST, f"{API}/cli-auth/token", status=400,
+                  json={"detail": "Invalid or expired sign-in code"})
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n")
+
+    assert result.exit_code == EXIT_API_ERROR
+    assert "browser sign-in expired" in " ".join(result.output.split())
+    assert "[session]" not in config_text(home)
+
+
+@responses.activate
+def test_no_browser_prints_the_link_and_code_and_polls(home, browser):
+    browser_step({"status": "pending"}, APPROVED)
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", "--no-browser",
+                 input="pw\n")
+
+    assert result.exit_code == 0, result.output
+    assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
+    assert "Open this page on any device: https://lium.io/cli/confirm/appr-1" in result.output
+    assert "Code: K7QX4M" in result.output
+    assert browser == []
+    init, *polls = browser_calls()
+    assert json.loads(init.request.body)["mfa_token"] == "mfa.fixture.token"
+    assert "redirect_port" not in json.loads(init.request.body)
+    assert "X-API-KEY" not in init.request.headers and len(polls) == 2
     assert not any(c.request.url.endswith("/auth/login-totp") for c in responses.calls)
 
 
 @responses.activate
-def test_a_passkey_only_account_is_told_the_cli_cannot_ask_for_a_passkey(home):
-    me()
+def test_enter_at_the_code_prompt_confirms_in_the_browser(home, browser, monkeypatch):
+    monkeypatch.setattr("lium.cli.workspaces.command.is_interactive", lambda: True)
+    browser_step(APPROVED)
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", "--no-browser",
+                 input="pw\n\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Authenticator code (or press Enter to confirm in your browser)" in result.output
+    assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
+    assert not any(c.request.url.endswith("/auth/login-totp") for c in responses.calls)
+
+
+@responses.activate
+def test_a_code_at_the_prompt_still_signs_in_with_the_code(home, browser, monkeypatch):
+    monkeypatch.setattr("lium.cli.workspaces.command.is_interactive", lambda: True)
     responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    responses.add(responses.POST, f"{API}/auth/login-totp", json=fixture("login"))
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", input="pw\n123456\n")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(responses.calls[1].request.body) == {"mfa_token": "mfa.fixture.token", "code": "123456"}
+    assert browser_calls() == [] and browser == []
+
+
+@responses.activate
+def test_a_passkey_only_account_confirms_in_the_browser(home, browser):
+    """login-totp answers 409 for passkeys without the app: the browser page can ask for the passkey."""
+    browser_step(APPROVED)
     responses.add(responses.POST, f"{API}/auth/login-totp", status=409,
                   json={"message": {"totp": "The authenticator app is off for this account. Use a passkey."}})
 
     result = run("workspaces", "login", "--email", "ana@example.com", "--code", "000000", "--password-stdin",
+                 "--no-browser", input="pw\n")
+
+    assert result.exit_code == 0, result.output
+    assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
+    assert len(browser_calls()) == 2
+
+
+@responses.activate
+def test_an_expired_browser_step_says_to_run_the_login_again(home, browser):
+    browser_step({"status": "pending"}, {"status": "expired"})
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", "--no-browser",
                  input="pw\n")
 
     assert result.exit_code == EXIT_API_ERROR
     output = " ".join(result.output.split())
-    assert "passkeys only" in output and "authenticator app" in output
+    assert "browser sign-in expired" in output and "lium workspaces login" in output
+    assert "[session]" not in config_text(home)
 

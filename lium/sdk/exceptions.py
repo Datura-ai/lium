@@ -35,7 +35,8 @@ class LiumSessionError(LiumAuthError):
 
 
 class LiumTwoFactorRequired(LiumSessionError):
-    """The account has two-factor sign-in on: finish with ``workspaces.login_two_factor(mfa_token, code)``."""
+    """The account has two-factor sign-in on: finish with ``workspaces.login_two_factor(mfa_token, code)``, or in a
+    browser with ``workspaces.start_browser_second_step(mfa_token)`` and ``poll_browser_second_step``."""
 
     def __init__(self, mfa_token: str) -> None:
         super().__init__("Two-factor authentication is on: a code from the authenticator app is needed")
