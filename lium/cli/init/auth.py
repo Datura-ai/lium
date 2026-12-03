@@ -74,6 +74,8 @@ def browser_auth() -> Optional[str]:
 class _HandBack(BaseHTTPRequestHandler):
     """The one request the browser makes once the person confirms: `/callback?code=..&state=..`."""
 
+    timeout = 5  # an idle connection (a browser preconnect) must not block the real hand-back
+
     def do_GET(self):
         query = parse_qs(urlsplit(self.path).query)
         server = self.server
