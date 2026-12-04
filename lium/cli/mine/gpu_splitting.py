@@ -899,6 +899,9 @@ def _prepare_partition(plan: SetupPlan, existing_partition_paths: set[str]) -> s
         console.dim(f"Creating partition on {plan.target.parent_disk} from {start} to {end}")
         run_command(["parted", "-s", plan.target.parent_disk, "mkpart", "primary", "xfs", start, end], True, True)
         run_command(["partprobe", plan.target.parent_disk], False, True)
+        # lsblk only lists the new partition once udev has processed the kernel's add event; if that wait
+        # fails, stop here, before anything is formatted, mounted or moved.
+        run_command(["udevadm", "settle"], True, True)
         plan.target.created_partition_path = _detect_new_partition(
             plan.target.parent_disk,
             existing_partition_paths,
@@ -1287,7 +1290,7 @@ def _execute_setup(plan: SetupPlan):
     3. Prepare the target partition
        - optional `parted -s <disk> mklabel gpt`
        - optional `parted -s <disk> mkpart primary xfs <start> <end>`
-       - optional `partprobe <disk>`
+       - optional `partprobe <disk>`, then `udevadm settle`
        - `lsblk --json -o PATH,PKNAME,TYPE` before/after via helper
        - or an exclusive create + `posix_fallocate` of the image file (mode 0600); the backup path must not exist
 
