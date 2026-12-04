@@ -12,7 +12,7 @@ class NodeFilters:
     countries: tuple = ()             # ISO codes or names, case-insensitive; any of them
     min_vram_gb: Optional[float] = None
     max_price_per_gpu_hour: Optional[float] = None
-    tier: Optional[str] = None        # "spot" or "secure"
+    tier: Optional[str] = None        # "spot", "flex" or "secure"
 
     @property
     def active(self) -> bool:

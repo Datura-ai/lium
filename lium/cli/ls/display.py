@@ -51,10 +51,12 @@ def _money(v: Optional[float]) -> str:
 
 def _tier_display(exe: ExecutorInfo) -> str:
     """Render tier with a risk-signalling colour: spot (reclaimable, no fee withheld)
-    in warning, secure in success, unknown as a dash."""
+    in warning, flex (may move to other GPUs) plain, secure in success, unknown as a dash."""
     tier = (exe.tier or "").strip().lower()
     if tier == "spot":
         return console.get_styled("spot", "warning")
+    if tier == "flex":
+        return console.get_styled("flex", "info")
     if tier == "secure":
         return console.get_styled("secure", "success")
     return "—"
