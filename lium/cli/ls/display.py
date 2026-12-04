@@ -103,6 +103,19 @@ POWER_LIMITED_FOOTNOTE = (
 )
 
 
+# DAH-7294: the Id cell's mark for a node with an intro price; the tip lists each marked row's intro price and hours.
+INTRO_MARK = "%"
+
+
+def intro_line(index: int, exe: ExecutorInfo) -> Optional[str]:
+    """The tip line for a node with an intro price, else None."""
+    price, hours = getattr(exe, "intro_price_per_gpu", None), getattr(exe, "intro_hours", None)
+    if not isinstance(price, (int, float)) or not isinstance(hours, int) or hours <= 0:
+        return None
+    return (f"{INTRO_MARK} {index}: ${price:.2f}/GPU·h for the first {hours} h, then ${exe.price_per_gpu:.2f}, "
+            "on your first rental of this node")
+
+
 def power_limited(exe: ExecutorInfo) -> bool:
     """Only the backend's explicit ``True`` marks a node: ``False`` is stock power, ``None`` unknown."""
     return getattr(exe, "gpu_power_limited", None) is True
@@ -297,8 +310,8 @@ def format_header(executor_count: int, pareto_count: int, show_pareto: bool) -> 
         return f"Nodes  ({executor_count} shown)"
 
 
-def format_tip(power_limited_rows: bool = False) -> str:
-    """Format tip message; the ``↓W`` legend only when a row in the table carries the mark."""
+def format_tip(power_limited_rows: bool = False, intro_lines: Optional[List[str]] = None) -> str:
+    """Format tip message; the ``↓W`` legend and the intro price lines only when a row carries the mark."""
     tip = (
         f"Tip: {console.get_styled('lium up <index>', 'success')} {console.get_styled('# e.g. lium up 1', 'dim')}\n"
         f"{console.get_styled('default order: cheapest $/GPU·h first; --sort picks another key', 'dim')}\n"
@@ -307,6 +320,8 @@ def format_tip(power_limited_rows: bool = False) -> str:
     )
     if power_limited_rows:
         tip += f"\n{console.get_styled(POWER_LIMITED_FOOTNOTE, 'dim')}"
+    for line in intro_lines or ():
+        tip += f"\n{console.get_styled(line, 'dim')}"
     return tip
 
 
@@ -356,6 +371,9 @@ def compact_executor(exe: ExecutorInfo, is_pareto: bool, index: int) -> Dict[str
         "gpu_power_limit_default_w": getattr(exe, "gpu_power_limit_default_w", None),
         # DAH-5995: the provider's notes from a fixed list, e.g. "May reboot occasionally"; null = the API sent none
         "provider_notes": getattr(exe, "provider_notes", None),
+        # DAH-7294: the % mark as fields: a renter's first rental of the node pays this per GPU-hour for these hours
+        "intro_price_per_gpu": getattr(exe, "intro_price_per_gpu", None),
+        "intro_hours": getattr(exe, "intro_hours", None),
     }
 
 
@@ -421,6 +439,7 @@ def build_executors_table(
     _add_table_columns(table, headers)
 
     # Add rows
+    intro_lines: List[str] = []
     for idx, (exe, is_pareto) in enumerate(zip(sorted_executors, pareto_flags), 1):
         s = _specs_row(exe)
 
@@ -430,6 +449,10 @@ def build_executors_table(
         huid_display = f"{console.get_styled('★', 'success')} {console.get_styled(huid, 'id')}" if is_pareto else f"  {console.get_styled(huid, 'id')}"
         if power_limited(exe):
             huid_display += f" {console.get_styled(POWER_LIMITED_MARK, 'warning')}"
+        intro = intro_line(idx, exe)
+        if intro:
+            huid_display += f" {console.get_styled(INTRO_MARK, 'success')}"
+            intro_lines.append(intro)
 
         # Style download speed in yellow when below 100 Mbps (the slow-node line the backend draws)
         dl_val, _ = network_speed(exe, "download")
@@ -461,6 +484,6 @@ def build_executors_table(
         table.add_row(*(cells[h] for h in headers))
 
     header = format_header(len(sorted_executors), pareto_count, show_pareto)
-    tip = format_tip(power_limited_rows=any(power_limited(exe) for exe in sorted_executors))
+    tip = format_tip(power_limited_rows=any(power_limited(exe) for exe in sorted_executors), intro_lines=intro_lines)
 
     return table, sorted_executors, header, tip

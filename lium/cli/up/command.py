@@ -651,6 +651,17 @@ def up_command(
             "with no refund, or run its GPUs at a reduced power limit."
         )
 
+    price_words = f"at ${rent_price:.2f}/h"
+    intro_price, intro_hours = getattr(executor, "intro_price_per_gpu", None), getattr(executor, "intro_hours", None)
+    # DAH-7294: the node's intro price (a --gpu rent selects again, so only a named node is quoted with it)
+    if not spec and isinstance(intro_price, (int, float)) and isinstance(intro_hours, int) and intro_hours > 0:
+        price_words = (
+            f"first {intro_hours} h at ${intro_price * rent_count:.2f}/h, then ${rent_price:.2f}/h "
+            "on your first rental of this node"
+        )
+        if yes:
+            ui.dim(f"Intro price on {executor.huid}: {price_words}.")
+
     if not no_backup:
         ui.dim("Backups on: Lium backs up this pod's data automatically. Turn off with --no-backup.")
 
@@ -659,7 +670,7 @@ def up_command(
             f"Acquire pod on {executor.huid} "
             f"({rent_count}×{executor.gpu_type}"
             f"{f' of {executor.gpu_count}' if rent_count != executor.gpu_count else ''}) "
-            f"at ${rent_price:.2f}/h?"
+            f"{price_words}?"
         )
         if restore_backup_id:
             confirm_msg += f" Restore backup {restore_backup_id} to {restore_path} after startup."

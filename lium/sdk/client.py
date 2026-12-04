@@ -1317,6 +1317,12 @@ class Lium:
                 executor_dict["scheduled_notice"] if isinstance(executor_dict.get("scheduled_notice"), dict) else None
             ),
             removal_at=executor_dict["removal_at"] if isinstance(executor_dict.get("removal_at"), str) else None,
+            intro_price_per_gpu=(
+                float(executor_dict["intro_price_per_gpu"])
+                if isinstance(executor_dict.get("intro_price_per_gpu"), (int, float))
+                and not isinstance(executor_dict.get("intro_price_per_gpu"), bool) else None
+            ),
+            intro_hours=_int_or_none(executor_dict, "intro_hours"),
             provider_notes=(
                 [n for n in executor_dict["provider_notes"] if isinstance(n, str)]
                 if isinstance(executor_dict.get("provider_notes"), list) else None

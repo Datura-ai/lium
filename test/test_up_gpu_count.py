@@ -289,3 +289,19 @@ def test_up_whole_host_only_explicit_count_is_sent_as_given(monkeypatch):
     _run_up(monkeypatch, "-c", "8", node_gpus=8, free=7, billed=8, visible=8, by_node=True)
 
     assert _FakeLium.up_kwargs.get("gpu_count") == 8
+
+
+def test_up_quotes_the_named_nodes_intro_price(monkeypatch):
+    """DAH-7294: the quote says 'first N h at $X/h, then $Y/h on your first rental of this node'."""
+    plain = _executor
+
+    def with_intro(*args, **kwargs):
+        executor = plain(*args, **kwargs)
+        executor.intro_price_per_gpu, executor.intro_hours = 6.0, 24
+        return executor
+
+    monkeypatch.setitem(globals(), "_executor", with_intro)
+    result = _run_up(monkeypatch, by_node=True)
+
+    # the console wraps the line: compare with the whitespace collapsed
+    assert "first 24 h at $48.00/h, then $64.00/h on your first rental of this node" in " ".join(result.output.split())

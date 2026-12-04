@@ -419,8 +419,9 @@ def intro_price(
     ctx: click.Context, node_id: str, intro_price_per_gpu: float | None, intro_hours: int | None, clear: bool
 ) -> None:
     """Secure nodes only. A renter's first rental of the node pays the intro price for its first HOURS, then the
-    node's price; both are fixed when it is rented. A cluster, replacement or moved rental, a renter's later rental
-    of the same node and a rental sold as Spot pay the node's price."""
+    node's price; both are fixed when it is rented. A renter's first rental through a new cluster takes it too. A
+    cluster repair, replacement or moved rental, a renter's later rental of the same node and a rental sold as Spot
+    pay the node's price."""
     given = (intro_price_per_gpu is not None, intro_hours is not None)
     if any(given) if clear else not all(given):
         raise click.UsageError("give --price and --hours, or --clear")
