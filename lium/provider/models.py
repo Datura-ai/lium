@@ -100,7 +100,8 @@ class UpdatePricePayload(BaseModel):
 
 
 class SetIntroPricePayload(BaseModel):
-    """DAH-7294: a renter's first rental of the node (not a cluster, replacement or moved rental) pays
+    """DAH-7294: a renter's first rental of the node, also through a new cluster (not a cluster repair, replacement or
+    moved rental), pays
     ``intro_price_per_gpu`` for its first ``intro_hours`` hours (24 to 720), then the node's price. Both None removes
     it; the portal checks the node is Secure and the intro is below its price."""
 
