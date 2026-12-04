@@ -97,6 +97,10 @@ class ExecutorInfo(_Serializable):
     # When an open permanent removal deletes a pod on the node (ISO 8601 UTC), also when an earlier maintenance
     # window is the ``scheduled_notice``; None = no removal, or the API did not send it.
     removal_at: Optional[str] = None
+    # DAH-7294 intro price: a renter's first rental of this node pays ``intro_price_per_gpu`` (USD per GPU-hour)
+    # for its first ``intro_hours`` hours, then ``price_per_gpu``. None = the node has no intro price.
+    intro_price_per_gpu: Optional[float] = None
+    intro_hours: Optional[int] = None
 
     @property
     def notice_warning(self) -> Optional[str]:
