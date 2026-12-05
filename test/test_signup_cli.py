@@ -552,18 +552,88 @@ def test_a_given_code_answers_once_then_a_terminal_is_asked(monkeypatch, stored_
     assert codes == ["123456", "654321"]
 
 
-def test_a_passkey_only_account_is_told_the_cli_cannot_ask_for_a_passkey(monkeypatch, stored_config):
+def _browser_step_server(monkeypatch, totp_status=409):
+    """The login answers with a challenge, the code with `totp_status`, and the browser step with a session."""
+    sent = []
     app_off = {"message": {"totp": "The authenticator app is off for this account. Use a passkey."}}
-    monkeypatch.setattr(
-        signup_actions.requests, "post",
-        lambda url, **kwargs: FakeResponse(409, app_off) if url.endswith("/auth/login-totp") else FakeResponse(200, CHALLENGE),
-    )
+
+    def fake_post(url, **kwargs):
+        path = url.rsplit("/api", 1)[-1]
+        sent.append((path, kwargs.get("json"), kwargs.get("headers")))
+        if path == "/auth/login-totp":
+            return FakeResponse(totp_status, app_off)
+        if path == "/cli-auth/init":
+            return FakeResponse(200, {"session_id": "s-1", "browser_url": "https://lium.io/cli-auth/s-1",
+                                      "expires_in_seconds": 600})
+        if path == "/cli-auth/token":
+            return FakeResponse(200, {"status": "approved", "session_token": "jwt-from-browser"})
+        if path == "/keys":
+            return FakeResponse(200, {"id": 7, "key": "sk_billing", "scopes": ["billing"]})
+        return FakeResponse(200, CHALLENGE)
+
+    def fake_confirm(start, poll, redeem, **kwargs):
+        start({"redirect_port": 50123, "code_challenge": "challenge", "state": "state"})
+        return redeem("loopback-code", "verifier")
+
+    monkeypatch.setattr(signup_actions.requests, "post", fake_post)
+    monkeypatch.setattr(signup_actions, "confirm_in_browser", fake_confirm)
+    return sent
+
+
+def test_a_passkey_only_account_finishes_the_second_step_in_a_browser(monkeypatch, stored_config):
+    # the server's 409 (authenticator app off): no code can finish it, the browser page can (DAH-7580's flow)
+    sent = _browser_step_server(monkeypatch)
 
     result = signup_actions.MintBillingKeyAction(
         email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source("123456")
     ).execute({})
 
-    assert result.ok is False and "passkeys only" in result.error
+    assert result.ok, result.error
+    paths = [p for p, _, _ in sent]
+    assert paths == ["/users/login", "/auth/login-totp", "/cli-auth/init", "/cli-auth/token", "/keys"]
+    init = sent[2][1]
+    assert init["mfa_token"] == "mfa.fixture.token" and init["redirect_port"] == 50123
+    assert sent[3][1] == {"code": "loopback-code", "code_verifier": "verifier"}
+    assert sent[4][2]["Authorization"] == "Bearer jwt-from-browser"
+
+
+def test_enter_at_the_code_prompt_confirms_in_a_browser(monkeypatch, stored_config):
+    sent = _browser_step_server(monkeypatch, totp_status=200)
+    monkeypatch.setattr(signup_actions, "is_interactive", lambda: True)
+    monkeypatch.setattr(signup_actions.click, "prompt", lambda *a, **k: k.get("default", "654321"))
+
+    result = signup_actions.MintBillingKeyAction(
+        email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source()
+    ).execute({})
+
+    assert result.ok, result.error
+    assert "/auth/login-totp" not in [p for p, _, _ in sent]
+
+
+def test_an_expired_browser_step_is_named_and_no_key_is_kept(monkeypatch, stored_config):
+    _browser_step_server(monkeypatch)
+    monkeypatch.setattr(signup_actions, "confirm_in_browser", lambda *a, **k: None)
+
+    result = signup_actions.MintBillingKeyAction(
+        email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source("123456")
+    ).execute({})
+
+    assert result.ok is False and "browser sign-in expired" in result.error
+    assert "billing_api_key" not in stored_config
+
+
+def test_the_browser_step_hint_names_no_flag_signup_lacks(monkeypatch, capsys):
+    from lium.cli.init import auth
+
+    page = {"session_id": "s-1", "browser_url": "https://lium.io/cli-auth/s-1", "expires_in_seconds": 0}
+    monkeypatch.setattr(signup_actions, "request_same_origin", lambda *a, **k: FakeResponse(200, page))
+    monkeypatch.setattr(auth.webbrowser, "open", lambda url: True)
+
+    token, error = signup_actions._browser_second_step("mfa.fixture.token")
+
+    assert token is None and "expired" in error
+    err = capsys.readouterr().err
+    assert "https://lium.io/cli-auth/s-1" in err and "--no-browser" not in err
 
 
 def test_a_wrong_two_factor_code_is_named_and_no_key_is_kept(monkeypatch, stored_config):
