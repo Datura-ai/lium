@@ -153,3 +153,51 @@ def test_a_retried_get_says_what_it_waited_on(monkeypatch, caplog):
     assert len(messages) == 2
     assert "GET /pods" in messages[0] and "connect timeout" in messages[0] and "try 2 of 3" in messages[0]
     assert "read timeout" in messages[1] and "try 3 of 3" in messages[1]
+
+
+def test_a_retry_warning_never_repeats_an_id_from_the_path_or_the_error(monkeypatch, caplog):
+    poll_id = "the-poll-id"
+    url = f"https://lium.io/api/auth/cli-login/poll/{poll_id}?state={poll_id}"
+    outcomes = [
+        requests.ConnectionError(f"Connection reset by peer for url: {url}"),
+        requests.ReadTimeout(f"Read timed out. (read timeout=30) url: {url}"),
+    ]
+
+    class _Ok:
+        ok = True
+        status_code = 200
+
+        def json(self):
+            return []
+
+    def fake_request(method, url, headers=None, timeout=None, **kwargs):
+        if outcomes:
+            raise outcomes.pop(0)
+        return _Ok()
+
+    monkeypatch.setattr(client_module.requests, "request", fake_request)
+    caplog.set_level("WARNING", logger="lium.sdk")
+
+    Lium(Config(api_key="test"))._request("GET", f"/auth/cli-login/poll/{poll_id}?state={poll_id}")
+
+    messages = [r.getMessage() for r in caplog.records if r.name == "lium.sdk"]
+    assert len(messages) == 2
+    assert all("GET /auth/…" in m for m in messages)
+    assert "could not connect" in messages[0] and "read timeout" in messages[1]
+    assert not any(poll_id in m for m in messages)
+
+
+def test_a_wrapped_transport_error_keeps_its_stage_but_not_its_text():
+    from lium.sdk.utils import retry_stage
+
+    class _PortalError(Exception):
+        pass
+
+    try:
+        try:
+            raise requests.ReadTimeout("url: /poll/s3cr3t")
+        except requests.ReadTimeout as inner:
+            raise _PortalError("request failed: url: /poll/s3cr3t") from inner
+    except _PortalError as exc:
+        stage = retry_stage(exc)
+    assert "read timeout" in stage and "s3cr3t" not in stage

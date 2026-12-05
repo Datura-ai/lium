@@ -186,18 +186,37 @@ logger = logging.getLogger("lium.sdk")
 
 
 def retry_stage(exc: BaseException) -> str:
-    """What a failed try was waiting on, in words: connecting, reading the answer, or the server's own reply."""
-    if isinstance(exc, requests.ConnectTimeout):
-        return "no connection to the server within the connect timeout"
-    if isinstance(exc, requests.ReadTimeout):
-        return "connected, but no answer within the read timeout"
-    if isinstance(exc, requests.ConnectionError):
-        return f"could not connect to the server ({exc})"
+    """What a failed try was waiting on, in fixed words: connecting, reading the answer, or the server's own reply.
+
+    Never the exception's text: requests puts the request URL (with any one-time id in it) into its messages, and a
+    wrapping error (the provider portal's) repeats them. The cause chain decides the stage.
+    """
+    seen = exc
+    for _ in range(5):  # the wrapped transport error, if any
+        if isinstance(seen, requests.ConnectTimeout):
+            return "no connection to the server within the connect timeout"
+        if isinstance(seen, requests.ReadTimeout):
+            return "connected, but no answer within the read timeout"
+        if isinstance(seen, requests.ConnectionError):
+            return "could not connect to the server"
+        nxt = seen.__cause__ or getattr(seen, "cause", None)
+        if not isinstance(nxt, BaseException):
+            break
+        seen = nxt
     if isinstance(exc, LiumRateLimitError):
         return "rate limited by the server"
     if isinstance(exc, LiumServerError):
-        return f"server error ({exc})"
-    return f"{type(exc).__name__}: {exc}"
+        return f"server error (HTTP {getattr(exc, 'status_code', None) or 'unknown'})"
+    return type(exc).__name__
+
+
+def retry_label(path: str) -> str:
+    """The path's first segment only (``/pods/<id>/reset-gpu`` -> ``/pods/…``): later segments and the query can carry a
+    one-time id (a sign-in poll's session id), and a warning on stderr must never repeat one."""
+    segments = [s for s in path.split("?", 1)[0].split("/") if s]
+    if not segments:
+        return "/"
+    return f"/{segments[0]}/…" if len(segments) > 1 else f"/{segments[0]}"
 
 
 def with_retry(max_attempts: int = 3, delay: float = 1.0, exceptions: tuple = TRANSIENT_ERRORS):
@@ -218,7 +237,7 @@ def with_retry(max_attempts: int = 3, delay: float = 1.0, exceptions: tuple = TR
                         raise
                     # the SDK's request helpers take (self, method, path, ...)
                     if len(args) >= 3 and isinstance(args[1], str) and isinstance(args[2], str):
-                        what = f"{args[1].upper()} {args[2]}"
+                        what = f"{args[1].upper()} {retry_label(args[2])}"
                     else:
                         what = getattr(func, "__name__", "request")
                     logger.warning(
