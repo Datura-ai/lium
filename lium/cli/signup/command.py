@@ -28,7 +28,8 @@ FUND_BEFORE_RENTING = "Check the balance with 'lium balance' and fund the accoun
               help="Also mint a key holding only the 'billing' scope (top-ups, no pods), kept as [api] billing_api_key.")
 @click.option("--totp-code", "totp_code", default=None,
               help="Authenticator or recovery code, for an e-mail account with two-factor sign-in on "
-                   "(asked for on a terminal when needed).")
+                   "(asked for on a terminal when needed; with no code, or on an account with passkeys only, "
+                   "the sign-in is confirmed in a browser page).")
 @click.option("--json", "json_output", is_flag=True, help="Print machine-readable JSON")
 @handle_errors
 def signup_command(email: str | None, no_email: bool, display_name: str | None, password: str | None,

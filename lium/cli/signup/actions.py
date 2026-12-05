@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import platform
 import secrets
 import string
 from datetime import datetime, timezone
@@ -11,6 +12,7 @@ import click
 import requests
 
 from lium.cli.actions import ActionResult
+from lium.cli.init.auth import SECOND_STEP_PROMPT, confirm_in_browser
 from lium.cli.interactive import is_interactive
 from lium.cli.settings import config
 from lium.sdk.exceptions import LiumError
@@ -123,7 +125,8 @@ def refuse_if_key_configured() -> ActionResult | None:
 
 def totp_code_source(totp_code: str | None = None):
     """Codes for a sign-in that asks for one (lium#370's rule): ``--totp-code`` answers the first ask,
-    a terminal is asked after that, and without one nothing is asked (``None``)."""
+    a terminal is asked after that (Enter: confirm in a browser instead), and without one nothing is
+    asked (``None``, which also goes to the browser page)."""
     given = [totp_code] if totp_code else []
 
     def ask() -> str | None:
@@ -131,19 +134,22 @@ def totp_code_source(totp_code: str | None = None):
             return given.pop()
         if not is_interactive():
             return None
-        return click.prompt("Authenticator code (or a recovery code)", err=True, hide_input=True)
+        return click.prompt(SECOND_STEP_PROMPT, default="", show_default=False, err=True, hide_input=True)
 
     return ask
 
 
 def _signed_in(body: dict, ask_code) -> tuple[str | None, str | None]:
-    """The session token of a login answer, finishing a two-factor challenge (DAH-5906) with a code."""
+    """The session token of a login answer, finishing a two-factor challenge (DAH-5906) with a code, or with
+    the browser page (passkey or code, DAH-7580) when there is no code or the account has passkeys only."""
     if not body.get("mfa_required"):
         token = body.get("token")
         return (token, None) if token else (None, "login returned no session token")
-    code = ask_code() if ask_code else None
-    if not code:
+    if ask_code is None:
         return None, "the account asks for a two-factor code: pass --totp-code <code>, or run it in a terminal"
+    code = ask_code()
+    if not code:
+        return _browser_second_step(body.get("mfa_token"))
     try:
         response = request_same_origin(
             _send, "POST", f"{base_url()}/auth/login-totp",
@@ -154,13 +160,34 @@ def _signed_in(body: dict, ask_code) -> tuple[str | None, str | None]:
     if response.status_code == 401:
         return None, "login refused: wrong or expired two-factor code"
     if response.status_code == 409 and _two_factor_detail(response) == PASSKEY_ONLY_DETAIL:
-        return None, (
-            "this account signs in with passkeys only, and the CLI cannot ask for a passkey: "
-            "turn on the authenticator app too in Account Settings on lium.io"
-        )
+        return _browser_second_step(body.get("mfa_token"))
     if response.status_code >= 400:
         return None, f"two-factor login failed with HTTP {response.status_code}"
     token = _json_object(response).get("token")
+    return (token, None) if token else (None, "login returned no session token")
+
+
+def _browser_second_step(mfa_token) -> tuple[str | None, str | None]:
+    """The same browser page as `lium workspaces login` (``/cli-auth/init``, ``/poll``, ``/token``)."""
+    def call(method: str, path: str, **kwargs) -> dict:
+        response = request_same_origin(_send, method, f"{base_url()}{path}", timeout=REQUEST_TIMEOUT, **kwargs)
+        if response.status_code >= 400:
+            raise LiumError(f"HTTP {response.status_code}")
+        return _json_object(response)
+
+    try:
+        answer = confirm_in_browser(
+            lambda loopback: call(
+                "POST", "/cli-auth/init", json={"mfa_token": mfa_token, "device_name": platform.node() or None, **loopback}
+            ),
+            lambda session_id: call("GET", f"/cli-auth/poll/{quote(str(session_id), safe='')}"),
+            lambda code, verifier: call("POST", "/cli-auth/token", json={"code": code, "code_verifier": verifier}),
+        )
+    except (requests.RequestException, LiumError, KeyError) as e:
+        return None, f"browser sign-in failed: {e}"
+    if answer is None:
+        return None, "the browser sign-in expired or was already used: run the signup again"
+    token = answer.get("session_token")
     return (token, None) if token else (None, "login returned no session token")
 
 
