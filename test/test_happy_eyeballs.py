@@ -1,0 +1,155 @@
+"""A dead address family must not stall every call (lium ps --format json taking minutes).
+
+urllib3 tries resolved addresses one after another, each with the full connect timeout, so a machine whose
+IPv6 route drops packets waited 30 s per IPv6 address before trying IPv4. ``lium.sdk.net`` races them.
+"""
+
+import socket
+import threading
+import time
+
+import pytest
+import requests
+
+from lium.sdk import Config, Lium, net
+from lium.sdk import client as client_module
+
+V6 = socket.AF_INET6
+V4 = socket.AF_INET
+
+
+def _info(family, addr):
+    return (family, socket.SOCK_STREAM, 6, "", (addr, 443))
+
+
+class _FakeSocket:
+    """``connect`` hangs until its timeout for addresses starting with "dead", fails at once for "refused"."""
+
+    opened = []
+
+    def __init__(self, family, socktype, proto):
+        self.timeout = None
+        self.closed = False
+        self.addr = None
+        _FakeSocket.opened.append(self)
+
+    def setsockopt(self, *args):
+        pass
+
+    def settimeout(self, timeout):
+        self.timeout = timeout
+
+    def bind(self, addr):
+        pass
+
+    def connect(self, sa):
+        self.addr = sa[0]
+        if self.addr.startswith("dead"):
+            time.sleep(self.timeout)
+            raise socket.timeout("timed out")
+        if self.addr.startswith("refused"):
+            raise ConnectionRefusedError(111, "refused")
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def fake_net(monkeypatch):
+    _FakeSocket.opened = []
+    monkeypatch.setattr(net.socket, "socket", _FakeSocket)
+
+    def resolve(infos):
+        monkeypatch.setattr(net.socket, "getaddrinfo", lambda *a, **k: list(infos))
+
+    return resolve
+
+
+def test_families_are_interleaved_starting_with_the_first():
+    infos = [_info(V6, "a"), _info(V6, "b"), _info(V6, "c"), _info(V4, "x"), _info(V4, "y")]
+    assert [i[4][0] for i in net._interleave(infos)] == ["a", "x", "b", "y", "c"]
+
+
+def test_a_blackholed_ipv6_does_not_wait_out_the_connect_timeout(fake_net):
+    fake_net([_info(V6, "dead1"), _info(V6, "dead2"), _info(V6, "dead3"), _info(V4, "live")])
+
+    start = time.monotonic()
+    sock = net.create_connection(("lium.io", 443), timeout=5)
+
+    assert sock.addr == "live"
+    assert time.monotonic() - start < 2  # sequential tries would take 3 x 5 s
+
+
+def test_losing_attempts_are_closed(fake_net):
+    fake_net([_info(V6, "dead1"), _info(V4, "live")])
+
+    sock = net.create_connection(("lium.io", 443), timeout=0.5)
+    time.sleep(0.8)  # let the dead attempt finish
+
+    losers = [s for s in _FakeSocket.opened if s is not sock]
+    assert losers and all(s.closed for s in losers)
+    assert not sock.closed
+
+
+def test_all_refused_raises_the_last_error(fake_net):
+    fake_net([_info(V6, "refused1"), _info(V4, "refused2")])
+
+    with pytest.raises(ConnectionRefusedError):
+        net.create_connection(("lium.io", 443), timeout=5)
+
+
+def test_all_hanging_raises_a_timeout_soon_after_the_timeout(fake_net):
+    fake_net([_info(V6, "dead1"), _info(V4, "dead2")])
+
+    start = time.monotonic()
+    with pytest.raises(socket.timeout):
+        net.create_connection(("lium.io", 443), timeout=0.3)
+    assert time.monotonic() - start < 0.3 + 2 * net.ATTEMPT_DELAY + 0.5
+
+
+def test_a_real_local_connect_works():
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    accepted = threading.Thread(target=lambda: server.accept()[0].close(), daemon=True)
+    accepted.start()
+    try:
+        sock = net.create_connection(("127.0.0.1", server.getsockname()[1]), timeout=5)
+        sock.close()
+    finally:
+        server.close()
+
+
+def test_install_routes_urllib3_through_the_race(monkeypatch):
+    import urllib3.util.connection
+
+    monkeypatch.setattr(urllib3.util.connection, "create_connection", urllib3.util.connection.create_connection)
+    monkeypatch.setattr(net, "_installed", False)
+    net.install()
+    assert urllib3.util.connection.create_connection is net.create_connection
+
+
+def test_a_retried_get_says_what_it_waited_on(monkeypatch, caplog):
+    outcomes = [requests.ConnectTimeout("connect timed out"), requests.ReadTimeout("read timed out")]
+
+    class _Ok:
+        ok = True
+        status_code = 200
+
+        def json(self):
+            return []
+
+    def fake_request(method, url, headers=None, timeout=None, **kwargs):
+        if outcomes:
+            raise outcomes.pop(0)
+        return _Ok()
+
+    monkeypatch.setattr(client_module.requests, "request", fake_request)
+    caplog.set_level("WARNING", logger="lium.sdk")
+
+    assert Lium(Config(api_key="test"))._request("GET", "/pods").json() == []
+
+    messages = [r.getMessage() for r in caplog.records if r.name == "lium.sdk"]
+    assert len(messages) == 2
+    assert "GET /pods" in messages[0] and "connect timeout" in messages[0] and "try 2 of 3" in messages[0]
+    assert "read timeout" in messages[1] and "try 3 of 3" in messages[1]
