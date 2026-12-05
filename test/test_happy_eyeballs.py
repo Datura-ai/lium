@@ -5,6 +5,7 @@ IPv6 route drops packets waited 30 s per IPv6 address before trying IPv4. ``lium
 """
 
 import socket
+import struct
 import threading
 import time
 
@@ -201,3 +202,33 @@ def test_a_wrapped_transport_error_keeps_its_stage_but_not_its_text():
     except _PortalError as exc:
         stage = retry_stage(exc)
     assert "read timeout" in stage and "s3cr3t" not in stage
+
+
+def test_a_reset_after_the_request_is_not_called_a_failed_connect():
+    from lium.sdk.utils import retry_stage
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def reset_after_request():
+        conn, _ = listener.accept()
+        conn.recv(4096)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # RST on close
+        conn.close()
+
+    threading.Thread(target=reset_after_request, daemon=True).start()
+    with pytest.raises(requests.ConnectionError) as reset:
+        requests.get(f"http://127.0.0.1:{port}/auth/poll", timeout=5)
+    listener.close()
+
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    free_port = closed.getsockname()[1]
+    closed.close()
+    with pytest.raises(requests.ConnectionError) as refused:
+        requests.get(f"http://127.0.0.1:{free_port}/auth/poll", timeout=5)
+
+    assert "dropped the connection" in retry_stage(reset.value)
+    assert retry_stage(refused.value) == "could not connect to the server"

@@ -11,6 +11,7 @@ from typing import Callable, Optional, TypeVar
 from urllib.parse import urljoin, urlparse
 
 import requests
+import urllib3.exceptions
 
 from .exceptions import LiumError, LiumRateLimitError, LiumServerError
 
@@ -191,23 +192,37 @@ def retry_stage(exc: BaseException) -> str:
     Never the exception's text: requests puts the request URL (with any one-time id in it) into its messages, and a
     wrapping error (the provider portal's) repeats them. The cause chain decides the stage.
     """
-    seen = exc
-    for _ in range(5):  # the wrapped transport error, if any
+    chain = _cause_chain(exc)
+    for seen in chain:
         if isinstance(seen, requests.ConnectTimeout):
             return "no connection to the server within the connect timeout"
         if isinstance(seen, requests.ReadTimeout):
             return "connected, but no answer within the read timeout"
         if isinstance(seen, requests.ConnectionError):
+            # urllib3 raises ProtocolError once the request went out (a reset or a close mid-answer); a refused or
+            # unreachable connect arrives as MaxRetryError -> NewConnectionError instead
+            if any(isinstance(c, (urllib3.exceptions.ProtocolError, ConnectionResetError, ConnectionAbortedError))
+                   for c in chain):
+                return "connected, but the server dropped the connection before answering"
             return "could not connect to the server"
-        nxt = seen.__cause__ or getattr(seen, "cause", None)
-        if not isinstance(nxt, BaseException):
-            break
-        seen = nxt
     if isinstance(exc, LiumRateLimitError):
         return "rate limited by the server"
     if isinstance(exc, LiumServerError):
         return f"server error (HTTP {getattr(exc, 'status_code', None) or 'unknown'})"
     return type(exc).__name__
+
+
+def _cause_chain(exc: BaseException, limit: int = 6) -> list:
+    """exc, then what it wraps: ``__cause__``, a portal error's ``cause``, a requests error's ``args[0]``, urllib3's
+    ``reason``."""
+    chain, seen = [], exc
+    while isinstance(seen, BaseException) and len(chain) < limit and seen not in chain:
+        chain.append(seen)
+        nxt = seen.__cause__ or getattr(seen, "cause", None) or getattr(seen, "reason", None)
+        if not isinstance(nxt, BaseException) and seen.args and isinstance(seen.args[0], BaseException):
+            nxt = seen.args[0]
+        seen = nxt
+    return chain
 
 
 def retry_label(path: str) -> str:
