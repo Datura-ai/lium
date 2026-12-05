@@ -658,8 +658,8 @@ def _gpu_clock_outcome(gpu: Dict[str, Any]) -> GpuClockOutcome:
 
 GPU_RESET_POLL_SECONDS = 3
 GPU_RESET_POLL_TIMEOUT_SECONDS = 30
-# the server marks a reset `timeout` after 300 s; wait past that to read its own answer
-GPU_RESET_CLIENT_DEADLINE_SECONDS = 330
+# the server keeps a reset's state for 1 h (then the poll answers 404); a server unanswered that long has lost it
+GPU_RESET_SERVER_KEEPS_SECONDS = 3600
 GPU_RESET_MAY_STILL_RUN = "The reset may still finish; check the pod's GPUs (nvidia-smi) before you reset again"
 GPU_CLOCKS_MAY_HAVE_CHANGED = "The clocks may already have changed; check them in the pod (nvidia-smi -q -d CLOCK) before you try again"
 
@@ -2853,7 +2853,9 @@ class Lium:
 
         Every process in the pod is stopped, even when one GPU is named; files are kept and the
         SSH host key stays. ``POST /pods/{id}/reset-gpu`` starts the reset (202 with a ``request_id``),
-        then ``GET /pods/{id}/reset-gpu/{request_id}`` is polled until it ends; a reset takes 1 to 2 minutes.
+        then ``GET /pods/{id}/reset-gpu/{request_id}`` is polled until the server gives a final status; a reset
+        takes 1 to 2 minutes. There is no client-side limit on a running reset: the server ends it on the GPU
+        host's answer or when the host disconnects.
 
         Args:
             pod: Pod whose GPUs to reset.
@@ -2867,12 +2869,11 @@ class Lium:
             LiumGpuOperationError: the reset operation failed and returned per-GPU outcomes. Inspect ``gpus`` and
                 ``container_restarted``; the container can fail to restart even when every GPU reset succeeds.
             LiumError: refusals with the API's ``code`` (``invalid_gpu_index``, ``mig_enabled``, ...).
-            LiumServerError: ``gpu_reset_unavailable`` (the request was not sent, or the server gave up waiting)
-                or ``gpu_reset_timeout`` (this client gave up waiting or lost the connection); after both
-                the reset may still finish.
+            LiumServerError: ``gpu_reset_unavailable`` (the request was not sent, or the GPU host disconnected
+                before answering) or ``gpu_reset_timeout`` (the connection was lost while the reset was sent, or
+                the server did not answer a poll for an hour); after both the reset may still finish.
         """
         started = time.monotonic()
-        deadline = started + GPU_RESET_CLIENT_DEADLINE_SECONDS
         try:
             # sent once: a 429 is the 1/min limit and a second reset must not follow a lost answer;
             # an old backend answers 200 with the result after up to 50 s, past the 30 s default timeout
@@ -2885,23 +2886,24 @@ class Lium:
                     f"GPU reset: no answer from the server ({e})", code="gpu_reset_timeout", hint=GPU_RESET_MAY_STILL_RUN,
                 ) from e
             request_id = body.get("request_id")
+            answered = time.monotonic()
             while body.get("status") == "running":
                 if on_progress:
                     on_progress(time.monotonic() - started)
                 time.sleep(GPU_RESET_POLL_SECONDS)
-                time_left = deadline - time.monotonic()
-                if time_left <= 0:
+                if time.monotonic() - answered > GPU_RESET_SERVER_KEEPS_SECONDS:
                     raise LiumServerError(
-                        f"GPU reset {request_id} did not finish in {GPU_RESET_CLIENT_DEADLINE_SECONDS} s",
+                        f"GPU reset {request_id}: the server did not answer for {GPU_RESET_SERVER_KEEPS_SECONDS} s",
                         code="gpu_reset_timeout", hint=GPU_RESET_MAY_STILL_RUN,
                     )
                 try:
                     body = self._request(
                         "GET", f"/pods/{pod.id}/reset-gpu/{request_id}",
-                        retry=False, timeout=min(GPU_RESET_POLL_TIMEOUT_SECONDS, time_left),
+                        retry=False, timeout=GPU_RESET_POLL_TIMEOUT_SECONDS,
                     ).json()
+                    answered = time.monotonic()
                 except TRANSIENT_ERRORS:
-                    continue  # 5xx, 429 or a lost connection: the reset runs on, poll again until the deadline
+                    continue  # 5xx, 429 or a lost connection: the reset runs on, poll again
                 except LiumError as e:
                     e.hint = GPU_RESET_MAY_STILL_RUN  # the reset was sent: a "Retry" could start a second one
                     raise

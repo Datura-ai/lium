@@ -329,19 +329,29 @@ def test_sdk_server_timeout_status_says_the_reset_may_still_finish(monkeypatch, 
 
 
 @responses.activate
-def test_sdk_client_deadline_stops_polling_with_a_timeout_error(monkeypatch, clock):
+def test_sdk_waits_for_the_server_answer_with_no_clock_of_its_own(monkeypatch, clock):
     responses.post(POST_URL, status=202, json=RUNNING)
-    responses.get(GET_URL, json=RUNNING)
+    for _ in range(200):  # 600 s of `running`, past the 330 s the client used to give up at
+        responses.get(GET_URL, json=RUNNING)
+    responses.get(GET_URL, json=DONE)
 
-    with pytest.raises(LiumServerError) as exc:
-        _client(monkeypatch).reset_gpu(SimpleNamespace(id=POD_ID))
-
-    assert exc.value.code == "gpu_reset_timeout" and "req-1" in str(exc.value)
-    assert sum(clock) > 300  # past the server's own 300 s deadline
+    assert _client(monkeypatch).reset_gpu(SimpleNamespace(id=POD_ID)) == RESULT
+    assert sum(clock) == 603
 
 
 @responses.activate
-def test_sdk_poll_failure_says_the_reset_may_still_run(monkeypatch, clock):
+def test_sdk_expired_reset_ends_with_the_server_404(monkeypatch, clock):
+    responses.post(POST_URL, status=202, json=RUNNING)
+    responses.get(GET_URL, status=404, json={"error": {"code": "gpu_reset_not_found", "message": "No GPU reset"}})
+
+    with pytest.raises(LiumError) as exc:
+        _client(monkeypatch).reset_gpu(SimpleNamespace(id=POD_ID))
+
+    assert not isinstance(exc.value, LiumServerError) and "still" in exc.value.hint
+
+
+@responses.activate
+def test_sdk_poll_failure_for_as_long_as_the_server_keeps_the_reset_says_it_may_still_run(monkeypatch, clock):
     responses.post(POST_URL, status=202, json=RUNNING)
     responses.get(GET_URL, status=503, json={"detail": "unavailable"})
 
@@ -349,6 +359,19 @@ def test_sdk_poll_failure_says_the_reset_may_still_run(monkeypatch, clock):
         _client(monkeypatch).reset_gpu(SimpleNamespace(id=POD_ID))
 
     assert exc.value.code == "gpu_reset_timeout" and "still" in exc.value.hint
+    assert 3600 < sum(clock) <= 3603
+
+
+@responses.activate
+def test_sdk_each_server_answer_restarts_the_no_answer_clock(monkeypatch, clock):
+    responses.post(POST_URL, status=202, json=RUNNING)
+    for _ in range(2):
+        for _ in range(1100):  # 3300 s unanswered, under the hour the server keeps the reset
+            responses.get(GET_URL, status=503, json={"detail": "unavailable"})
+        responses.get(GET_URL, json=RUNNING)
+    responses.get(GET_URL, json=DONE)
+
+    assert _client(monkeypatch).reset_gpu(SimpleNamespace(id=POD_ID)) == RESULT
 
 
 @responses.activate
@@ -367,7 +390,7 @@ def test_cli_progress_stays_off_stdout_under_json(monkeypatch):
 
 
 def test_cli_client_timeout_says_the_reset_may_still_run(monkeypatch):
-    timeout = LiumServerError("GPU reset req-1 did not finish in 330 s", code="gpu_reset_timeout")
+    timeout = LiumServerError("GPU reset req-1: the server did not answer for 3600 s", code="gpu_reset_timeout")
     result, _ = _run(monkeypatch, ["my-pod", "--yes", "--json"], timeout)
 
     envelope = json.loads(result.stderr.strip().splitlines()[-1])
@@ -391,15 +414,14 @@ def test_sdk_keeps_polling_through_5xx_and_network_errors(monkeypatch, clock):
 
 
 @responses.activate
-def test_sdk_poll_timeout_is_clamped_to_the_time_left(monkeypatch, clock):
+def test_sdk_each_poll_waits_at_most_30_s(monkeypatch, clock):
     responses.post(POST_URL, status=202, json=RUNNING)
     responses.get(GET_URL, json=RUNNING)
+    responses.get(GET_URL, json=DONE)
 
-    with pytest.raises(LiumServerError):
-        _client(monkeypatch).reset_gpu(SimpleNamespace(id=POD_ID))
+    _client(monkeypatch).reset_gpu(SimpleNamespace(id=POD_ID))
 
-    timeouts = [c.request.req_kwargs["timeout"] for c in responses.calls[1:]]
-    assert max(timeouts) <= 30 and timeouts[-1] <= 3
+    assert [c.request.req_kwargs["timeout"] for c in responses.calls[1:]] == [30, 30]
 
 
 @responses.activate
