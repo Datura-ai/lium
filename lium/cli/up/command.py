@@ -637,6 +637,12 @@ def up_command(
     # say both before renting, with or without --yes (on stderr, so --json stdout stays one document)
     if getattr(executor, "tier", None) == "spot":
         ui.notice_warning(f"{executor.huid} is a Spot node: the provider can reclaim it at any time, with no refund.")
+    if getattr(executor, "tier", None) == "flex":
+        ui.notice_warning(
+            f"{executor.huid} is a FLEX node: the pod may move to other GPUs of the same model and count. "
+            "Every move stops running processes and loses files outside the volume; files in the volume stay. "
+            "The break is not billed. See https://docs.lium.io/pod-users/node-tiers"
+        )
     if getattr(executor, "notice_warning", None):
         ui.notice_warning(executor.notice_warning)
     if getattr(executor, "gpu_power_limited", None) and executor.gpu_power_limit_w:
@@ -648,7 +654,8 @@ def up_command(
         # a --gpu rental selects again at rent time, so the node checked above may not be the one rented
         ui.notice_warning(
             "Selection is repeated when renting. The rented node may be Spot, reclaimable at any time "
-            "with no refund, or run its GPUs at a reduced power limit."
+            "with no refund, FLEX, which may move the pod to other GPUs and lose files outside the volume, "
+            "or run its GPUs at a reduced power limit."
         )
 
     if not no_backup:

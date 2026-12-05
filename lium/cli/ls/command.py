@@ -37,7 +37,7 @@ def ls_store_executor(gpu_type: Optional[str] = None) -> List[ExecutorInfo]:
 @click.option("--country", "countries", multiple=True, metavar="CODE|NAME", help="Only nodes in these countries (ISO code or name; repeatable or comma-separated)")
 @click.option("--min-vram", "min_vram_gb", type=float, metavar="GB", help="Minimum memory per GPU in GB, e.g. 80")
 @click.option("--max-price", "max_price", type=float, metavar="USD", help="Maximum price per GPU-hour, e.g. 2.50")
-@click.option("--tier", type=click.Choice(["spot", "secure"]), help="Only spot (reclaimable) or secure nodes")
+@click.option("--tier", type=click.Choice(["spot", "flex", "secure"]), help="Only spot (reclaimable), flex (may move to other GPUs) or secure nodes")
 @click.option("--min-cpus", "min_cpus", type=int, help="Minimum CPU thread count, e.g. 32 (the CPUs column)")
 @click.option(
     "--nvlink",

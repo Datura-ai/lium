@@ -51,7 +51,7 @@ class ExecutorInfo(_Serializable):
     effective_upload_speed_mbps: Optional[float] = None
     effective_download_speed_mbps: Optional[float] = None
     max_cuda_version: Optional[float] = None
-    tier: Optional[str] = None  # "spot" or "secure"; reclaim/penalty risk signal
+    tier: Optional[str] = None  # "spot", "flex" or "secure" (a newer API may send another value); risk signal
     # GPUs free to rent on the node right now (the API's ``available_gpu_count``),
     # None when the API did not send it. ``gpu_count`` is the whole host; on a
     # partially rented split host this is the smaller number, and a rent that names
