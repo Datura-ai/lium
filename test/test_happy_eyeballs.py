@@ -232,3 +232,59 @@ def test_a_reset_after_the_request_is_not_called_a_failed_connect():
 
     assert "dropped the connection" in retry_stage(reset.value)
     assert retry_stage(refused.value) == "could not connect to the server"
+
+
+def _serve_once(behaviour):
+    """A local listener whose one connection resets after the request or never answers; returns its port."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            conn.recv(4096)
+            if behaviour == "reset":
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # RST on close
+                conn.close()
+            # "hang": keep the connection open and send nothing
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener, listener.getsockname()[1]
+
+
+@pytest.mark.parametrize("fault, category", [
+    ("reset", "connected, but the server dropped the connection before answering"),
+    ("hang", "connected, but no answer within the read timeout"),
+    ("refused", "could not connect to the server"),
+])
+def test_no_retry_fault_prints_the_poll_id_and_each_names_its_category(fault, category, caplog, capfd):
+    from lium.sdk.utils import with_retry
+
+    poll_id = "the-poll-id"
+    if fault == "refused":
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        port, listener = closed.getsockname()[1], None
+        closed.close()
+    else:
+        listener, port = _serve_once(fault)
+
+    class _Client:
+        @with_retry(max_attempts=2, delay=0)
+        def _request(self, method, path):
+            return requests.request(method, f"http://127.0.0.1:{port}{path}", timeout=(2, 0.5))
+
+    caplog.set_level("WARNING", logger="lium.sdk")
+    with pytest.raises(requests.RequestException):
+        _Client()._request("GET", f"/cli-auth/poll/{poll_id}?state={poll_id}")
+    if listener:
+        listener.close()
+
+    messages = [r.getMessage() for r in caplog.records if r.name == "lium.sdk"]
+    out, err = capfd.readouterr()
+    assert messages == [f"lium: GET /cli-auth/…: {category}; retrying (try 2 of 2)"]
+    assert not any(poll_id in text for text in [*messages, out, err])
