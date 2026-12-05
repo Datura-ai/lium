@@ -622,6 +622,20 @@ def test_an_expired_browser_step_is_named_and_no_key_is_kept(monkeypatch, stored
     assert "billing_api_key" not in stored_config
 
 
+def test_the_browser_step_hint_names_no_flag_signup_lacks(monkeypatch, capsys):
+    from lium.cli.init import auth
+
+    page = {"session_id": "s-1", "browser_url": "https://lium.io/cli-auth/s-1", "expires_in_seconds": 0}
+    monkeypatch.setattr(signup_actions, "request_same_origin", lambda *a, **k: FakeResponse(200, page))
+    monkeypatch.setattr(auth.webbrowser, "open", lambda url: True)
+
+    token, error = signup_actions._browser_second_step("mfa.fixture.token")
+
+    assert token is None and "expired" in error
+    err = capsys.readouterr().err
+    assert "https://lium.io/cli-auth/s-1" in err and "--no-browser" not in err
+
+
 def test_a_wrong_two_factor_code_is_named_and_no_key_is_kept(monkeypatch, stored_config):
     monkeypatch.setattr(
         signup_actions.requests, "post",

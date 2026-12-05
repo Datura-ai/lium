@@ -182,6 +182,7 @@ def _browser_second_step(mfa_token) -> tuple[str | None, str | None]:
             ),
             lambda session_id: call("GET", f"/cli-auth/poll/{quote(str(session_id), safe='')}"),
             lambda code, verifier: call("POST", "/cli-auth/token", json={"code": code, "code_verifier": verifier}),
+            other_device_hint=None,  # signup has no --no-browser
         )
     except (requests.RequestException, LiumError, KeyError) as e:
         return None, f"browser sign-in failed: {e}"
