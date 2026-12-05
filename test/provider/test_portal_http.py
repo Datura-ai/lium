@@ -194,7 +194,19 @@ def test_network_error_raises_provider_server_error() -> None:
     with pytest.raises(ProviderServerError) as exc:
         http.get("/anything")
     assert exc.value.code == PORTAL_SERVER_ERROR
-    assert "dns blew up" in exc.value.message
+    # fixed words, never Requests' own text (it repeats the URL)
+    assert "could not connect to the server" in exc.value.message
+    assert "dns blew up" not in exc.value.message
+
+
+def test_a_failed_sign_in_poll_never_repeats_its_session_id() -> None:
+    session_id = "the-poll-session"
+    url = f"https://portal.example.com/auth/cli-login/poll/{session_id}"
+    http, _ = _make_http(requests.ConnectionError(f"Connection reset by peer for url: {url}"))
+    with pytest.raises(ProviderServerError) as exc:
+        http.get(f"/auth/cli-login/poll/{session_id}", auth=False)
+    assert session_id not in str(exc.value) and session_id not in repr(exc.value.context)
+    assert exc.value.context["path"] == "/auth/…"
 
 
 def test_base_url_strips_trailing_slash() -> None:

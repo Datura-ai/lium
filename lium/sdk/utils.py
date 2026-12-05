@@ -1,6 +1,7 @@
 """Utility helpers for the Lium SDK."""
 
 import hashlib
+import logging
 import random
 import re
 import time
@@ -10,6 +11,7 @@ from typing import Callable, Optional, TypeVar
 from urllib.parse import urljoin, urlparse
 
 import requests
+import urllib3.exceptions
 
 from .exceptions import LiumError, LiumRateLimitError, LiumServerError
 
@@ -181,18 +183,81 @@ def expand_gpu_shorthand(gpu_short: str) -> str:
 
 TRANSIENT_ERRORS = (LiumRateLimitError, LiumServerError, requests.RequestException)
 
+logger = logging.getLogger("lium.sdk")
+
+
+def retry_stage(exc: BaseException) -> str:
+    """What a failed try was waiting on, in fixed words: connecting, reading the answer, or the server's own reply.
+
+    Never the exception's text: requests puts the request URL (with any one-time id in it) into its messages, and a
+    wrapping error (the provider portal's) repeats them. The cause chain decides the stage.
+    """
+    chain = _cause_chain(exc)
+    for seen in chain:
+        if isinstance(seen, requests.ConnectTimeout):
+            return "no connection to the server within the connect timeout"
+        if isinstance(seen, requests.ReadTimeout):
+            return "connected, but no answer within the read timeout"
+        if isinstance(seen, requests.ConnectionError):
+            # urllib3 raises ProtocolError once the request went out (a reset or a close mid-answer); a refused or
+            # unreachable connect arrives as MaxRetryError -> NewConnectionError instead
+            if any(isinstance(c, (urllib3.exceptions.ProtocolError, ConnectionResetError, ConnectionAbortedError))
+                   for c in chain):
+                return "connected, but the server dropped the connection before answering"
+            return "could not connect to the server"
+    if isinstance(exc, LiumRateLimitError):
+        return "rate limited by the server"
+    if isinstance(exc, LiumServerError):
+        return f"server error (HTTP {getattr(exc, 'status_code', None) or 'unknown'})"
+    return type(exc).__name__
+
+
+def _cause_chain(exc: BaseException, limit: int = 6) -> list:
+    """exc, then what it wraps: ``__cause__``, a portal error's ``cause``, a requests error's ``args[0]``, urllib3's
+    ``reason``."""
+    chain, seen = [], exc
+    while isinstance(seen, BaseException) and len(chain) < limit and seen not in chain:
+        chain.append(seen)
+        nxt = seen.__cause__ or getattr(seen, "cause", None) or getattr(seen, "reason", None)
+        if not isinstance(nxt, BaseException) and seen.args and isinstance(seen.args[0], BaseException):
+            nxt = seen.args[0]
+        seen = nxt
+    return chain
+
+
+def retry_label(path: str) -> str:
+    """The path's first segment only (``/pods/<id>/reset-gpu`` -> ``/pods/…``): later segments and the query can carry a
+    one-time id (a sign-in poll's session id), and a warning on stderr must never repeat one."""
+    segments = [s for s in path.split("?", 1)[0].split("/") if s]
+    if not segments:
+        return "/"
+    return f"/{segments[0]}/…" if len(segments) > 1 else f"/{segments[0]}"
+
 
 def with_retry(max_attempts: int = 3, delay: float = 1.0, exceptions: tuple = TRANSIENT_ERRORS):
-    """Retry decorator for API calls: back off and repeat on ``exceptions``."""
+    """Retry decorator for API calls: back off and repeat on ``exceptions``.
+
+    Each retry is logged as a warning on the ``lium.sdk`` logger (stderr when logging is not configured), naming
+    the call and what the failed try waited on, so a slow call is never silent, ``--format json`` included
+    (stdout keeps only the JSON).
+    """
     def decorator(func: F) -> F:
         @wraps(func)
         def wrapper(*args, **kwargs):
             for attempt in range(max_attempts):
                 try:
                     return func(*args, **kwargs)
-                except exceptions:
+                except exceptions as exc:
                     if attempt == max_attempts - 1:
                         raise
+                    # the SDK's request helpers take (self, method, path, ...)
+                    if len(args) >= 3 and isinstance(args[1], str) and isinstance(args[2], str):
+                        what = f"{args[1].upper()} {retry_label(args[2])}"
+                    else:
+                        what = getattr(func, "__name__", "request")
+                    logger.warning(
+                        "lium: %s: %s; retrying (try %d of %d)", what, retry_stage(exc), attempt + 2, max_attempts
+                    )
                     time.sleep(delay * (2 ** attempt) + random.uniform(0, 0.5))
         return wrapper  # type: ignore[misc]
     return decorator

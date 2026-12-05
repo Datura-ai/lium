@@ -33,7 +33,7 @@ from lium.provider.errors import (
     ProviderServerError,
 )
 from lium.sdk.exceptions import LiumError
-from lium.sdk.utils import request_same_origin, with_retry
+from lium.sdk.utils import request_same_origin, retry_label, retry_stage, with_retry
 
 logger = logging.getLogger("lium.provider.portal_http")
 
@@ -161,26 +161,28 @@ class PortalHTTP:
             raise ProviderError(
                 str(e),
                 code=PORTAL_REQUEST_REJECTED,
-                context={"url": url, "method": method},
+                context={"path": retry_label(path), "method": method},
             ) from e
         except requests.RequestException as e:
             # Network-level failure: with_retry will retry; on the final
             # attempt the exception bubbles up. Wrap into ProviderError.
             raise ProviderServerError(
-                f"network error reaching portal: {e}",
+                # fixed words and the first path segment only: Requests' message repeats the URL, and a sign-in
+                # poll's URL carries its one-time session id
+                f"network error reaching portal: {retry_stage(e)}",
                 code=PORTAL_SERVER_ERROR,
                 cause=e,
-                context={"url": url, "method": method},
+                context={"path": retry_label(path), "method": method},
             ) from e
 
-        return _parse_response(response, method=method, url=url)
+        return _parse_response(response, method=method, path=retry_label(path))
 
 
 def _parse_response(
     response: requests.Response,
     *,
     method: str,
-    url: str,
+    path: str,
 ) -> dict[str, Any]:
     """Translate an HTTP response into either a parsed dict or a ProviderError.
 
@@ -217,7 +219,7 @@ def _parse_response(
         # Lists / scalars: wrap so callers can rely on dict shape.
         return {"data": body}
 
-    context = {"url": url, "method": method, "status": status, "body": body}
+    context = {"path": path, "method": method, "status": status, "body": body}
 
     if status == 401:
         raise ProviderAuthError(
