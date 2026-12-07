@@ -640,8 +640,8 @@ def up_command(
     if getattr(executor, "tier", None) == "flex":
         ui.notice_warning(
             f"{executor.huid} is a FLEX node: the pod may move to other GPUs of the same model and count. "
-            "Every move stops running processes and loses files outside the volume; files in the volume stay. "
-            "The break is not billed. See https://docs.lium.io/pod-users/node-tiers"
+            "Every move is a short break: it stops running processes and loses files outside the volume; "
+            "files in the volume stay. See https://docs.lium.io/pod-users/node-tiers"
         )
     if getattr(executor, "notice_warning", None):
         ui.notice_warning(executor.notice_warning)
