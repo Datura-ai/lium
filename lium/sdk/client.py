@@ -2869,9 +2869,10 @@ class Lium:
             LiumGpuOperationError: the reset operation failed and returned per-GPU outcomes. Inspect ``gpus`` and
                 ``container_restarted``; the container can fail to restart even when every GPU reset succeeds.
             LiumError: refusals with the API's ``code`` (``invalid_gpu_index``, ``mig_enabled``, ...).
-            LiumServerError: ``gpu_reset_unavailable`` (the request was not sent, or the GPU host disconnected
-                before answering) or ``gpu_reset_timeout`` (the connection was lost while the reset was sent, or
-                the server did not answer a poll for an hour); after both the reset may still finish.
+            LiumServerError: ``gpu_reset_unavailable`` (the request was not sent, the GPU host disconnected
+                before answering, or a server with a fixed reset time limit reached it while the reset still runs)
+                or ``gpu_reset_timeout`` (the connection was lost while the reset was sent, or the server did not
+                answer a poll for an hour); after both the reset may still finish.
         """
         started = time.monotonic()
         try:
