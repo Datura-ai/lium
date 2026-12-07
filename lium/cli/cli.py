@@ -196,6 +196,9 @@ def quiet_host_key_pin_notices() -> None:
 
 def main():
     """Main entry point for the CLI."""
+    from lium.sdk import net
+
+    net.install()  # race IPv4/IPv6 connects: a dead IPv6 route must not stall every call
     quiet_host_key_pin_notices()
     if not os.environ.get("_LIUM_COMPLETE"):
         maybe_perform_startup_update()
