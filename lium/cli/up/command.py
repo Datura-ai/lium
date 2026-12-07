@@ -654,8 +654,8 @@ def up_command(
         # a --gpu rental selects again at rent time, so the node checked above may not be the one rented
         ui.notice_warning(
             "Selection is repeated when renting. The rented node may be Spot, reclaimable at any time "
-            "with no refund, FLEX, which may move the pod to other GPUs and lose files outside the volume, "
-            "or run its GPUs at a reduced power limit."
+            "with no refund, FLEX, which may move the pod to other GPUs of the same model and count "
+            "and lose files outside the volume, or run its GPUs at a reduced power limit."
         )
 
     if not no_backup:

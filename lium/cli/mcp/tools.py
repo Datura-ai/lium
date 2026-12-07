@@ -1140,8 +1140,9 @@ def tool_functions(tools: LiumTools) -> List[Callable[..., Awaitable[Dict[str, A
 
     async def list_gpus(gpu_type: Optional[str] = None, gpu_count: Optional[int] = None, limit: int = 20) -> Dict[str, Any]:
         """Use this when you need a GPU: lists Lium nodes for rent, cheapest first, with the executor_id rent_pod
-        takes, tier ("secure"; "flex": may move to other GPUs; or "spot": cheaper, may be reclaimed),
-        reliability_score (0-100) and rent_price_per_hour_usd (what rent_pod bills per hour for the node's free GPUs).
+        takes, tier ("secure"; "flex": may move to other GPUs of the same model and count; or "spot": cheaper,
+        may be reclaimed), reliability_score (0-100) and rent_price_per_hour_usd (what rent_pod bills per hour for
+        the node's free GPUs).
         gpu_type filters by model ("H100", "RTX 4090", "B200"); gpu_count by GPUs on the node."""
         return await asyncio.to_thread(tools.list_gpus, gpu_type, gpu_count, limit)
 

@@ -555,7 +555,7 @@ One object per node, sorted as the table is; the names are stable:
 | `docker_in_docker` | sysbox runtime, i.e. `docker run` works inside the pod |
 | `is_pareto` | the ★ mark |
 | `max_cuda_version` | highest CUDA the driver supports |
-| `tier` | `secure`, `flex` (may move to other GPUs) or `spot` (reclaimable) |
+| `tier` | `secure`, `flex` (may move to other GPUs of the same model and count) or `spot` (reclaimable) |
 | `link`, `nvlink`, `p2p` | the Link column (`NV18` = NVLink with 18 links per GPU, `PCIe/SYS` = the worst PCIe class), `true` when every GPU pair is on NVLink, `true` when every pair passed the P2P check; `null` until Lium has reported the node's topology |
 | `interconnect` | the node's topology object: pair and link counts, `pcie_class`, `p2p`; on the listing it has no `matrix` (the GPU x GPU table is in `lium describe <pod>`) |
 | `gpu_power_limited`, `gpu_power_limit_w`, `gpu_power_limit_default_w` | the table's ↓W mark as a field: `true` when a GPU's power limit is set under 95 % of the card's default (expect somewhat lower peak performance), `false` at stock power, `null` when the platform cannot judge the node; the most reduced GPU's current and default limit in watts |
