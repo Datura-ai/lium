@@ -538,11 +538,28 @@ def _settle_sudo():
 
     if os.geteuid() == 0 or not _exists("sudo") or not sys.stdin.isatty():
         return
-    if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
-        return
-    console.info("sudo needs your password once for this install.")
-    if subprocess.run(["sudo", "-v"]).returncode != 0:
-        raise Exception("sudo did not accept the password. Run 'sudo -v', then rerun lium mine.")
+    if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0:
+        console.info("sudo needs your password once for this install.")
+        if subprocess.run(["sudo", "-v"]).returncode != 0:
+            raise Exception("sudo did not accept the password. Run 'sudo -v', then rerun lium mine.")
+    _keep_sudo_fresh()
+
+
+_SUDO_REFRESH_SECS = 5
+
+
+def _keep_sudo_fresh():
+    """Renew sudo's cached password for the rest of the run: it lapses after sudo's timestamp_timeout (15 min by
+    default, seconds on some hosts), and any step can outlast it with no terminal left to ask on."""
+    import subprocess
+    import threading
+
+    def renew():
+        # sudo -n -v renews without prompting; it stops once sudo refuses (password lapsed or validate not allowed)
+        while subprocess.run(["sudo", "-n", "-v"], capture_output=True).returncode == 0:
+            time.sleep(_SUDO_REFRESH_SECS)
+
+    threading.Thread(target=renew, daemon=True, name="sudo-keepalive").start()
 
 
 def _install_executor_tools(compute_dir: Path):

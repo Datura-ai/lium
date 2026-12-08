@@ -15,6 +15,7 @@ _HK = "5" + "F" * 47
 
 def _sudo_host(monkeypatch, *, cached: bool, password_ok: bool = True, tty: bool = True):
     calls = []
+    monkeypatch.setattr(mine, "_keep_sudo_fresh", lambda: calls.append(("keepalive", {})))
 
     def fake_run(args, **kw):
         calls.append((args, kw))
@@ -32,7 +33,7 @@ def _sudo_host(monkeypatch, *, cached: bool, password_ok: bool = True, tty: bool
 def test_a_password_sudo_is_asked_at_the_terminal_with_nothing_captured(monkeypatch):
     calls = _sudo_host(monkeypatch, cached=False)
     mine._settle_sudo()
-    assert [a for a, _ in calls] == [["sudo", "-n", "true"], ["sudo", "-v"]]
+    assert [a for a, _ in calls] == [["sudo", "-n", "true"], ["sudo", "-v"], "keepalive"]
     assert calls[1][1] == {}  # sudo -v reads and writes the terminal itself
 
 
@@ -41,6 +42,33 @@ def test_no_prompt_when_sudo_is_cached_or_there_is_no_terminal(monkeypatch, cach
     calls = _sudo_host(monkeypatch, cached=cached, tty=tty)
     mine._settle_sudo()
     assert ["sudo", "-v"] not in [a for a, _ in calls]
+
+
+def test_the_cached_password_is_kept_fresh_for_the_whole_run(monkeypatch):
+    # review on #502: a 15 s sudo timestamp lapsed during an 18 s step 1 and step 2's sudo -n was refused
+    calls = _sudo_host(monkeypatch, cached=True)
+    mine._settle_sudo()
+    assert [a for a, _ in calls] == [["sudo", "-n", "true"], "keepalive"]
+
+
+def test_keepalive_renews_without_prompting_until_sudo_refuses(monkeypatch):
+    import threading
+
+    runs = []
+
+    def fake_run(args, **kw):
+        runs.append(args)
+        return SimpleNamespace(returncode=0 if len(runs) < 3 else 1)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(mine.time, "sleep", lambda s: None)
+    started = []
+    real_thread = threading.Thread
+    monkeypatch.setattr(threading, "Thread", lambda **kw: started.append(real_thread(**kw)) or started[-1])
+    mine._keep_sudo_fresh()
+    started[0].join(5)
+    assert started[0].daemon and not started[0].is_alive()
+    assert runs == [["sudo", "-n", "-v"]] * 3
 
 
 def test_a_refused_password_stops_before_the_steps(monkeypatch):
