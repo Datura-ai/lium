@@ -5297,10 +5297,12 @@ class Lium:
                 host_key_opts = f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={key_path}.known_hosts"
             no_forwarding = shlex.join([*OPENSSH_NO_FORWARDING_OPTIONS, "-o", "ClearAllForwardings=yes"])
             ssh_opts = f"ssh -i {key_path} -p {src_port} {no_forwarding} {host_key_opts} -o LogLevel=ERROR"
+            # the path is quoted, so the shell would not expand a leading ~; the exec starts in the home directory
+            dst_local = "." + dst_path[1:] if dst_path == "~" or dst_path.startswith("~/") else dst_path
             rsync_cmd = (
                 f"rsync {shlex.join(self.rsync_options(bwlimit=bwlimit, exclude=exclude, delete=delete))} "
                 f"--timeout={self.TRANSFER_TIMEOUT} -e {shlex.quote(ssh_opts)} "
-                f"{shlex.quote(f'{src_user}@{src_host}:{src_path}')} {shlex.quote(dst_path)}"
+                f"{shlex.quote(f'{src_user}@{src_host}:{src_path}')} {shlex.quote(dst_local)}"
             )
             result = self.exec(dst_pod, command=rsync_cmd)
             if not result["success"]:
@@ -5381,8 +5383,9 @@ class Lium:
 
         It runs the command the key's client asked for only when that is
         ``rsync --server --sender -<flags> [--timeout=N] [--bwlimit=N] . <source_path>``
-        made of ``[A-Za-z0-9 ./=_-]`` alone (``--timeout`` is what :meth:`cp`'s own rsync
-        sends); anything else exits 1. ``source_path`` must already match ``_TRANSFER_PATH``.
+        made of ``[A-Za-z0-9 ./=_-]`` alone, where ``<flags>`` is what :meth:`cp`'s own
+        ``rsync -az`` sends (``logDtprze.`` and rsync's capability letters) and ``--timeout``
+        too; anything else exits 1. ``source_path`` must already match ``_TRANSFER_PATH``.
         """
         return (
             "#!/bin/sh\n"
@@ -5391,8 +5394,9 @@ class Lium:
             "set -f\n"
             "set -- $c\n"
             '[ "$#" -ge 6 ] && [ "$1" = rsync ] && [ "$2" = --server ] && [ "$3" = --sender ] || exit 1\n'
-            'case "$4" in -*) ;; *) exit 1;; esac\n'
-            "case \"${4#-}\" in ''|*[!A-Za-z.]*) exit 1;; esac\n"
+            # exactly the flags cp's `rsync -az` sends; after "e." comes rsync's capability string, not options
+            'case "$4" in -logDtprze.*) ;; *) exit 1;; esac\n'
+            'case "${4#-logDtprze.}" in *[!A-Za-z]*) exit 1;; esac\n'
             "shift 4\n"
             "for o in timeout bwlimit; do\n"
             '  case "$1" in --$o=*) case "${1#--$o=}" in \'\'|*[!0-9]*) exit 1;; esac; shift;; esac\n'
@@ -5410,13 +5414,15 @@ class Lium:
         and, where the pod's sshd is OpenSSH 9.1 or newer, an ``expiry-time`` ``expires_in`` seconds from
         now on the pod's clock. A failed append removes the script again.
         """
-        # sshd parses the line, so its version decides the options: `restrict` needs OpenSSH 7.2, an expiry-time
+        # sshd parses the line, so its version decides the options: `restrict` needs OpenSSH 7.2 (an older sshd is
+        # refused, as it has no `restrict`), an expiry-time
         # ending in Z needs 9.1 (7.7-9.0 refuse the key). An sshd without -V still prints its version in the
         # usage; a non-root session PATH can leave out the sbin directories it is installed in. The expiry is
         # taken from the pod's clock, the one sshd checks it against.
         options = (
             'case "$(PATH="$PATH:/usr/sbin:/usr/local/sbin:/sbin" sshd -V 2>&1)" in '
-            "*OpenSSH_[1-6].*|*OpenSSH_7.[01][!0-9]*) o=;; "
+            "*OpenSSH_[1-6].*|*OpenSSH_7.[01][!0-9]*) "
+            "echo 'the source pod runs sshd older than OpenSSH 7.2; copy through this machine instead' >&2; exit 1;; "
             "*OpenSSH_[78].*|*OpenSSH_9.0[!0-9]*) o='restrict,';; "
             f"*OpenSSH_*) now=$(date +%s) && e=$(date -u -d @$((now+{expires_in})) +%Y%m%d%H%M%SZ 2>/dev/null) "
             '&& o="restrict,expiry-time=\\"$e\\"," || o=\'restrict,\';; '

@@ -316,7 +316,6 @@ def test_cp_refuses_a_source_path_the_key_script_cannot_hold_before_anything_is_
 @pytest.mark.parametrize("sshd_version, prefix, setup", [
     ("OpenSSH_9.6p1 Ubuntu-3ubuntu13.5, OpenSSL 3.0.13 30 Jan 2024", r'restrict,expiry-time="(\d{14})Z",', "path"),
     ("OpenSSH_8.9p1 Ubuntu-3ubuntu0.10, OpenSSL 3.0.2 15 Mar 2022", "restrict,", "path"),
-    ("unknown option -- V\nOpenSSH_7.1p2, OpenSSL 1.0.2g\nusage: sshd [-46DdeiqTt]", "", "path"),
     (None, "restrict,", "path"),
     ("OpenSSH_9.6p1", r'restrict,expiry-time="(\d{14})Z",', "sshd-outside-session-path"),
     ("OpenSSH_9.6p1", "restrict,", "clock-read-fails"),
@@ -362,6 +361,33 @@ def test_cp_grant_limits_the_key_to_what_the_source_sshd_parses(src_pinned, tmp_
 
 
 @pytest.mark.skipif(not shutil.which("flock"), reason="the grant runs under util-linux flock")
+def test_cp_grant_is_refused_on_a_source_sshd_without_restrict(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sshd = bin_dir / "sshd"
+    sshd.write_text("#!/bin/sh\necho 'unknown option -- V' >&2\necho 'OpenSSH_7.1p2, OpenSSL 1.0.2g' >&2\nexit 1\n")
+    sshd.chmod(0o755)
+    grant = Lium.grant_transfer_key_command("ssh-ed25519 BBB", "lium-cp-abc123", "/a", 60)
+
+    done = subprocess.run(grant, shell=True, env={"HOME": str(tmp_path), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+                          capture_output=True, text=True)
+
+    assert done.returncode != 0 and "older than OpenSSH 7.2" in done.stderr
+    assert not (tmp_path / ".ssh" / "authorized_keys").exists()
+    assert not (tmp_path / ".ssh" / "lium-cp-abc123.sh").exists()
+
+
+@pytest.mark.parametrize("dst_path, sent", [("~/data", "./data"), ("~", "."), ("/root/~x", "/root/~x")])
+def test_cp_destination_home_path_is_relative_to_the_exec_home(src_pinned, dst_path, sent):
+    client = _cp_client()
+
+    client.cp(SRC, "/a", DST, dst_path)
+
+    copy = next(c for _, c in client.sent if c.startswith("rsync"))
+    assert copy.endswith(f":/a {shlex.quote(sent)}")
+
+
+@pytest.mark.skipif(not shutil.which("flock"), reason="the grant runs under util-linux flock")
 def test_cp_grant_that_cannot_add_the_key_leaves_no_script(tmp_path):
     (tmp_path / ".ssh" / "authorized_keys").mkdir(parents=True)  # a directory: the append fails
     grant = Lium.grant_transfer_key_command("ssh-ed25519 BBB", "lium-cp-abc123", "/a", 60)
@@ -392,6 +418,10 @@ SENDER = "rsync --server --sender -logDtprze.iLsfxCIvu"
     ("rsync --server --sender --remove-source-files . /workspace/ckpt/", False),
     ("rsync --server -logDtprze.iLsfxCIvu . /workspace/ckpt/", False),   # receiving, not sending
     ("rsync --server --sender logDtprz . /workspace/ckpt/", False),
+    ("rsync --server --sender -s . /workspace/ckpt/", False),            # flags other than cp's own
+    ("rsync --server --sender -L . /workspace/ckpt/", False),
+    ("rsync --server --sender -logDtprzLe.iLsfxCIvu . /workspace/ckpt/", False),
+    ("rsync --server --sender -logDtprze.iLs.fx . /workspace/ckpt/", False),
     ("sh -c id", False),
     ("", False),
 ])
