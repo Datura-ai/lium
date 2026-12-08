@@ -152,6 +152,9 @@ _MAX_REDIRECTS = MAX_REDIRECTS
 # Set LIUM_SSH_INSECURE=1 to restore the old behaviour (accept any host key, never pin).
 _SSH_INSECURE_ENV = "LIUM_SSH_INSECURE"
 _POD_ID_SAFE = re.compile(r"[^A-Za-z0-9._-]")
+# A pod-to-pod copy's source path: what the source's transfer-key script can compare word for word (no space:
+# rsync escapes it on the way to the source)
+_TRANSFER_PATH = re.compile(r"[A-Za-z0-9./=_][A-Za-z0-9./=_-]*")
 
 
 # Every ssh the SDK starts toward a pod sets these: command-line options beat ~/.ssh/config, so a
@@ -5184,30 +5187,33 @@ class Lium:
     ) -> Dict[str, Any]:
         """Copy files from one pod to another over SSH, without passing through this machine.
 
-        Pod-to-pod links are far faster than relaying through the caller. This
-        client makes a one-off ed25519 key, places the private half on the
-        source pod (sent over the exec session's stdin, never on a command line)
-        and adds the public half to the destination pod's ``authorized_keys``
-        for the duration of the copy; the source runs ``rsync`` straight to the
-        destination, and both halves are removed again whatever happened. The
-        source pod's output never decides what the destination trusts: the key
-        the destination authorizes is the one this client generated, and the
-        revoke removes exactly that key. The source verifies the destination with
-        the host key this client pinned for it (``~/.lium/known_hosts/<pod id>``,
+        Pod-to-pod links are far faster than relaying through the caller. The
+        destination pulls: this client makes a one-off ed25519 key, places the
+        private half on the destination pod (sent over the exec session's stdin,
+        never on a command line) and adds the public half to the source pod's
+        ``authorized_keys`` for the duration of the copy; the destination runs
+        ``rsync`` from the source, and both halves are removed again whatever
+        happened. The source accepts the key only for sending the requested path:
+        its line forces ``sh ~/.ssh/<marker>.sh`` (:meth:`transfer_key_script`).
+        The key the source authorizes is the one this client generated, and the
+        revoke removes exactly that key and its script. The destination verifies the
+        source with the host key this client pinned for it (``~/.lium/known_hosts/<pod id>``,
         written by the grant connection), copied next to the transfer key; no pin
         means no copy (``LIUM_SSH_INSECURE=1`` accepts any key, as everywhere).
 
         Args:
             src_pod, src_path: Where to copy from. A trailing ``/`` on a
-                directory copies its contents, as in rsync.
+                directory copies its contents, as in rsync. Letters, digits and
+                ``. / = _ -`` only (not starting with ``-``); any other path is
+                refused before anything is placed.
             dst_pod, dst_path: Where to copy to.
             bwlimit, exclude, delete: As in :meth:`rsync`.
 
         Returns:
-            The :meth:`exec` result of the rsync on the source pod.
+            The :meth:`exec` result of the rsync on the destination pod.
 
         Raises:
-            LiumHostKeyError: When nothing is pinned for the destination pod.
+            LiumHostKeyError: When nothing is pinned for the source pod.
             LiumError: When the copy fails; the message carries rsync's stderr
                 (``rsync: command not found`` means ``apt-get install -y rsync``
                 on the pod named).
@@ -5222,76 +5228,81 @@ class Lium:
                 raise LiumError(f"Copy on pod {src_pod.name or src_pod.huid} failed: {result['stderr'].strip()}")
             return result
 
-        if not dst_pod.ssh_cmd:
-            raise ValueError(f"No SSH for destination pod {dst_pod.name or dst_pod.huid}")
-        # the hop from the source pod is told the same user, host and port this client validated
-        dst_user, dst_host, dst_port = ssh_target(dst_pod.ssh_cmd)
-        if ssh_jump(dst_pod.ssh_cmd) is not None:
+        if not _TRANSFER_PATH.fullmatch(src_path):
+            raise LiumError(
+                f"A pod-to-pod copy takes a source path of letters, digits and . / = _ - only (not starting with -); "
+                f"{src_path!r} is not one. Copy through this machine instead (download, then upload)."
+            )
+        if not src_pod.ssh_cmd:
+            raise ValueError(f"No SSH for source pod {src_pod.name or src_pod.huid}")
+        # the hop from the destination pod is told the same user, host and port this client validated
+        src_user, src_host, src_port = ssh_target(src_pod.ssh_cmd)
+        if ssh_jump(src_pod.ssh_cmd) is not None:
             # shortcut: the hop would need the gateway to accept the one-off transfer key; add once the gateway's auth is settled
             raise LiumError(
-                f"Pod {dst_pod.name or dst_pod.huid} is reached through the Lium gateway; a direct pod-to-pod copy "
-                f"to it is not supported yet. Copy through this machine instead (download, then upload)."
+                f"Pod {src_pod.name or src_pod.huid} is reached through the Lium gateway; a direct pod-to-pod copy "
+                f"from it is not supported yet. Copy through this machine instead (download, then upload)."
             )
 
-        # The key pair is made here, not on the source pod: whatever the source prints is never
-        # what the destination authorises (bounty report 6, DAH-3511).
+        # The key pair is made here, not on a pod: whatever a pod prints is never what the source authorises.
         private_key, public_key = self.transfer_keypair()
         key_path = f"/tmp/lium-cp-{uuid.uuid4().hex[:12]}"
         placed = self.exec(
-            src_pod,
+            dst_pod,
             command=f"umask 077 && printf '%s' \"${self.TRANSFER_KEY_ENV}\" > {key_path}",
             env={self.TRANSFER_KEY_ENV: private_key},
         )
         if not placed["success"]:
             raise LiumError(
-                f"Could not place the transfer key on pod {src_pod.name or src_pod.huid}: "
+                f"Could not place the transfer key on pod {dst_pod.name or dst_pod.huid}: "
                 f"{placed['stderr'].strip() or placed['stdout'].strip()}"
             )
         marker = f"lium-cp-{uuid.uuid4().hex[:12]}"
-        authorized_line = f"{public_key} {marker}"
 
         authorized = False
         try:
             # rsync logs in once, right after the grant: the key only has to outlive that
-            grant = self.exec(dst_pod, command=self.grant_transfer_key_command(authorized_line, self.TRANSFER_TIMEOUT + 60))
+            grant = self.exec(
+                src_pod, command=self.grant_transfer_key_command(public_key, marker, src_path, self.TRANSFER_TIMEOUT + 60)
+            )
             if not grant["success"]:
                 # `flock -w 30` gives up silently (exit 1) when another cp holds the lock
                 detail = grant["stderr"].strip() or f"exit {grant.get('exit_code')} (another copy may hold {self.TRANSFER_KEY_LOCK})"
-                raise LiumError(f"Could not authorize the transfer key on pod {dst_pod.name or dst_pod.huid}: {detail}")
+                raise LiumError(f"Could not authorize the transfer key on pod {src_pod.name or src_pod.huid}: {detail}")
             authorized = True
 
-            # The source pod must verify the destination the way this client does: the grant above went
-            # through ssh_connection, which pinned dst's host key under ~/.lium/known_hosts/<pod id>, so
-            # that pin is copied next to the transfer key and ssh on the source is told to insist on it.
+            # The destination pod must verify the source the way this client does: the grant above went
+            # through ssh_connection, which pinned src's host key under ~/.lium/known_hosts/<pod id>, so
+            # that pin is copied next to the transfer key and ssh on the destination is told to insist on it.
             # LIUM_SSH_INSECURE=1 keeps the old accept-anything hop, like every other SSH path here.
             if ssh_insecure():
                 host_key_opts = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
             else:
-                pinned = self._pinned_host_key_lines(dst_pod)
+                pinned = self._pinned_host_key_lines(src_pod)
                 if not pinned:
                     raise LiumHostKeyError(
-                        f"No pinned host key for pod {dst_pod.name or dst_pod.huid} under "
-                        f"{known_hosts_path(dst_pod)}; the transfer key was not used. Connect to it once "
-                        f"(lium ssh {dst_pod.huid}) or set {_SSH_INSECURE_ENV}=1 to skip host key checks."
+                        f"No pinned host key for pod {src_pod.name or src_pod.huid} under "
+                        f"{known_hosts_path(src_pod)}; the transfer key was not used. Connect to it once "
+                        f"(lium ssh {src_pod.huid}) or set {_SSH_INSECURE_ENV}=1 to skip host key checks."
                     )
                 pin_copy = self.exec(
-                    src_pod,
+                    dst_pod,
                     command=f"printf '%s\\n' {shlex.quote(pinned)} > {key_path}.known_hosts && chmod 600 {key_path}.known_hosts",
                 )
                 if not pin_copy["success"]:
                     raise LiumError(
-                        f"Could not place the destination's host key on pod {src_pod.name or src_pod.huid}: "
+                        f"Could not place the source's host key on pod {dst_pod.name or dst_pod.huid}: "
                         f"{pin_copy['stderr'].strip()}"
                     )
                 host_key_opts = f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={key_path}.known_hosts"
             no_forwarding = shlex.join([*OPENSSH_NO_FORWARDING_OPTIONS, "-o", "ClearAllForwardings=yes"])
-            ssh_opts = f"ssh -i {key_path} -p {dst_port} {no_forwarding} {host_key_opts} -o LogLevel=ERROR"
+            ssh_opts = f"ssh -i {key_path} -p {src_port} {no_forwarding} {host_key_opts} -o LogLevel=ERROR"
             rsync_cmd = (
                 f"rsync {shlex.join(self.rsync_options(bwlimit=bwlimit, exclude=exclude, delete=delete))} "
-                f"--timeout={self.TRANSFER_TIMEOUT} -e {shlex.quote(ssh_opts)} {shlex.quote(src_path)} "
-                f"{shlex.quote(f'{dst_user}@{dst_host}:{dst_path}')}"
+                f"--timeout={self.TRANSFER_TIMEOUT} -e {shlex.quote(ssh_opts)} "
+                f"{shlex.quote(f'{src_user}@{src_host}:{src_path}')} {shlex.quote(dst_path)}"
             )
-            result = self.exec(src_pod, command=rsync_cmd)
+            result = self.exec(dst_pod, command=rsync_cmd)
             if not result["success"]:
                 detail = result["stderr"].strip() or result["stdout"].strip() or f"exit {result['exit_code']}"
                 raise LiumError(
@@ -5303,15 +5314,15 @@ class Lium:
             if authorized:
                 revoke = self.revoke_transfer_key_command(public_key, marker)
                 self._exec_quietly(
-                    dst_pod,
+                    src_pod,
                     revoke,
                     consequence=(
                         f"the transfer key '{marker}' is still authorized on pod "
-                        f"{dst_pod.name or dst_pod.huid}; revoke it with: "
-                        f"lium exec {dst_pod.huid} {shlex.quote(revoke)}"
+                        f"{src_pod.name or src_pod.huid}; revoke it with: "
+                        f"lium exec {src_pod.huid} {shlex.quote(revoke)}"
                     ),
                 )
-            self._exec_quietly(src_pod, f"rm -f {key_path} {key_path}.known_hosts")
+            self._exec_quietly(dst_pod, f"rm -f {key_path} {key_path}.known_hosts")
 
     # The private half of the transfer key travels to the source pod in this variable, over the
     # exec session's stdin (see ``exec(env=...)``): ``ps`` on the pod never shows it.
@@ -5364,12 +5375,40 @@ class Lium:
         """``command`` run by ``flock`` on the pod's transfer-key lock (30 s wait, then fail)."""
         return f"flock -w 30 {cls.TRANSFER_KEY_LOCK} -c {shlex.quote(command)}"
 
-    @classmethod
-    def grant_transfer_key_command(cls, authorized_line: str, expires_in: int) -> str:
-        """The remote line that appends ``authorized_line`` to the pod's authorized_keys.
+    @staticmethod
+    def transfer_key_script(source_path: str) -> str:
+        """The script the source pod's transfer key is forced to run (``sh ~/.ssh/<marker>.sh``).
 
-        The line gets ``restrict`` and, where the pod's sshd is OpenSSH 9.1 or newer, an
-        ``expiry-time`` ``expires_in`` seconds from now on the pod's clock.
+        It runs the command the key's client asked for only when that is
+        ``rsync --server --sender -<flags> [--timeout=N] [--bwlimit=N] . <source_path>``
+        made of ``[A-Za-z0-9 ./=_-]`` alone (``--timeout`` is what :meth:`cp`'s own rsync
+        sends); anything else exits 1. ``source_path`` must already match ``_TRANSFER_PATH``.
+        """
+        return (
+            "#!/bin/sh\n"
+            'c="$SSH_ORIGINAL_COMMAND"\n'
+            "case \"$c\" in ''|*[!A-Za-z0-9' './=_-]*) exit 1;; esac\n"
+            "set -f\n"
+            "set -- $c\n"
+            '[ "$#" -ge 6 ] && [ "$1" = rsync ] && [ "$2" = --server ] && [ "$3" = --sender ] || exit 1\n'
+            'case "$4" in -*) ;; *) exit 1;; esac\n'
+            "case \"${4#-}\" in ''|*[!A-Za-z.]*) exit 1;; esac\n"
+            "shift 4\n"
+            "for o in timeout bwlimit; do\n"
+            '  case "$1" in --$o=*) case "${1#--$o=}" in \'\'|*[!0-9]*) exit 1;; esac; shift;; esac\n'
+            "done\n"
+            f'[ "$#" -eq 2 ] && [ "$1" = . ] && [ "$2" = {shlex.quote(source_path)} ] || exit 1\n'
+            "exec $c\n"
+        )
+
+    @classmethod
+    def grant_transfer_key_command(cls, public_key: str, marker: str, source_path: str, expires_in: int) -> str:
+        """The remote line that authorizes ``public_key`` on the pod only for sending ``source_path``.
+
+        It writes :meth:`transfer_key_script` to ``~/.ssh/<marker>.sh`` (mode 700) and appends
+        ``command="sh ~/.ssh/<marker>.sh" <public_key> <marker>`` to authorized_keys, with ``restrict``
+        and, where the pod's sshd is OpenSSH 9.1 or newer, an ``expiry-time`` ``expires_in`` seconds from
+        now on the pod's clock. A failed append removes the script again.
         """
         # sshd parses the line, so its version decides the options: `restrict` needs OpenSSH 7.2, an expiry-time
         # ending in Z needs 9.1 (7.7-9.0 refuse the key). An sshd without -V still prints its version in the
@@ -5378,24 +5417,30 @@ class Lium:
         options = (
             'case "$(PATH="$PATH:/usr/sbin:/usr/local/sbin:/sbin" sshd -V 2>&1)" in '
             "*OpenSSH_[1-6].*|*OpenSSH_7.[01][!0-9]*) o=;; "
-            "*OpenSSH_[78].*|*OpenSSH_9.0[!0-9]*) o='restrict ';; "
+            "*OpenSSH_[78].*|*OpenSSH_9.0[!0-9]*) o='restrict,';; "
             f"*OpenSSH_*) now=$(date +%s) && e=$(date -u -d @$((now+{expires_in})) +%Y%m%d%H%M%SZ 2>/dev/null) "
-            '&& o="restrict,expiry-time=\\"$e\\" " || o=\'restrict \';; '
-            "*) o='restrict ';; esac; "
+            '&& o="restrict,expiry-time=\\"$e\\"," || o=\'restrict,\';; '
+            "*) o='restrict,';; esac; "
         )
+        script = f"~/.ssh/{marker}.sh"
+        line = f'command="sh {script}" {public_key} {marker}'
         return (
             "mkdir -p ~/.ssh && chmod 700 ~/.ssh && "
             + cls._under_transfer_key_lock(
-                f'{options}echo "$o"{shlex.quote(authorized_line)} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
+                f"{options}umask 077 && printf '%s' {shlex.quote(cls.transfer_key_script(source_path))} > {script} "
+                f"&& chmod 700 {script} && "
+                f'{{ echo "$o"{shlex.quote(line)} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys '
+                f"|| {{ rm -f {script}; exit 1; }}; }}"
             )
         )
 
     @classmethod
     def revoke_transfer_key_command(cls, public_key: str, marker: str) -> str:
-        """The remote line that drops every authorized_keys entry carrying ``public_key``.
+        """The remote line that drops every authorized_keys entry carrying ``public_key``, and its script.
 
         The match is the key itself (``ssh-ed25519 <base64>``, unique to one
         ``cp`` run), not the comment: a line that lost its marker still goes.
+        ``~/.ssh/<marker>.sh`` (the key's forced command) is removed with it.
         The scratch file carries the ``marker``, so two ``cp`` runs into the same
         pod never share one, and the result is written back with ``cat >``
         (the way lium-io removes keys), so the file keeps its
@@ -5407,7 +5452,7 @@ class Lium:
         scratch = f"~/.ssh/authorized_keys.{marker}"
         return cls._under_transfer_key_lock(
             f"( grep -vF {shlex.quote(public_key)} ~/.ssh/authorized_keys > {scratch} || [ $? -eq 1 ] ) "
-            f"&& cat {scratch} > ~/.ssh/authorized_keys; rc=$?; rm -f {scratch}; exit $rc"
+            f"&& cat {scratch} > ~/.ssh/authorized_keys; rc=$?; rm -f {scratch} ~/.ssh/{marker}.sh; exit $rc"
         )
 
     def _exec_quietly(self, pod: PodInfo, command: str, *, consequence: Optional[str] = None) -> None:
