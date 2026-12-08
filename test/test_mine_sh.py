@@ -30,8 +30,13 @@ def stock_ubuntu(tmp_path):
     _stub(
         bin_dir / "apt-get",
         f'echo "apt-get $*" >> {log}\n'
+        # a test sets update_fails to the outputs of its first failing runs, one per line
+        f'if [ "$1" = update ] && [ -s {tmp_path}/update_fails ]; then\n'
+        f'  {shutil.which("head")} -n 1 {tmp_path}/update_fails; {shutil.which("sed")} -i 1d {tmp_path}/update_fails\n'
+        "  exit 100\n"
+        "fi\n"
         'if [ "$1" = install ]; then\n'
-        '  for a in "$@"; do case "$a" in -*|install) ;; *) printf "#!/bin/bash\\nexit 0\\n" > '
+        '  for a in "$@"; do case "$a" in -*|install|*=*) ;; *) printf "#!/bin/bash\\nexit 0\\n" > '
         f'{bin_dir}/"$a"; chmod 755 {bin_dir}/"$a";; esac; done\n'
         "fi\n",
     )
@@ -57,6 +62,44 @@ def test_mine_sh_installs_git_and_curl_with_sudo_before_lium_runs(stock_ubuntu):
     assert calls[install].startswith("sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq")
     assert calls[install].endswith(" git curl")
     assert calls[-1] == "lium mine --register tok" and install < len(calls) - 1
+
+
+LISTS_LOCK_HELD = "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 4242 (apt-get)"
+
+
+def _no_wait(env) -> None:
+    sleep = Path(env["PATH"]) / "sleep"
+    sleep.unlink()  # a symlink to the host's sleep: replace the link, never write through it
+    _stub(sleep, "exit 0\n")
+
+
+def test_mine_sh_waits_for_another_apt_holding_the_lists_lock(stock_ubuntu):
+    env, log = stock_ubuntu
+    _no_wait(env)
+    (Path(env["HOME"]) / "update_fails").write_text(f"{LISTS_LOCK_HELD}\n{LISTS_LOCK_HELD}\n")
+
+    result = subprocess.run(["bash", str(MINE_SH), "--register", "tok"], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = log.read_text().splitlines()
+    assert sum(c == "apt-get update -qq" for c in calls) == 3
+    install = next(c for c in calls if " install " in c)
+    assert "-o DPkg::Lock::Timeout=600" in install
+    assert calls[-1] == "lium mine --register tok"
+
+
+def test_mine_sh_stops_on_an_apt_update_failure_that_is_not_the_lock(stock_ubuntu):
+    env, log = stock_ubuntu
+    _no_wait(env)
+    (Path(env["HOME"]) / "update_fails").write_text("E: The repository 'http://x' does not have a Release file.\n")
+
+    result = subprocess.run(["bash", str(MINE_SH), "--register", "tok"], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    assert "does not have a Release file" in result.stderr
+    calls = log.read_text().splitlines()
+    assert sum(c == "apt-get update -qq" for c in calls) == 1
+    assert not any(" install " in c or c.startswith("lium") for c in calls)
 
 
 def test_mine_sh_without_apt_names_the_missing_tools_and_stops(stock_ubuntu):
