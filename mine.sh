@@ -83,6 +83,30 @@ run_with_timer() {
     rm -f "$log_file"
 }
 
+# A stock Ubuntu desktop has neither: uv's installer is fetched with curl, and `lium mine` step 1 clones with git.
+# Installed here, as root, before anything uses them.
+OS_TOOLS=(git curl)
+
+ensure_os_tools() {
+    local missing=() t
+    for t in "${OS_TOOLS[@]}"; do command_exists "$t" || missing+=("$t"); done
+    [[ ${#missing[@]} -eq 0 ]] && return 0
+    if ! command_exists apt-get; then
+        log_err "Missing: ${missing[*]}. Install them with your package manager and re-run."
+        exit 1
+    fi
+    local sudo=()
+    [[ $EUID -ne 0 ]] && sudo=(sudo)
+    echo -e "${BLUE}▸${NC} Installing ${missing[*]} (needs root)..."
+    "${sudo[@]}" apt-get update -qq >/dev/null
+    "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" >/dev/null
+    hash -r
+    for t in "${missing[@]}"; do
+        command_exists "$t" || { log_err "Could not install $t. Install it and re-run."; exit 1; }
+    done
+    log_ok "Installed ${missing[*]}"
+}
+
 install_uv() {
     # Install uv package manager (fast, better dependency resolution)
     curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -124,6 +148,7 @@ main() {
         exit 1
     fi
 
+    ensure_os_tools
     ensure_path
 
     if LIUM_BIN=$(find_lium); then
