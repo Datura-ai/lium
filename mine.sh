@@ -83,6 +83,46 @@ run_with_timer() {
     rm -f "$log_file"
 }
 
+# A stock Ubuntu desktop has neither: uv's installer is fetched with curl, and `lium mine` step 1 clones with git.
+# Installed here, as root, before anything uses them.
+OS_TOOLS=(git curl)
+# A fresh machine often runs its own apt (unattended-upgrades) at boot: wait for it rather than fail
+APT_LOCK_WAIT_S=600
+
+# `apt-get update` takes the lists lock in one non-blocking try and DPkg::Lock::Timeout does not cover it, so the wait
+# for another apt holding it is ours; any other failure stops at once. Arguments: the sudo prefix, if any.
+apt_update_waiting_for_lock() {
+    local deadline=$((SECONDS + APT_LOCK_WAIT_S)) out
+    until out=$("$@" env LC_ALL=C apt-get update -qq 2>&1); do
+        if [[ $out != *"Could not get lock"* ]] || ((SECONDS >= deadline)); then
+            echo "$out" >&2
+            return 1
+        fi
+        sleep 3
+    done
+}
+
+ensure_os_tools() {
+    local missing=() t
+    for t in "${OS_TOOLS[@]}"; do command_exists "$t" || missing+=("$t"); done
+    [[ ${#missing[@]} -eq 0 ]] && return 0
+    if ! command_exists apt-get; then
+        log_err "Missing: ${missing[*]}. Install them with your package manager and re-run."
+        exit 1
+    fi
+    local sudo=()
+    [[ $EUID -ne 0 ]] && sudo=(sudo)
+    echo -e "${BLUE}▸${NC} Installing ${missing[*]} (needs root)..."
+    apt_update_waiting_for_lock "${sudo[@]}"
+    "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o DPkg::Lock::Timeout="$APT_LOCK_WAIT_S" \
+        "${missing[@]}" >/dev/null
+    hash -r
+    for t in "${missing[@]}"; do
+        command_exists "$t" || { log_err "Could not install $t. Install it and re-run."; exit 1; }
+    done
+    log_ok "Installed ${missing[*]}"
+}
+
 install_uv() {
     # Install uv package manager (fast, better dependency resolution)
     curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -124,6 +164,7 @@ main() {
         exit 1
     fi
 
+    ensure_os_tools
     ensure_path
 
     if LIUM_BIN=$(find_lium); then
