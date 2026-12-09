@@ -2855,7 +2855,8 @@ class Lium:
         SSH host key stays. ``POST /pods/{id}/reset-gpu`` starts the reset (202 with a ``request_id``),
         then ``GET /pods/{id}/reset-gpu/{request_id}`` is polled until the server gives a final status; a reset
         takes 1 to 2 minutes. There is no client-side limit on a running reset: the server ends it on the GPU
-        host's answer or when the host disconnects.
+        host's answer, when the host disconnects, or, on a server with a fixed reset time limit, when that limit
+        is reached while the reset may still run.
 
         Args:
             pod: Pod whose GPUs to reset.
