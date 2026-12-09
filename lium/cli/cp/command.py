@@ -38,11 +38,12 @@ def cp_command(
     """Copy files between two pods directly over SSH.
 
     The data goes pod to pod, not through this machine: a one-off key is
-    created here, its private half placed on the source pod and its public
-    half authorized on the destination for the duration of the copy, and both
-    are removed afterwards. Both pods need rsync
-    (apt-get install -y rsync); the destination also needs flock (util-linux,
-    on every Ubuntu/Debian image) to serialize copies into the same pod.
+    created here, its private half placed on the destination pod, which pulls,
+    and its public half authorized on the source only for sending the requested
+    path, for the duration of the copy; both are removed afterwards. Both pods
+    need rsync (apt-get install -y rsync); the source also needs flock (util-linux,
+    on every Ubuntu/Debian image) to serialize copies from the same pod. The
+    source path takes letters, digits and . / = _ - only.
 
     \b
     POD is a name, huid, id or index from 'lium ps'. A trailing '/' on a
@@ -76,7 +77,7 @@ def cp_command(
             )
 
     # The SDK reports a failed cleanup (a transfer key left authorised on the
-    # destination) as a warning; show it as one, with the revoke command in it —
+    # source) as a warning; show it as one, with the revoke command in it —
     # on stderr, so `--json` stdout stays one document (the first copy into a
     # fresh pod always warns about pinning its host key).
     # A copy that fails on a pod (rsync missing, the grant refused, rsync's own exit) is not an API
@@ -97,7 +98,7 @@ def cp_command(
             raise
         raise CliFailure(
             "ssh_host_key_unknown", str(e), EXIT_SSH_ERROR,
-            hint=f"Connect to the destination once with 'lium ssh {dst.pod.huid}' so its host key is pinned, "
+            hint=f"Connect to the source once with 'lium ssh {src.pod.huid}' so its host key is pinned, "
                  f"or set LIUM_SSH_INSECURE=1 to skip host key checks",
         ) from e
     except LiumError as e:
@@ -105,7 +106,7 @@ def cp_command(
             raise  # the API's own refusal (401/403/404…) keeps its class, code and exit
         raise CliFailure(
             "copy_failed", str(e), EXIT_GENERAL_ERROR,
-            hint="Both pods need rsync (apt-get install -y rsync) and the destination needs flock (util-linux); "
+            hint="Both pods need rsync (apt-get install -y rsync) and the source needs flock (util-linux); "
                  "the message carries rsync's own error",
         ) from e
     for warning in caught:
