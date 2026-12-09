@@ -215,7 +215,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 
 ### Core Commands
 
-- `lium signup` - Create an account from the terminal and store its API key (`--totp-code` answers a two-factor sign-in)
+- `lium signup` - Create an account from the terminal and store its API key (`--totp-code` answers a two-factor sign-in; without a code, or for a passkey-only account, it is confirmed in a browser page)
 - `lium init` - Initialize configuration for an existing account (API key, SSH keys); `--api-key <key>` for machines without a browser; `--force` to log in again
 - `lium completion [bash|zsh|fish] [--install]` - Print or install shell tab completion
 - `lium balance` - Show the account balance (add `--format json` for machine-readable output)

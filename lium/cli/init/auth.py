@@ -115,6 +115,7 @@ def confirm_in_browser(
     redeem: Callable[[str, str], dict],
     *,
     no_browser: bool = False,
+    other_device_hint: Optional[str] = "Browser on another device? Press Ctrl-C and run the login again with --no-browser.",
 ) -> Optional[dict]:
     """The second sign-in step in a browser (DAH-7580); returns the server's sign-in answer, or None when time is up.
 
@@ -122,6 +123,7 @@ def confirm_in_browser(
     address, a PKCE challenge and a random state, opens the page, and trades the code the browser hands back for the
     session. With `no_browser`: prints the page and its match code for another device and polls every 2 s.
     `start` takes the extra start fields; messages go to stderr so `--json` output stays clean.
+    `other_device_hint`: printed under the page link; None for a command that has no --no-browser.
     """
     if no_browser:
         answer = start({})
@@ -148,7 +150,8 @@ def confirm_in_browser(
             }
         )
         click.echo(f"Confirm this sign-in in your browser: {answer['browser_url']}", err=True)
-        click.echo("Browser on another device? Press Ctrl-C and run the login again with --no-browser.", err=True)
+        if other_device_hint:
+            click.echo(other_device_hint, err=True)
         try:
             with quiet_fds():
                 webbrowser.open(answer["browser_url"])
