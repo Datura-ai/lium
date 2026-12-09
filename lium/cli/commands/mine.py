@@ -531,6 +531,37 @@ def _check_free_disk(executor_dir: Path):
         )
 
 
+def _settle_sudo():
+    """Ask for the sudo password in the open, before any step spinner can draw over sudo's prompt."""
+    import subprocess
+    import sys
+
+    if os.geteuid() == 0 or not _exists("sudo") or not sys.stdin.isatty():
+        return
+    if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0:
+        console.info("sudo needs your password once for this install.")
+        if subprocess.run(["sudo", "-v"]).returncode != 0:
+            raise Exception("sudo did not accept the password. Run 'sudo -v', then rerun lium mine.")
+    _keep_sudo_fresh()
+
+
+_SUDO_REFRESH_SECS = 5
+
+
+def _keep_sudo_fresh():
+    """Renew sudo's cached password for the rest of the run: it lapses after sudo's timestamp_timeout (15 min by
+    default, seconds on some hosts), and any step can outlast it with no terminal left to ask on."""
+    import subprocess
+    import threading
+
+    def renew():
+        # sudo -n -v renews without prompting; it stops once sudo refuses (password lapsed or validate not allowed)
+        while subprocess.run(["sudo", "-n", "-v"], capture_output=True).returncode == 0:
+            time.sleep(_SUDO_REFRESH_SECS)
+
+    threading.Thread(target=renew, daemon=True, name="sudo-keepalive").start()
+
+
 def _install_executor_tools(compute_dir: Path):
     script = compute_dir / "scripts" / "install_executor_on_ubuntu.sh"
     if not script.exists():
@@ -538,7 +569,9 @@ def _install_executor_tools(compute_dir: Path):
 
     _wait_for_dpkg("" if os.geteuid() == 0 else "sudo -n ", "the install script")
     try:
-        _run(["bash", str(script)])
+        # no terminal input: under the step spinner a sudo prompt would be drawn over and wait unseen;
+        # _settle_sudo asked for the password before the spinner, and without it the script stops with its own message
+        _run(f"bash {shlex.quote(str(script))} < /dev/null")
     except RuntimeError as exc:
         # the script just added the user to the docker group and exits 1 because this session lacks it: re-run
         # under the group instead of asking for `newgrp docker` and a re-run
@@ -1480,6 +1513,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     TOTAL_STEPS = 8 if token else 6
 
     try:
+        _settle_sudo()
         with timed_step_status(1, TOTAL_STEPS, "Ensuring repository"):
             _clone_or_update_repo(target_dir, branch)
 
