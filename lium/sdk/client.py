@@ -5297,8 +5297,10 @@ class Lium:
                 host_key_opts = f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={key_path}.known_hosts"
             no_forwarding = shlex.join([*OPENSSH_NO_FORWARDING_OPTIONS, "-o", "ClearAllForwardings=yes"])
             ssh_opts = f"ssh -i {key_path} -p {src_port} {no_forwarding} {host_key_opts} -o LogLevel=ERROR"
-            # the path is quoted, so the shell would not expand a leading ~; the exec starts in the home directory
-            dst_local = "." + dst_path[1:] if dst_path == "~" or dst_path.startswith("~/") else dst_path
+            # the path is quoted, so the shell would not expand a leading ~; the exec starts in the home directory.
+            # A relative path gets ./ so rsync never reads a colon in it (run:1/) as a host.
+            rel = dst_path[1:].lstrip("/") if dst_path == "~" or dst_path.startswith("~/") else dst_path
+            dst_local = rel if rel.startswith("/") else "./" + rel
             rsync_cmd = (
                 f"rsync {shlex.join(self.rsync_options(bwlimit=bwlimit, exclude=exclude, delete=delete))} "
                 f"--timeout={self.TRANSFER_TIMEOUT} -e {shlex.quote(ssh_opts)} "
@@ -5435,7 +5437,10 @@ class Lium:
             + cls._under_transfer_key_lock(
                 f"{options}umask 077 && printf '%s' {shlex.quote(cls.transfer_key_script(source_path))} > {script} "
                 f"&& chmod 700 {script} && "
-                f'{{ echo "$o"{shlex.quote(line)} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys '
+                # a file whose last key has no newline would get this line glued onto it, and revoke would drop both
+                "{ { [ ! -s ~/.ssh/authorized_keys ] || [ -z \"$(tail -c1 ~/.ssh/authorized_keys)\" ] "
+                "|| echo >> ~/.ssh/authorized_keys; } && "
+                f'echo "$o"{shlex.quote(line)} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys '
                 f"|| {{ rm -f {script}; exit 1; }}; }}"
             )
         )

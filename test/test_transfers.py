@@ -377,7 +377,9 @@ def test_cp_grant_is_refused_on_a_source_sshd_without_restrict(tmp_path):
     assert not (tmp_path / ".ssh" / "lium-cp-abc123.sh").exists()
 
 
-@pytest.mark.parametrize("dst_path, sent", [("~/data", "./data"), ("~", "."), ("/root/~x", "/root/~x")])
+@pytest.mark.parametrize("dst_path, sent", [
+    ("~/data", "./data"), ("~", "./"), ("/root/~x", "/root/~x"), ("run:1/", "./run:1/"), ("data", "./data"),
+])
 def test_cp_destination_home_path_is_relative_to_the_exec_home(src_pinned, dst_path, sent):
     client = _cp_client()
 
@@ -385,6 +387,21 @@ def test_cp_destination_home_path_is_relative_to_the_exec_home(src_pinned, dst_p
 
     copy = next(c for _, c in client.sent if c.startswith("rsync"))
     assert copy.endswith(f":/a {shlex.quote(sent)}")
+
+
+@pytest.mark.skipif(not shutil.which("flock"), reason="the grant runs under util-linux flock")
+def test_cp_grant_and_revoke_keep_a_last_key_written_without_a_newline(tmp_path):
+    keys = tmp_path / ".ssh" / "authorized_keys"
+    keys.parent.mkdir()
+    keys.write_text("ssh-ed25519 RENTER renter")
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+
+    subprocess.run(Lium.grant_transfer_key_command("ssh-ed25519 BBB", "lium-cp-abc123", "/a", 60), shell=True, env=env, check=True)
+    granted = keys.read_text().splitlines()
+    subprocess.run(Lium.revoke_transfer_key_command("ssh-ed25519 BBB", "lium-cp-abc123"), shell=True, env=env, check=True)
+
+    assert granted[0] == "ssh-ed25519 RENTER renter" and granted[1].endswith("ssh-ed25519 BBB lium-cp-abc123")
+    assert keys.read_text() == "ssh-ed25519 RENTER renter\n"
 
 
 @pytest.mark.skipif(not shutil.which("flock"), reason="the grant runs under util-linux flock")
