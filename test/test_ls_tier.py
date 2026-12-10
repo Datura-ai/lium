@@ -47,7 +47,9 @@ def test_the_table_shows_flex_by_name():
 def test_ls_shows_the_secure_gpus_of_a_node_its_own_spot_offer_rental_holds(monkeypatch):
     # DAH-7993: a Secure rent ends the Spot-offer rental, so its GPUs are free to a CLI (Secure) renter
     held = _executor_dict("held-node", available_gpu_count=0, spot_offer_only=True, spot_offer_gpu_count=8)
-    flex_held = _executor_dict("flex-node", tier="flex", available_gpu_count=0, spot_offer_gpu_count=8)
+    flex_held = _executor_dict(
+        "flex-node", tier="flex", available_gpu_count=0, spot_offer_only=True, spot_offer_gpu_count=8
+    )
     fleet = [Lium(Config(api_key="test-key"))._dict_to_executor_info(d) for d in (held, flex_held)]
 
     result, _ = _run_ls(monkeypatch, fleet, "--format", "json")
