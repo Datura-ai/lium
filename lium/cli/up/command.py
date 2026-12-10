@@ -653,8 +653,10 @@ def up_command(
 
     price_words = f"at ${rent_price:.2f}/h"
     intro_price, intro_hours = getattr(executor, "intro_price_per_gpu", None), getattr(executor, "intro_hours", None)
+    intro_quote = None  # the intro price per GPU-hour quoted below; the rent is refused if it no longer applies
     # DAH-7294: the node's intro price (a --gpu rent selects again, so only a named node is quoted with it)
     if not spec and isinstance(intro_price, (int, float)) and isinstance(intro_hours, int) and intro_hours > 0:
+        intro_quote = intro_price
         price_words = (
             f"first {intro_hours} h at ${intro_price * rent_count:.2f}/h, then ${rent_price:.2f}/h "
             "on your first rental of this node"
@@ -772,6 +774,7 @@ def up_command(
                 "enable_backups": not no_backup,
                 "gpu_count": requested_gpu_count,
                 "jupyter": jupyter,
+                "expected_intro_price_per_gpu_hour": intro_quote,
             })
         )
     except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, LiumRentOutcomeUnknownError) as exc:
@@ -810,7 +813,8 @@ def up_command(
             EXIT_API_ERROR,
             # the server's request_id (DAH-3057) next to the volume the rent leaves behind
             data={**(_api_error_data(exc) or {}), **created_volume} or None,
-            hint=exc.hint,
+            # a price or intro that changed after the prompt: nothing was rented, the next run quotes the new one
+            hint=exc.hint or ("Run 'lium up' again to see the new price." if exc.code == "price_changed" else None),
         )
 
     pod_id = result.data["pod_id"]

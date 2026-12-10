@@ -305,3 +305,48 @@ def test_up_quotes_the_named_nodes_intro_price(monkeypatch):
 
     # the console wraps the line: compare with the whitespace collapsed
     assert "first 24 h at $48.00/h, then $64.00/h on your first rental of this node" in " ".join(result.output.split())
+
+
+def _with_intro(monkeypatch, price=6.0, hours=24):
+    plain = _executor
+
+    def with_intro(*args, **kwargs):
+        executor = plain(*args, **kwargs)
+        executor.intro_price_per_gpu, executor.intro_hours = price, hours
+        return executor
+
+    monkeypatch.setitem(globals(), "_executor", with_intro)
+
+
+def test_up_sends_the_intro_price_it_quoted(monkeypatch):
+    """DAH-7662: the rent carries the quoted intro, so the server refuses it rather than bill the full price."""
+    _with_intro(monkeypatch)
+    _run_up(monkeypatch, by_node=True)
+
+    assert _FakeLium.up_kwargs.get("expected_intro_price_per_gpu_hour") == 6.0
+
+
+def test_up_without_an_intro_sends_no_intro_quote(monkeypatch):
+    _run_up(monkeypatch, by_node=True)
+
+    assert "expected_intro_price_per_gpu_hour" not in _FakeLium.up_kwargs
+
+
+def test_up_refused_with_price_changed_is_not_reported_as_rented(monkeypatch):
+    """DAH-7662: the intro was removed after the prompt; the 409 exits non-zero with the server's message."""
+    from lium.sdk import LiumError
+
+    message = "The intro price of $6.00/GPU/hr shown for this node no longer applies"
+
+    def refused(self, **kwargs):
+        _FakeLium.up_kwargs = dict(kwargs)
+        raise LiumError(message, code="price_changed")
+
+    _with_intro(monkeypatch)
+    monkeypatch.setattr(_FakeLium, "up", refused)
+    result = _run_up(monkeypatch, by_node=True)
+
+    output = " ".join(result.output.split())
+    assert result.exit_code != 0
+    assert message in output and "lium up' again" in output
+    assert "created; waiting" not in output and _FakeLium.exec_commands == []

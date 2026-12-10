@@ -1470,6 +1470,7 @@ class Lium:
         termination_hours: Optional[int] = None,
         enable_backups: bool = True,
         enable_jupyter: bool = False,
+        expected_intro_price_per_gpu_hour: Optional[float] = None,
     ) -> Union[Dict[str, Any], PodInfo]:
         """Start a new pod on a specific node.
 
@@ -1536,6 +1537,10 @@ class Lium:
                 account has a paid deposit or existing backup storage. Without either, the pod is
                 still rented but gets no backup, and the result's ``backup_notice`` says so: check
                 it. ``False`` turns the backup off for this pod.
+            expected_intro_price_per_gpu_hour: The node's intro price per GPU-hour
+                (:attr:`ExecutorInfo.intro_price_per_gpu`) shown to the renter. The API then refuses
+                the rent with a 409 ``price_changed`` :class:`LiumError` instead of renting at the
+                full price when the intro no longer applies or rose.
 
         Returns:
             Pod metadata as returned by the rent API (id, name, status, ssh command,
@@ -1562,6 +1567,7 @@ class Lium:
             termination_hours=termination_hours,
             enable_backups=enable_backups,
             enable_jupyter=enable_jupyter,
+            expected_intro_price_per_gpu_hour=expected_intro_price_per_gpu_hour,
         )
         if not wait:
             return created
@@ -1600,6 +1606,7 @@ class Lium:
         build_context_sha256: Optional[str] = None,
         enable_backups: bool = True,
         enable_jupyter: bool = False,
+        expected_intro_price_per_gpu_hour: Optional[float] = None,
     ) -> Dict[str, Any]:
         """The rent call itself; :meth:`up` adds the optional wait on top.
 
@@ -1670,6 +1677,8 @@ class Lium:
             payload["termination_hours"] = termination_hours
         if build_context_sha256 is not None:
             payload["build_context_sha256"] = build_context_sha256
+        if expected_intro_price_per_gpu_hour is not None:
+            payload["expected_intro_price_per_gpu_hour"] = expected_intro_price_per_gpu_hour
 
         # The rent call is not idempotent, so it is never retried blindly. A
         # timeout or a 5xx may have created the pod anyway; look for it before

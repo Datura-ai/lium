@@ -287,6 +287,9 @@ class RentPodAction:
             price_per_hour, gpu_count = result.price_per_hour, result.gpu_count
             backup_notice = result.backup_notice
         else:
+            intro = ctx.get("expected_intro_price_per_gpu_hour")
+            if intro is not None:
+                rental["expected_intro_price_per_gpu_hour"] = intro
             pod_info = lium.up(executor_id=executor.id, gpu_count=requested_gpu_count, **rental)
             backup_notice = pod_info.get("backup_notice")
 
