@@ -54,3 +54,14 @@ def test_tesla_v100_is_typed_v100_not_gpu():
     for name, want in [("NVIDIA H100 80GB HBM3", "H100"), ("NVIDIA RTX PRO 6000 Blackwell Server Edition", "RTXPRO6000"),
                        ("NVIDIA GeForce RTX 4090", "RTX4090"), ("NVIDIA A100-SXM4-80GB", "A100"), ("Tesla T4", "T4")]:
         assert extract_gpu_type(name) == want
+
+
+@pytest.mark.parametrize(
+    "name", ["NVIDIA GeForce GTX 1660 Ti", "NVIDIA GeForce GTX 1660 SUPER", "NVIDIA GeForce GTX 1660"]
+)
+def test_a_gtx_card_is_typed_by_its_model_not_its_last_word(name):
+    from lium.sdk.utils import extract_gpu_type, gpu_short_matches
+
+    assert extract_gpu_type(name) == "GTX1660"
+    assert gpu_short_matches("1660", extract_gpu_type(name)) and gpu_short_matches("gtx1660", extract_gpu_type(name))
+    assert extract_gpu_type("NVIDIA GeForce GTX 1080") == "GTX1080"
