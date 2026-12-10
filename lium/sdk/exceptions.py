@@ -245,6 +245,7 @@ class LiumGpuOperationError(LiumError):
 
     ``gpus`` is each GPU's outcome (:class:`GpuClockOutcome` from :meth:`Lium.lock_gpu_clocks` /
     :meth:`Lium.reset_gpu_clocks`), so the caller sees which GPUs failed and which stay locked.
+    ``container_restarted`` stays ``None`` for a clock change: the pod's container is not restarted.
     ``code`` is the API's (``clock_lock_not_supported``, ...).
     """
 
@@ -253,12 +254,14 @@ class LiumGpuOperationError(LiumError):
         message: str,
         *,
         gpus: list[GpuClockOutcome] | None = None,
+        container_restarted: bool | None = None,
         code: str | None = None,
         hint: str | None = None,
         request_id: str | None = None,
     ) -> None:
         super().__init__(message, code=code, hint=hint, request_id=request_id)
         self.gpus: list[GpuClockOutcome] = list(gpus or [])
+        self.container_restarted = container_restarted
 
 
 class LiumCardTopUpError(LiumError):

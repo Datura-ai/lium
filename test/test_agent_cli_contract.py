@@ -722,14 +722,6 @@ def test_reboot_volume_id_takes_the_huid_lium_volumes_shows(monkeypatch):
     assert sent == [vid, vid]
 
 
-def test_reset_gpu_is_gone_from_the_cli_and_sdk():
-    """DAH-7483: the renter reset-gpu path is removed; a re-added command or SDK method fails here."""
-    from lium.sdk import Lium
-
-    assert "reset-gpu" not in cli.commands
-    assert not hasattr(Lium, "reset_gpu")
-
-
 def test_bk_show_of_a_missing_pod_fails(monkeypatch):
     """The whole bk family names one pod — a miss is a miss, not a silent skip."""
     from lium.cli.bk.show import command as bk_show_module

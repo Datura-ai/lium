@@ -95,7 +95,6 @@ from .utils import (
     parse_api_timestamp,
     request_same_origin,
     spend_cap_deadline,
-    TRANSIENT_ERRORS,
     with_retry,
 )
 from .api_keys import ApiKeysClient
@@ -1093,7 +1092,7 @@ class Lium:
             raise LiumServerError(f"Server error: {resp.status_code}", **context)
         data = _error_data(resp) if resp.status_code == 409 else {}
         if data.get("gpus"):
-            # a GPU operation ran and failed (a GPU, or the container restart): keep each GPU's outcome (and container state) for the caller;
+            # a GPU operation ran and failed: keep each GPU's outcome for the caller;
             # a precheck refusal (``gpus: []``) stays a plain LiumError
             raise LiumGpuOperationError(
                 f"API error 409: {_response_error_message(resp)}",
