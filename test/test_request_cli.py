@@ -96,5 +96,21 @@ def test_request_command_auto_rent_names_the_missing_flags(monkeypatch):
     result = CliRunner().invoke(cli, ["request", "B300", "-n", "8", "--auto-rent", "--hours", "24"])
 
     assert result.exit_code == 2
-    assert "--auto-rent needs --max-price, --template" in result.output
+    assert "--auto-rent needs --max-price" in result.output
     assert sent == []
+
+
+def test_request_machine_auto_rent_without_a_template_leaves_the_choice_to_the_server(monkeypatch):
+    from types import SimpleNamespace
+
+    sent = []
+    _lium(monkeypatch, sent)
+    monkeypatch.setattr(Lium, "get_template", lambda self, ref: pytest.fail("no template was asked for"))
+    monkeypatch.setattr(Lium, "config", SimpleNamespace(ssh_public_keys=["ssh-ed25519 AAAA me"]), raising=False)
+
+    Lium().request_machine("B300", 8, auto_rent=True, max_price_per_gpu_hour=6.5, hours=24)
+
+    assert sent == [("POST", "/machine-requests", {
+        "machine_name": "NVIDIA B300 SXM6 AC", "gpu_count": 8, "auto_rent": True, "max_price_per_gpu_hour": 6.5,
+        "hours": 24, "ssh_public_keys": ["ssh-ed25519 AAAA me"],
+    })]

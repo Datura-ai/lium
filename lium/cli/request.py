@@ -17,7 +17,7 @@ UTC_TIME = click.DateTime(formats=["%Y-%m-%d", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M
 @click.option("--auto-rent", is_flag=True, help="Rent the cheapest matching node as soon as one lists.")
 @click.option("--max-price", type=float, default=None, help="Auto-rent: highest USD per GPU-hour.")
 @click.option("--hours", type=click.IntRange(1, 720), default=None, help="Auto-rent: how long the pod runs.")
-@click.option("--template", "-t", "template", default=None, help="Auto-rent: template ID, HUID or name.")
+@click.option("--template", "-t", "template", default=None, help="Auto-rent: template ID, HUID or name (default: one that fits the node).")
 @click.option("--start-after", type=UTC_TIME, default=None, help="Earliest start, UTC (YYYY-MM-DD[THH:MM]).")
 @click.option("--start-before", type=UTC_TIME, default=None, help="Latest start, UTC (YYYY-MM-DD[THH:MM]).")
 @click.option("--json", "json_output", is_flag=True, help="Print machine-readable JSON")
@@ -30,7 +30,8 @@ def request_command(gpu: str, count, auto_rent, max_price, hours, template, star
 
     With --auto-rent, Lium rents the cheapest node that matches within the
     window at or below --max-price, for --hours, with your configured SSH keys.
-    It needs --count, --max-price, --hours, --template and a paid top-up.
+    It needs --count, --max-price, --hours and a paid top-up. Without -t, Lium
+    picks a template that fits the node's GPU and driver.
 
     \b
     Examples:
@@ -39,7 +40,7 @@ def request_command(gpu: str, count, auto_rent, max_price, hours, template, star
       lium request B200 -n 8 --auto-rent --max-price 4.5 --hours 24 -t pytorch --start-before 2026-11-10
     """
     if auto_rent:
-        missing = [flag for flag, value in (("--count", count), ("--max-price", max_price), ("--hours", hours), ("--template", template)) if not value]
+        missing = [flag for flag, value in (("--count", count), ("--max-price", max_price), ("--hours", hours)) if not value]
         if missing:
             raise click.UsageError(f"--auto-rent needs {', '.join(missing)}")
     answer = Lium().request_machine(
