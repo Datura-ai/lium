@@ -77,6 +77,7 @@ def extract_gpu_type(machine_name: str) -> str:
     Examples:
         "NVIDIA H100 80GB HBM3"                            -> "H100"
         "NVIDIA GeForce RTX 4090"                          -> "RTX4090"
+        "NVIDIA GeForce GTX 1660 Ti"                       -> "GTX1660"
         "NVIDIA RTX 6000 Ada Generation"                   -> "RTX6000"
         "NVIDIA RTX PRO 6000 Blackwell Server Edition"     -> "RTXPRO6000"
         "NVIDIA RTX PRO 6000 Blackwell Workstation Edition"-> "RTXPRO6000"
@@ -90,6 +91,8 @@ def extract_gpu_type(machine_name: str) -> str:
         # The suffix stays: "RTX PRO 6000D" (Blackwell, 84 GB) is a separate SKU from the 96 GB "RTX PRO 6000".
         (r"RTX\s*PRO\s*(\d{4}D?)", lambda m: f"RTXPRO{m.group(1)}"),
         (r"RTX\s*(\d{4})", lambda m: f"RTX{m.group(1)}"),
+        # without it "GTX 1660 Ti" fell through to its last word ("Ti"), so `--gpu 1660` never found it
+        (r"GTX\s*(\d{3,4})", lambda m: f"GTX{m.group(1)}"),
         (r"([HBL])(\d{2,3}S?)", lambda m: f"{m.group(1)}{m.group(2)}"),
         (r"A(\d{2,4})", lambda m: f"A{m.group(1)}"),
         # Tesla-era names end in "GPU" ("NVIDIA Tesla V100 Tensor Core GPU"), so the last-word fallback said "GPU"
