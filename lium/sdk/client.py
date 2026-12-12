@@ -774,6 +774,19 @@ def _int_or_none(row: Dict[str, Any], key: str) -> Optional[int]:
         return None
 
 
+def _secure_available_gpu_count(row: Dict[str, Any]) -> Optional[int]:
+    """The node's free GPUs for a rent from this CLI (always Secure: it has no rent-as-Spot).
+
+    A Secure node held by its own Spot-offer rentals (``spot_offer_only``) lists those GPUs as taken, but a Secure
+    rent ends those rentals and takes them, so they are free to us. Same rule as lium.io's Secure tab.
+    """
+    free = _int_or_none(row, "available_gpu_count")
+    held = _int_or_none(row, "spot_offer_gpu_count")
+    if row.get("tier") != "secure" or not row.get("spot_offer_only") or not held:
+        return free
+    return (free or 0) + held
+
+
 def _pod_gpu_count(row: Dict[str, Any]) -> Optional[int]:
     """The pod's own billed GPU count from a ``/pods`` row (a string in the payload), or None."""
     return _int_or_none(row, "gpu_count")
@@ -1294,7 +1307,7 @@ class Lium:
             effective_download_speed_mbps=executor_dict.get("effective_download_speed_mbps"),
             max_cuda_version=executor_dict.get("max_cuda_version"),
             tier=executor_dict.get("tier"),
-            available_gpu_count=_int_or_none(executor_dict, "available_gpu_count"),
+            available_gpu_count=_secure_available_gpu_count(executor_dict),
             whole_host_only=(
                 executor_dict["min_gpu_count_for_rental"] is None
                 if "min_gpu_count_for_rental" in executor_dict
