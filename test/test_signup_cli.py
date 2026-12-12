@@ -622,6 +622,26 @@ def test_an_expired_browser_step_is_named_and_no_key_is_kept(monkeypatch, stored
     assert "billing_api_key" not in stored_config
 
 
+def test_a_refused_loopback_code_says_to_run_the_signup_again(monkeypatch, stored_config):
+    # the loopback page only said "return to your terminal": the terminal names the failed redeem
+    _browser_step_server(monkeypatch)
+    post = signup_actions.requests.post
+
+    def refuse_token(url, **kwargs):
+        if url.endswith("/cli-auth/token"):
+            return FakeResponse(400, {"detail": "Invalid or expired sign-in code"})
+        return post(url, **kwargs)
+
+    monkeypatch.setattr(signup_actions.requests, "post", refuse_token)
+
+    result = signup_actions.MintBillingKeyAction(
+        email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source("123456")
+    ).execute({})
+
+    assert result.ok is False and "browser sign-in expired or was already used" in result.error
+    assert "billing_api_key" not in stored_config
+
+
 def test_the_browser_step_hint_names_no_flag_signup_lacks(monkeypatch, capsys):
     from lium.cli.init import auth
 
