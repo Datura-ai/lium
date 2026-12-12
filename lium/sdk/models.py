@@ -581,26 +581,6 @@ class GpuStats(_Serializable):
 
 
 @dataclass
-class GpuResetOutcome(_Serializable):
-    """One GPU's result of :meth:`Lium.reset_gpu`: ``result`` is ``reset``, ``latch_cleared`` or ``failed``."""
-
-    index: int
-    uuid: str
-    result: str
-    detail: Optional[str] = None
-
-
-@dataclass
-class GpuResetResult(_Serializable):
-    """What :meth:`Lium.reset_gpu` returns when every GPU was reset."""
-
-    pod_id: str
-    ok: bool
-    container_restarted: bool
-    gpus: List[GpuResetOutcome]
-
-
-@dataclass
 class GpuClockOutcome(_Serializable):
     """One GPU's result of :meth:`Lium.lock_gpu_clocks` / :meth:`Lium.reset_gpu_clocks`.
 
