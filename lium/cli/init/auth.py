@@ -8,9 +8,10 @@ import click
 from lium.cli import ui
 
 SECOND_STEP_PROMPT = "Authenticator code (or press Enter to confirm in your browser)"
-SIGNED_IN_PAGE = (
-    b"<!doctype html><meta charset=utf-8><title>Signed in</title>"
-    b"<p>Your terminal is signed in. You can close this page and go back to your terminal.</p>"
+# served before the terminal redeems the code, so it claims no result: the terminal prints that (DAH-7580)
+CONFIRMED_PAGE = (
+    b"<!doctype html><meta charset=utf-8><title>Confirmed</title>"
+    b"<p>Confirmed. Return to your terminal.</p>"
 )
 
 class quiet_fds:
@@ -89,7 +90,7 @@ class _HandBack(BaseHTTPRequestHandler):
         self.send_response(200 if ok else 400)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write(SIGNED_IN_PAGE if ok else b"<p>This is not the sign-in this terminal is waiting for.</p>")
+        self.wfile.write(CONFIRMED_PAGE if ok else b"<p>This is not the sign-in this terminal is waiting for.</p>")
 
     def log_message(self, *_):
         pass  # no request log on the terminal
