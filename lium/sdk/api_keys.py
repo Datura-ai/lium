@@ -13,7 +13,12 @@ from datetime import datetime, timezone
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 
-from .exceptions import LiumAuthError, LiumError, LiumNotFoundError
+from .exceptions import (
+    LiumAuthError,
+    LiumError,
+    LiumNotFoundError,
+    LiumSecondFactorRequired,
+)
 from .models import ApiKeyInfo, ApiKeyRefusal, ApiKeyScope
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -277,8 +282,13 @@ class ApiKeysClient:
         pod_visibility: Optional[str] = None,
         workspace_id: Optional[str] = None,
         allow_unrecorded: bool = False,
+        totp_code: str | None = None,
     ) -> ApiKeyInfo:
         """Mint a key (``POST /keys``); the secret is in the returned ``key`` this once.
+
+        On an account with two-factor on, a newer server asks for a second factor first and this raises
+        :class:`LiumSecondFactorRequired` (the server's words); call again with ``totp_code``, an authenticator or
+        recovery code. ``totp_code`` is sent only when given: a server before that rule refuses the field (422).
 
         ``scopes`` defaults to :data:`DEFAULT_SCOPES` (``read``, ``rent``, ``manage``) and is always sent, so
         ``billing`` — the money routes — is on a key only when named, alone or next to the other scopes.
@@ -306,7 +316,18 @@ class ApiKeysClient:
         for field_name, amount in zip(BUDGET_FIELDS, amounts, strict=True):
             if amount is not None:
                 body[field_name] = amount
-        key = _key(self._lium.workspaces._session_request("POST", "/keys", workspace_id, json=body).json())
+        if totp_code is not None:
+            body["totp_code"] = totp_code
+        try:
+            response = self._lium.workspaces._session_request("POST", "/keys", workspace_id, json=body)
+        except LiumError as exc:
+            totp_detail = exc.data.get("totp")
+            if not (isinstance(totp_detail, str) and totp_detail):
+                raise
+            raise LiumSecondFactorRequired(
+                totp_detail, code_sent=totp_code is not None, code=exc.code, hint=exc.hint, request_id=exc.request_id
+            ) from exc
+        key = _key(response.json())
         asked = {name: body[name] for name in (*BUDGET_FIELDS, "pod_visibility") if name in body}
         missing = unrecorded(key, asked)
         if missing and not allow_unrecorded:

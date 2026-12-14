@@ -28,6 +28,8 @@ BILLING_KEY_OPTION = "api.billing_api_key"
 BILLING_KEY_BOUND_OPTION = "api.billing_key_for"
 FINGERPRINT_OPTION = "account.fingerprint"
 DEFAULT_BASE_URL = "https://lium.io/api"
+# DAH-8086: a key on a two-factor account needs a fresh code; the one that signed in is spent
+KEY_CODE_PROMPT = "Two-factor code for the new key (authenticator app or recovery code; not the one you signed in with)"
 
 
 def generate_password() -> str:
@@ -129,12 +131,12 @@ def totp_code_source(totp_code: str | None = None):
     asked (``None``, which also goes to the browser page)."""
     given = [totp_code] if totp_code else []
 
-    def ask() -> str | None:
+    def ask(prompt: str = SECOND_STEP_PROMPT) -> str | None:
         if given:
             return given.pop()
         if not is_interactive():
             return None
-        return click.prompt(SECOND_STEP_PROMPT, default="", show_default=False, err=True, hide_input=True)
+        return click.prompt(prompt, default="", show_default=False, err=True, hide_input=True)
 
     return ask
 
@@ -449,15 +451,24 @@ class MintBillingKeyAction:
         token, why = session_token(*self.login, self.ask_code)
         if not token:
             return ActionResult(ok=False, data={}, error=why)
-        try:
-            key_response = request_same_origin(
-                _send,
-                "POST",
-                f"{base_url()}/keys",
-                headers={"Authorization": f"Bearer {token}"},
-                json={"name": BILLING_KEY_NAME, "scopes": ["billing"]},
+        request = {"name": BILLING_KEY_NAME, "scopes": ["billing"]}
+
+        def mint(json_body: dict) -> requests.Response:
+            return request_same_origin(
+                _send, "POST", f"{base_url()}/keys", headers={"Authorization": f"Bearer {token}"}, json=json_body,
                 timeout=REQUEST_TIMEOUT,
             )
+
+        try:
+            key_response = mint(request)
+            asked = _two_factor_detail(key_response) if key_response.status_code == 400 else None
+            if asked:
+                # DAH-8086: two-factor on, so the server wants a code before it mints; sent only now, as an older
+                # server refuses the field. The sign-in's code is spent: ask_code prompts for the next one.
+                code = self.ask_code(KEY_CODE_PROMPT) if self.ask_code else None
+                if not code:
+                    return ActionResult(ok=False, data={}, error=f"{asked} Run it in a terminal to be asked for a code.")
+                key_response = mint({**request, "totp_code": code})
         except (requests.RequestException, LiumError) as e:
             return ActionResult(ok=False, data={}, error=f"billing key request failed: {e}")
 

@@ -29,6 +29,7 @@ from lium.sdk import (
     LiumNotFoundError,
     LiumPermissionError,
     LiumRateLimitError,
+    LiumSecondFactorRequired,
     LiumServerError,
     LiumSessionError,
     PodInfo,
@@ -548,6 +549,9 @@ def _classify_sdk_error(error: LiumError) -> tuple[str, int]:
         return "missing_scope", EXIT_PERMISSION_DENIED
     if isinstance(error, LiumPermissionError):
         return "permission_denied", EXIT_PERMISSION_DENIED
+    if isinstance(error, LiumSecondFactorRequired):
+        # DAH-8086: the server asked for (or refused) a two-factor code; the same exit as the missing --totp-code
+        return "second_factor_required", EXIT_CONFIGURATION_ERROR
     if isinstance(error, LiumSessionError):
         # a missing/refused browser session (workspaces, keys): same exit 3 as any other
         # refused call, but the hint must name the login, not an API key
