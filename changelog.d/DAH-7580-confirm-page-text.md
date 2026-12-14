@@ -1,0 +1,2 @@
+### Fixed
+- The local `127.0.0.1` page the browser lands on after you confirm a `lium workspaces login`, `lium provider portal login` or `lium signup` second step now says "Confirmed. Return to your terminal." instead of "Your terminal is signed in.". The page is shown before the CLI redeems the sign-in, so it cannot know the result; the terminal prints it. A refused or expired sign-in code in `lium signup` now says "the browser sign-in expired or was already used: run the signup again", as the other two commands do, instead of "browser sign-in failed: HTTP 400".

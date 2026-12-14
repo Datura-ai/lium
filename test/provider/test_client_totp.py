@@ -428,7 +428,9 @@ def test_the_cli_helper_listens_on_127_0_0_1_and_trades_the_handed_back_code(
     assert code == "code-1" and re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier)
     digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     assert fields["code_challenge"] == digest
-    assert b"Your terminal is signed in" in read_pages()[0]
+    # the page is served before the redeem runs, so it claims no result: only "go back to the terminal"
+    page = read_pages()[0]
+    assert b"signed in" not in page.lower() and b"Confirmed. Return to your terminal." in page
     assert "Code:" not in capsys.readouterr().err
 
 

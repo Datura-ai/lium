@@ -175,13 +175,22 @@ def _browser_second_step(mfa_token) -> tuple[str | None, str | None]:
             raise LiumError(f"HTTP {response.status_code}")
         return _json_object(response)
 
+    def redeem(code: str, verifier: str) -> dict | None:
+        try:
+            return call("POST", "/cli-auth/token", json={"code": code, "code_verifier": verifier})
+        except LiumError as e:
+            # 400: the code expired, was used, or the verifier does not match (None names it below)
+            if str(e) != "HTTP 400":
+                raise
+            return None
+
     try:
         answer = confirm_in_browser(
             lambda loopback: call(
                 "POST", "/cli-auth/init", json={"mfa_token": mfa_token, "device_name": platform.node() or None, **loopback}
             ),
             lambda session_id: call("GET", f"/cli-auth/poll/{quote(str(session_id), safe='')}"),
-            lambda code, verifier: call("POST", "/cli-auth/token", json={"code": code, "code_verifier": verifier}),
+            redeem,
             other_device_hint=None,  # signup has no --no-browser
         )
     except (requests.RequestException, LiumError, KeyError) as e:

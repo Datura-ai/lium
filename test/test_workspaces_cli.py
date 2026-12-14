@@ -977,7 +977,8 @@ def test_two_factor_without_a_terminal_or_code_confirms_in_the_browser_on_this_m
     assert "[session]\ntoken = eyJ.browser.session" in config_text(home)
     assert "Confirm this sign-in in your browser: https://lium.io/cli/confirm/appr-1" in result.output
     follower[0].join(5)
-    assert "Code:" not in result.output and b"Your terminal is signed in" in pages[0]
+    assert "Code:" not in result.output and b"signed in" not in pages[0].lower()
+    assert b"Confirmed. Return to your terminal." in pages[0]
     init, token = browser_calls()
     sent = json.loads(init.request.body)
     assert sent["mfa_token"] == "mfa.fixture.token" and isinstance(sent["redirect_port"], int)
