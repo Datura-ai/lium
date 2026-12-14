@@ -1,14 +1,14 @@
 """Manifest assembly and rendering for the describe command."""
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Dict, Optional
 from rich.table import Table
 
 from lium.sdk import ExecutorInfo, PodInfo, pod_ssh_command
 from lium.cli.utils import console, pod_gpu_count
-# Reused rather than reimplemented: the same timestamp handling and cost rounding
+# Reused rather than reimplemented: the same timestamp handling and billed-spend lookup
 # `lium ps` already applies, so describe and ps never disagree on spend.
-from lium.cli.ps.display import _parse_timestamp, _spent_usd
+from lium.cli.ps.display import _format_cost, _parse_timestamp, pod_spent
 
 SSH_INTERNAL_PORT = "22"
 
@@ -150,16 +150,18 @@ def build_gone_manifest(pod_id: str, events: list[dict]) -> dict:
     }
 
 
-def build_manifest(pod: PodInfo, detail: Optional[dict] = None) -> dict:
+def build_manifest(pod: PodInfo, detail: Optional[dict] = None, billed: Optional[Dict[str, float]] = None) -> dict:
     """Everything an agent needs to work on this pod, as one JSON document.
 
     ``detail`` is GET /pods/{id} when the caller fetched it: it carries the pod's last lifecycle
-    event and the node's disk verdict, which the listing does not.
+    event and the node's disk verdict, which the listing does not. ``billed`` is
+    :func:`lium.cli.ps.display.billed_totals`, so Spent matches `lium ps`.
     """
     executor = pod.executor
     template = pod.template or {}
     price_per_hour = executor.price_per_hour if executor else None
     detail = detail or {}
+    spent, estimated = pod_spent(pod, billed)
 
     return {
         "pod": {
@@ -211,7 +213,8 @@ def build_manifest(pod: PodInfo, detail: Optional[dict] = None) -> dict:
         },
         "billing": {
             "price_per_hour": price_per_hour,
-            "spent_usd": _spent_usd(pod.created_at, price_per_hour),
+            "spent_usd": spent,
+            "spent_estimated": estimated,  # true: uptime x price, the billing statement has no row for the pod yet
             "removal_scheduled_at": pod.removal_scheduled_at,
         },
         # why the pod is REBOOT_FAILED / BROKEN / DELETING, from the backend's lifecycle record
@@ -315,7 +318,8 @@ def build_manifest_table(manifest: dict) -> Table:
     price = billing["price_per_hour"]
     spent = billing["spent_usd"]
     table.add_row("$/h", f"${price:.2f}" if price is not None else "—")
-    table.add_row("Spent", f"${spent:.2f}" if spent is not None else "—")
+    estimated = billing.get("spent_estimated") and spent is not None
+    table.add_row("Spent", _format_cost(spent, False) + (" (estimate: uptime x price, not billed yet)" if estimated else ""))
     if billing["removal_scheduled_at"]:
         table.add_row("Removal at", billing["removal_scheduled_at"])
 

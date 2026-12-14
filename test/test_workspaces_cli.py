@@ -74,6 +74,14 @@ def run(*args, **kwargs):
     return CliRunner().invoke(cli, list(args), **kwargs)
 
 
+# `lium ps` reads the billed spend once per listing (DAH-8320)
+STATEMENT = {"total": 0.0, "pods": []}
+
+
+def _endpoints(calls) -> list:
+    return [c.request.url.split("?", 1)[0].rsplit("/", 1)[-1] for c in calls]
+
+
 # ------------------------------------------------------------------------------------------------- SDK
 @responses.activate
 def test_sdk_reads_the_workspace_a_key_acts_in_from_users_me():
@@ -207,6 +215,7 @@ def test_workspaces_list_json_with_a_session_lists_every_workspace(home, monkeyp
 def test_workspaces_say_when_the_server_has_none_and_everything_else_is_unchanged(home):
     me("users_me_off")
     responses.add(responses.GET, f"{API}/pods", json=fixture("pods_off"))
+    responses.add(responses.GET, f"{API}/billing/statement", json=STATEMENT)
 
     workspaces = run("workspaces")
     ps = run("ps", "--format", "json")
@@ -214,8 +223,8 @@ def test_workspaces_say_when_the_server_has_none_and_everything_else_is_unchange
     assert workspaces.exit_code == EXIT_API_ERROR and NOT_ENABLED in workspaces.output
     assert ps.exit_code == 0, ps.output
     assert "workspace_id" not in ps.output and "Workspace" not in ps.output
-    # `ps --format json` makes its one request and no more: the context line is table-only
-    assert [c.request.url.rsplit("/", 1)[-1] for c in responses.calls] == ["me", "pods"]
+    # `ps --format json` lists pods and reads the billed spend once, and no more: the context line is table-only
+    assert _endpoints(responses.calls) == ["me", "pods", "statement"]
 
 
 @responses.activate
@@ -261,6 +270,7 @@ def test_workspace_flag_picks_the_saved_key_and_refuses_when_none_is_saved(home,
     )
     me()
     responses.add(responses.GET, f"{API}/pods", json=fixture("pods_research"))
+    responses.add(responses.GET, f"{API}/billing/statement", json=STATEMENT)
 
     saved = run("--workspace", "research", "ps")
     refused = run("--workspace", "ops", "ps")
@@ -278,7 +288,7 @@ def test_workspace_flag_picks_the_saved_key_and_refuses_when_none_is_saved(home,
     assert "lium keys create <name> --workspace ops --save" in refused_text
     assert refused_json.exit_code == EXIT_CONFIGURATION_ERROR and "'ops'" in refused_json.output
     assert refused_env.exit_code == EXIT_CONFIGURATION_ERROR and "'ops'" in refused_env.output
-    assert len(responses.calls) == 2
+    assert _endpoints(responses.calls) == ["pods", "statement", "me"]  # the saved run only
 
 
 @responses.activate
@@ -306,6 +316,7 @@ def test_an_explicit_workspace_whose_saved_key_acts_elsewhere_stops_up_and_rm(ho
     me("users_me_personal")  # the saved key turns out to act in the personal workspace
     me("users_me_personal")
     responses.add(responses.GET, f"{API}/pods", json=fixture("pods_research"))
+    responses.add(responses.GET, f"{API}/billing/statement", json=STATEMENT)
 
     me("users_me_personal")
 
@@ -318,7 +329,7 @@ def test_an_explicit_workspace_whose_saved_key_acts_elsewhere_stops_up_and_rm(ho
     assert "Not acting in 'research'" in " ".join(removed.output.split())
     assert rented.exit_code == EXIT_CONFIGURATION_ERROR and "Not acting in 'research'" in " ".join(rented.output.split())
     # rm and up read /users/me and nothing else (no pod list, no executor, no rent); ps lists, then reads it
-    assert [c.request.url.rsplit("/", 1)[-1] for c in responses.calls] == ["me", "me", "pods", "me"]
+    assert _endpoints(responses.calls) == ["me", "me", "pods", "statement", "me"]
     assert listed.exit_code == 0 and "the key saved for 'research' acts in Ana's workspace" in text  # a read: warned
 
 

@@ -2,7 +2,7 @@
 
 import json
 import time
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import click
 from rich.markup import escape
@@ -48,7 +48,8 @@ def _load_pods(lium: Lium, quiet: bool, api_key_id: Optional[str] = None) -> Lis
 
 
 def _select(
-    pods: List[PodInfo], pod_id: Optional[str], filters: List[Tuple[str, str]], sort_key: Optional[str], reverse: bool
+    pods: List[PodInfo], pod_id: Optional[str], filters: List[Tuple[str, str]], sort_key: Optional[str], reverse: bool,
+    billed: Optional[Dict[str, float]] = None,
 ) -> List[PodInfo]:
     if pod_id:
         pod = next((p for p in pods if p.id == pod_id or p.huid == pod_id or p.name == pod_id), None)
@@ -60,7 +61,7 @@ def _select(
             )
         pods = [pod]
     pods = [p for p in pods if selection.matches(p, filters)]
-    return selection.sort_pods(pods, sort_key, reverse)
+    return selection.sort_pods(pods, sort_key, reverse, billed)
 
 
 def _last_event(lium: Lium, pods: List[PodInfo], pod_id: Optional[str]) -> Optional[dict]:
@@ -81,12 +82,13 @@ def _last_event(lium: Lium, pods: List[PodInfo], pod_id: Optional[str]) -> Optio
 def _render(
     pods: List[PodInfo], output_format: str, wide: bool, filtered: bool, show_index: bool,
     last_event: Optional[dict] = None, account: Optional[str] = None, lium: Optional[Lium] = None,
+    billed: Optional[Dict[str, float]] = None,
 ) -> None:
     if output_format == "json":
         # No account line here: the machine contract is a bare JSON array on stdout and, on
         # failure, one JSON object on stderr — a script reading stderr must not find prose.
         payload = [
-            display.compact_pod(p, index=position if show_index else None)
+            display.compact_pod(p, index=position if show_index else None, billed=billed)
             for position, p in enumerate(pods, start=1)
         ]
         if not show_index and payload:
@@ -101,7 +103,7 @@ def _render(
             show_workspace(lium)
         return
     short = not wide and _terminal_width() < WIDE_TERMINAL_COLUMNS
-    table, header = display.build_pods_table(pods, short=short, show_index=show_index)
+    table, header = display.build_pods_table(pods, short=short, show_index=show_index, billed=billed)
     ui.info(header)
     # the wide layout (a pipe or --wide) needs its width: Rich draws a pipe at 80, clamps print(width=)
     # to the console and crops past it, losing Ports and Name; a terminal soft-wraps the longer lines.
@@ -115,6 +117,8 @@ def _render(
         console._width, console._height = previous
     for line in display.pending_eta_lines(pods):
         ui.dim(escape(line))
+    if any(display.pod_spent(p, billed)[1] for p in pods):
+        ui.dim("~ Spent is an estimate (uptime x price): the billing statement has no charge for that pod yet")
     if short:
         ui.dim("Ports hidden on a narrow terminal; use --wide or --format json")
     if last_event:
@@ -224,7 +228,9 @@ def ps_command(
             elif not unfiltered_said:
                 say_unfiltered("pod", output_format == "json")
                 unfiltered_said = True
-        pods = _select(pods, pod_id, parsed_filters, sort_key, reverse)
+        # one statement call per listing: Spend is what was billed, not uptime x price (DAH-8320)
+        billed = display.billed_totals(lium, pods)
+        pods = _select(pods, pod_id, parsed_filters, sort_key, reverse, billed)
         if not pod_id:
             # The listing shown defines what "pod 1" means (DAH-2559): the rows in
             # the order shown, sorted or filtered as shown, and the last refresh of
@@ -232,7 +238,7 @@ def ps_command(
             store_pod_selection(pods)
         _render(
             pods, output_format, wide, filtered=bool(parsed_filters) or bool(api_key_id), show_index=not pod_id,
-            last_event=_last_event(lium, pods, pod_id), account=label, lium=lium,
+            last_event=_last_event(lium, pods, pod_id), account=label, lium=lium, billed=billed,
         )
 
     if watch is None:

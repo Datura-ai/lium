@@ -39,8 +39,8 @@ def matches(pod: PodInfo, filters: List[Tuple[str, str]]) -> bool:
     return True
 
 
-def _sort_value(pod: PodInfo, key: str):
-    view = display.compact_pod(pod)
+def _sort_value(pod: PodInfo, key: str, billed: Optional[Dict[str, float]] = None):
+    view = display.compact_pod(pod, billed=billed)
     if key in ("created", "uptime"):
         # created: newest first; uptime: longest running first. Both read created_at.
         return view["created_at"] or ""
@@ -57,9 +57,13 @@ def _sort_value(pod: PodInfo, key: str):
     raise ValueError(f"Unknown sort key '{key}': use one of {', '.join(SORT_KEYS)}")
 
 
-def sort_pods(pods: List[PodInfo], key: Optional[str], reverse: bool = False) -> List[PodInfo]:
-    """Sorted copy. Money largest first, created newest first, uptime longest first, names A→Z."""
+def sort_pods(
+    pods: List[PodInfo], key: Optional[str], reverse: bool = False, billed: Optional[Dict[str, float]] = None
+) -> List[PodInfo]:
+    """Sorted copy. Money largest first, created newest first, uptime longest first, names A→Z.
+
+    ``billed`` (:func:`display.billed_totals`) makes ``spent`` sort by the Spend column as shown."""
     if not key:
         return list(pods)
     descending_by_default = key in ("price", "spent", "created")
-    return sorted(pods, key=lambda p: _sort_value(p, key), reverse=descending_by_default != reverse)
+    return sorted(pods, key=lambda p: _sort_value(p, key, billed), reverse=descending_by_default != reverse)
