@@ -5,6 +5,7 @@ when the statement has no row for the pod, and then labelled as an estimate.
 """
 
 import io
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -70,7 +71,8 @@ def test_a_pod_with_no_statement_row_shows_a_labelled_uptime_estimate():
 
     view = display.compact_pod(pod, billed=billed)
     assert view["spent_estimated"] is True and round(view["spent_usd"]) == 20
-    assert "~$20.00" in _table_text([pod], billed)
+    # uptime keeps running after CREATED was taken at import, so only the whole dollars are fixed
+    assert re.search(r"~\$20\.\d\d", _table_text([pod], billed))
     manifest = describe_display.build_manifest(pod, {}, billed=billed)
     assert manifest["billing"]["spent_estimated"] is True and round(manifest["billing"]["spent_usd"]) == 20
 
