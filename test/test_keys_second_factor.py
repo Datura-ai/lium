@@ -99,7 +99,7 @@ def test_an_empty_answer_mints_nothing(home, monkeypatch):
     result = run("keys", "create", "ci", input="\n")
 
     assert result.exit_code == EXIT_CONFIGURATION_ERROR, result.output
-    assert "lium.io" in result.output and len(bodies()) == 1
+    assert "No code given, so no key was created" in result.output and len(bodies()) == 1
 
 
 @responses.activate
