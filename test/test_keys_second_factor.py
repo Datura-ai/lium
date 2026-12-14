@@ -158,6 +158,21 @@ def test_sdk_raises_the_servers_ask_and_sends_a_given_code(monkeypatch):
 
 
 @responses.activate
+def test_sdk_workspace_key_retries_with_a_given_code(monkeypatch):
+    monkeypatch.setenv("LIUM_SESSION_TOKEN", "eyJ.fixture.session")
+    responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
+    responses.add(responses.POST, f"{API}/keys", json=created("ci"))
+    lium = Lium(Config(api_key="k", session_token="eyJ.fixture.session"))
+
+    with pytest.raises(LiumSecondFactorRequired):
+        lium.workspaces.create_key("ci", "ws-1")
+    key = lium.workspaces.create_key("ci", "ws-1", totp_code="123456")
+
+    assert key["name"] == "ci"
+    assert [b.get("totp_code") for b in bodies()] == [None, "123456"]
+
+
+@responses.activate
 def test_sdk_keeps_other_400s_as_they_were(monkeypatch):
     responses.add(responses.POST, f"{API}/keys", status=400, json={"detail": "name taken"})
     lium = Lium(Config(api_key="k", session_token="eyJ.fixture.session"))
