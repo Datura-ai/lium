@@ -128,15 +128,18 @@ def test_an_empty_answer_mints_nothing(home, monkeypatch):
 
 
 @responses.activate
-def test_a_refused_code_is_the_servers_words_and_one_retry_only(home, monkeypatch):
+@pytest.mark.parametrize("output", [(), ("--json",)])
+def test_a_refused_code_is_the_servers_words_and_one_retry_only(home, monkeypatch, output):
     session(monkeypatch)
     responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
     responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code(WRONG))
 
-    result = run("keys", "create", "ci", "--totp-code-stdin", input="000000\n")
+    result = run("keys", "create", "ci", "--totp-code-stdin", *output, input="000000\n")
 
     assert result.exit_code == EXIT_CONFIGURATION_ERROR, result.output
     assert WRONG in result.output
+    if output:
+        assert json.loads(result.output)["error"]["code"] == "second_factor_required"
     assert len(bodies()) == 2
 
 
