@@ -550,7 +550,7 @@ def _classify_sdk_error(error: LiumError) -> tuple[str, int]:
     if isinstance(error, LiumPermissionError):
         return "permission_denied", EXIT_PERMISSION_DENIED
     if isinstance(error, LiumSecondFactorRequired):
-        # DAH-8086: the server asked for (or refused) a two-factor code; the same exit as the missing --totp-code
+        # DAH-8086: the server asked for (or refused) a two-factor code; the same exit as a missing code
         return "second_factor_required", EXIT_CONFIGURATION_ERROR
     if isinstance(error, LiumSessionError):
         # a missing/refused browser session (workspaces, keys): same exit 3 as any other

@@ -128,11 +128,12 @@ def refuse_if_key_configured() -> ActionResult | None:
 def totp_code_source(totp_code: str | None = None):
     """Codes for a sign-in that asks for one (lium#370's rule): ``--totp-code`` answers the first ask,
     a terminal is asked after that (Enter: confirm in a browser instead), and without one nothing is
-    asked (``None``, which also goes to the browser page)."""
+    asked (``None``, which also goes to the browser page). ``prompt_only`` (the new key's code, DAH-8086) skips
+    ``--totp-code``: that code answers the sign-in only, and a key's code never comes from the command line."""
     given = [totp_code] if totp_code else []
 
-    def ask(prompt: str = SECOND_STEP_PROMPT) -> str | None:
-        if given:
+    def ask(prompt: str = SECOND_STEP_PROMPT, prompt_only: bool = False) -> str | None:
+        if given and not prompt_only:
             return given.pop()
         if not is_interactive():
             return None
@@ -465,7 +466,7 @@ class MintBillingKeyAction:
             if asked:
                 # DAH-8086: two-factor on, so the server wants a code before it mints; sent only now, as an older
                 # server refuses the field. The sign-in's code is spent: ask_code prompts for the next one.
-                code = self.ask_code(KEY_CODE_PROMPT) if self.ask_code else None
+                code = self.ask_code(KEY_CODE_PROMPT, prompt_only=True) if self.ask_code else None
                 if not code:
                     return ActionResult(ok=False, data={}, error=f"{asked} Run it in a terminal to be asked for a code.")
                 key_response = mint({**request, "totp_code": code})

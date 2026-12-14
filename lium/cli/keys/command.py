@@ -181,9 +181,9 @@ def keys_list_command(workspace: Optional[str], json_output: bool):
 @click.option("--workspace", "-w", default=None, help="Workspace name or id the key is bound to (default: current)")
 @click.option("--save", is_flag=True, help="Keep the key in ~/.lium/config.ini for `--workspace <name>`")
 @click.option(
-    "--totp-code", "totp_code", default=None,
-    help="Two-factor code from your authenticator app, or a recovery code; sent only when the server asks for one "
-         "(asked for on a terminal otherwise)",
+    "--totp-code-stdin", "totp_code_stdin", is_flag=True,
+    help="When the server asks for a two-factor code, read it (authenticator or recovery code) as one line from "
+         "stdin instead of a hidden terminal prompt; stdin is read only if the server asks",
 )
 @click.option("--json", "json_output", is_flag=True, help="Machine-readable output")
 @handle_errors
@@ -197,7 +197,7 @@ def keys_create_command(
     allow_unbudgeted: bool,
     workspace: Optional[str],
     save: bool,
-    totp_code: str | None,
+    totp_code_stdin: bool,
     json_output: bool,
 ):
     """Create an API key bound to a workspace; the key is printed once.
@@ -213,8 +213,9 @@ def keys_create_command(
     budget, and one without pod visibility cannot record that: the CLI then refuses to create the key (exit 2;
     a key the server minted uncapped is revoked) unless --allow-unbudgeted is passed — each checked on its own,
     so a server that knows pod visibility but not budgets takes --pod-visibility.
-    With two-factor on, the server asks for a code before it mints the key: --totp-code answers, or a terminal
-    is asked (the code that signed you in is spent; use the next one). A passkey-only account creates keys on lium.io.
+    With two-factor on, the server asks for a code before it mints the key: a hidden terminal prompt asks, or
+    --totp-code-stdin reads it from stdin (the code that signed you in is spent; use the next one). The code is
+    never a command-line value. A passkey-only account creates keys on lium.io.
 
     \b
     Examples:
@@ -270,7 +271,7 @@ def keys_create_command(
     try:
         key = create()
     except LiumSecondFactorRequired as second_factor:
-        key = create(totp_code or _ask_second_factor(str(second_factor)))
+        key = create(_stdin_code(str(second_factor)) if totp_code_stdin else _ask_second_factor(str(second_factor)))
     try:
         missing = unrecorded(key, asked)
         if missing and not allow_unbudgeted:
@@ -309,10 +310,20 @@ def _ask_second_factor(why: str) -> str:
     if not is_interactive():
         raise CliFailure(
             "second_factor_required",
-            f"{why} Pass --totp-code <code> (no prompt shown because {noninteractive_reason()}).",
+            f"{why} Pass --totp-code-stdin and send the code on stdin (no prompt shown because "
+            f"{noninteractive_reason()}).",
             EXIT_CONFIGURATION_ERROR,
         )
-    code = click.prompt(SECOND_FACTOR_PROMPT, default="", show_default=False, hide_input=True, err=True).strip()
+    return _given(click.prompt(SECOND_FACTOR_PROMPT, default="", show_default=False, hide_input=True, err=True), why)
+
+
+def _stdin_code(why: str) -> str:
+    """--totp-code-stdin: one line of stdin, read only after the server asked; the code is never a command-line value."""
+    return _given(click.get_text_stream("stdin").readline(), why)
+
+
+def _given(code: str, why: str) -> str:
+    code = code.strip()
     if not code:
         raise CliFailure(
             "second_factor_required",
