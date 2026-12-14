@@ -63,7 +63,7 @@ def billed_totals(lium, pods: List[PodInfo]) -> Optional[Dict[str, Optional[floa
             end_day=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         )
     except Exception:  # noqa: BLE001 - a key without account-wide `read` (a team read key: 403) can read each pod
-        return {pod.id: _pod_total(lium, pod.id) for pod in pods}
+        return _individual_totals(lium, pods)
     return {
         str(row["pod_id"]): float(row["total"])
         for row in statement.get("pods") or []
@@ -71,12 +71,21 @@ def billed_totals(lium, pods: List[PodInfo]) -> Optional[Dict[str, Optional[floa
     }
 
 
-def _pod_total(lium, pod_id: str) -> Optional[float]:
-    try:
-        total = lium.pod_statement(pod_id).get("total")
-    except Exception:  # noqa: BLE001 - this pod's charges are unreadable: its estimate says so
-        return None
-    return float(total) if total is not None else None
+def _individual_totals(lium, pods: List[PodInfo]) -> Dict[str, Optional[float]]:
+    totals: Dict[str, Optional[float]] = {}
+    for pod in pods:
+        try:
+            statement = lium.pod_statement(pod.id)
+            total = float(statement["total"])
+        except Exception:  # noqa: BLE001 - this pod's charges are unreadable: its estimate says so
+            totals[pod.id] = None
+            continue
+        # The account statement omits unbilled pods. The per-pod endpoint sums an empty ledger to zero.
+        # A real ledger row can also cost zero, for example while the node is unavailable.
+        if total == 0 and statement.get("days") == []:
+            continue
+        totals[pod.id] = total
+    return totals
 
 
 def estimate_reason(pod: PodInfo, billed: Optional[Dict[str, Optional[float]]]) -> Optional[str]:
@@ -283,11 +292,9 @@ def build_pods_table(
         if executor:
             config = _gpu_config(pod)
             price_str = f"${executor.price_per_hour:.2f}"
-            price_per_hour = executor.price_per_hour
         else:
             config = "—"
             price_str = "—"
-            price_per_hour = None
 
         status_color = console.pod_status_color(pod.status)
         status_text = f"[{status_color}]{pod.status.upper()}[/]"

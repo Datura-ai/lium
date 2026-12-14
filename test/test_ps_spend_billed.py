@@ -47,7 +47,8 @@ class _Lium:
         self.pod_calls.append(pod_id)
         if self.pod_error:
             raise self.pod_error
-        return {"pod_id": pod_id, "total": self.pod_totals.get(pod_id, 0.0), "days": []}
+        days = [{"amount": self.pod_totals[pod_id]}] if pod_id in self.pod_totals else []
+        return {"pod_id": pod_id, "total": self.pod_totals.get(pod_id, 0.0), "days": days}
 
 
 def _table_text(pods, billed) -> str:
@@ -110,6 +111,23 @@ def test_a_team_read_key_refused_the_account_statement_shows_each_pods_billed_to
     manifest = describe_display.build_manifest(pod, {}, billed=billed)
     assert (manifest["billing"]["spent_usd"], manifest["billing"]["spent_estimated"]) == (2.0, False)
     assert "$2.00" in _table_text([pod], billed) and "~" not in _table_text([pod], billed)
+
+
+def test_team_statement_distinguishes_no_rows_from_a_recorded_zero():
+    empty, free = _pod("empty"), _pod("free")
+    lium = _Lium(error=RuntimeError("403 Forbidden"), pod_totals={"free": 0.0})
+    billed = display.billed_totals(lium, [empty, free])
+
+    for pod, estimated in [(empty, True), (free, False)]:
+        manifest = describe_display.build_manifest(pod, {}, billed=billed)
+        for view in (display.compact_pod(pod, billed=billed), manifest["billing"]):
+            assert view["spent_estimated"] is estimated
+            assert view["spent_estimate_reason"] == ("not_billed_yet" if estimated else None)
+            assert round(view["spent_usd"]) == (20 if estimated else 0)
+        out = io.StringIO()
+        Console(file=out, width=160, force_terminal=False).print(describe_display.build_manifest_table(manifest))
+        assert ("not billed yet" in out.getvalue()) is estimated
+        assert ("~$" in _table_text([pod], billed)) is estimated
 
 
 def test_an_unreadable_statement_says_so_and_not_that_the_pod_was_not_billed(monkeypatch):
