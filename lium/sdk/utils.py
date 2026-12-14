@@ -229,7 +229,7 @@ def _cause_chain(exc: BaseException, limit: int = 6) -> list:
 
 
 def retry_label(path: str) -> str:
-    """The path's first segment only (``/pods/<id>/reset-gpu`` -> ``/pods/…``): later segments and the query can carry a
+    """The path's first segment only (``/pods/<id>/gpu-clocks`` -> ``/pods/…``): later segments and the query can carry a
     one-time id (a sign-in poll's session id), and a warning on stderr must never repeat one."""
     segments = [s for s in path.split("?", 1)[0].split("/") if s]
     if not segments:

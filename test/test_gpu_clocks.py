@@ -97,6 +97,7 @@ def test_sdk_partly_failed_lock_keeps_every_gpu_on_the_error(monkeypatch):
         Lium(Config(api_key="test")).lock_gpu_clocks(SimpleNamespace(id="p"), 1400, 1800)
     assert exc.value.code == "clock_lock_not_supported"
     assert exc.value.gpus == [GpuClockOutcome(**LOCKED), GpuClockOutcome(**FAILED)]
+    assert exc.value.container_restarted is None
 
 
 def _run(monkeypatch, args, outcome=RESULT):
