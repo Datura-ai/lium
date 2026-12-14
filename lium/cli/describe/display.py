@@ -8,7 +8,14 @@ from lium.sdk import ExecutorInfo, PodInfo, pod_ssh_command
 from lium.cli.utils import console, pod_gpu_count
 # Reused rather than reimplemented: the same timestamp handling and billed-spend lookup
 # `lium ps` already applies, so describe and ps never disagree on spend.
-from lium.cli.ps.display import _format_cost, _parse_timestamp, pod_spent
+from lium.cli.ps.display import (
+    NOT_BILLED_YET,
+    STATEMENT_UNAVAILABLE,
+    _format_cost,
+    _parse_timestamp,
+    estimate_reason,
+    pod_spent,
+)
 
 SSH_INTERNAL_PORT = "22"
 
@@ -214,7 +221,8 @@ def build_manifest(pod: PodInfo, detail: Optional[dict] = None, billed: Optional
         "billing": {
             "price_per_hour": price_per_hour,
             "spent_usd": spent,
-            "spent_estimated": estimated,  # true: uptime x price, the billing statement has no row for the pod yet
+            "spent_estimated": estimated,  # true: uptime x price, not the billed total
+            "spent_estimate_reason": estimate_reason(pod, billed),  # not_billed_yet | statement_unavailable | null
             "removal_scheduled_at": pod.removal_scheduled_at,
         },
         # why the pod is REBOOT_FAILED / BROKEN / DELETING, from the backend's lifecycle record
@@ -318,8 +326,10 @@ def build_manifest_table(manifest: dict) -> Table:
     price = billing["price_per_hour"]
     spent = billing["spent_usd"]
     table.add_row("$/h", f"${price:.2f}" if price is not None else "—")
-    estimated = billing.get("spent_estimated") and spent is not None
-    table.add_row("Spent", _format_cost(spent, False) + (" (estimate: uptime x price, not billed yet)" if estimated else ""))
+    why = {NOT_BILLED_YET: "not billed yet", STATEMENT_UNAVAILABLE: "billing statement could not be read"}.get(
+        billing.get("spent_estimate_reason")
+    )
+    table.add_row("Spent", _format_cost(spent, False) + (f" (estimate: uptime x price, {why})" if why and spent is not None else ""))
     if billing["removal_scheduled_at"]:
         table.add_row("Removal at", billing["removal_scheduled_at"])
 

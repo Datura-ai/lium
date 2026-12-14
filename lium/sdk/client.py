@@ -2753,6 +2753,13 @@ class Lium:
         pods = data.get("pods")
         return {**data, "pods": pods if isinstance(pods, list) else []}
 
+    def pod_statement(self, pod_id: str) -> Dict[str, Any]:
+        """One pod's charges from the billing ledger (``GET /pods/{id}/statement``): ``total`` is what was debited,
+        ``days`` the ledger rows. Readable by any key that may read the pod, unlike :meth:`billing_statement`,
+        which needs account-wide ``read`` (a team read key gets 403 there)."""
+        data = self._request("GET", f"/pods/{pod_id}/statement").json()
+        return data if isinstance(data, dict) else {}
+
     def pod_feedback(
         self, pod: PodInfo, text: str = "", rating: Optional[int] = None, reason: Optional[str] = None
     ) -> Dict[str, Any]:

@@ -43,22 +43,27 @@ def format_duration(seconds: float) -> str:
     return f"{hours / 24:.1f}d"
 
 
-def billed_totals(lium, pods: List[PodInfo]) -> Optional[Dict[str, float]]:
-    """``{pod_id: total}`` the ledger debited, from one ``GET /billing/statement`` covering every pod listed.
+NOT_BILLED_YET = "not_billed_yet"
+STATEMENT_UNAVAILABLE = "statement_unavailable"
 
-    Uptime x price is not spend: hours a pod is billed at 0 (its node unavailable) cost nothing. None when
-    the statement cannot be read; every pod then shows the labelled uptime estimate.
+
+def billed_totals(lium, pods: List[PodInfo]) -> Optional[Dict[str, Optional[float]]]:
+    """``{pod_id: total}`` the ledger debited: one ``GET /billing/statement`` for every pod listed, else each pod's
+    own ``GET /pods/{id}/statement``. A pod absent from the map has no charge yet; None (the map, or one pod's
+    value) means its charges could not be read.
+
+    Uptime x price is not spend: hours a pod is billed at 0 (its node unavailable) cost nothing.
     """
-    days = [dt for dt in (_parse_timestamp(p.created_at) for p in pods if p.created_at) if dt]
-    if not days:
+    if not pods:
         return {}
+    days = [dt for dt in (_parse_timestamp(p.created_at) for p in pods if p.created_at) if dt]
     try:
         statement = lium.billing_statement(
-            start_day=min(days).astimezone(timezone.utc).strftime("%Y-%m-%d"),
+            start_day=min(days).astimezone(timezone.utc).strftime("%Y-%m-%d") if days else None,
             end_day=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         )
-    except Exception:  # noqa: BLE001 - the labelled estimate stands
-        return None
+    except Exception:  # noqa: BLE001 - a key without account-wide `read` (a team read key: 403) can read each pod
+        return {pod.id: _pod_total(lium, pod.id) for pod in pods}
     return {
         str(row["pod_id"]): float(row["total"])
         for row in statement.get("pods") or []
@@ -66,9 +71,24 @@ def billed_totals(lium, pods: List[PodInfo]) -> Optional[Dict[str, float]]:
     }
 
 
-def pod_spent(pod: PodInfo, billed: Optional[Dict[str, float]]) -> Tuple[Optional[float], bool]:
+def _pod_total(lium, pod_id: str) -> Optional[float]:
+    try:
+        total = lium.pod_statement(pod_id).get("total")
+    except Exception:  # noqa: BLE001 - this pod's charges are unreadable: its estimate says so
+        return None
+    return float(total) if total is not None else None
+
+
+def estimate_reason(pod: PodInfo, billed: Optional[Dict[str, Optional[float]]]) -> Optional[str]:
+    """None when Spent is the billed total; else why it is the uptime estimate."""
+    if billed is None or (pod.id in billed and billed[pod.id] is None):
+        return STATEMENT_UNAVAILABLE
+    return None if pod.id in billed else NOT_BILLED_YET
+
+
+def pod_spent(pod: PodInfo, billed: Optional[Dict[str, Optional[float]]]) -> Tuple[Optional[float], bool]:
     """``(usd, estimated)``: the statement's total for the pod, else uptime x price flagged as an estimate."""
-    if billed and pod.id in billed:
+    if estimate_reason(pod, billed) is None:
         return round(billed[pod.id], 2), False
     return _spent_usd(pod.created_at, pod.executor.price_per_hour if pod.executor else None), True
 
@@ -166,7 +186,8 @@ def compact_pod(pod: PodInfo, index: Optional[int] = None, billed: Optional[Dict
         "template": _format_template_name(pod.template) if pod.template else None,
         "price_per_hour": executor.price_per_hour if executor else None,
         "spent_usd": spent,
-        "spent_estimated": estimated,  # true: uptime x price, the billing statement has no row for the pod yet
+        "spent_estimated": estimated,  # true: uptime x price, not the billed total
+        "spent_estimate_reason": estimate_reason(pod, billed),  # not_billed_yet | statement_unavailable | null
         "spend_cap_usd": _spend_cap_usd(
             pod.created_at, pod.removal_scheduled_at, executor.price_per_hour if executor else None
         ),

@@ -33,14 +33,21 @@ def _pod(pod_id: str, price: float = 2.0) -> PodInfo:
 
 
 class _Lium:
-    def __init__(self, rows=None, error=None):
+    def __init__(self, rows=None, error=None, pod_totals=None, pod_error=None):
         self.rows, self.error, self.calls = rows or [], error, []
+        self.pod_totals, self.pod_error, self.pod_calls = pod_totals or {}, pod_error, []
 
     def billing_statement(self, **kwargs):
         self.calls.append(kwargs)
         if self.error:
             raise self.error
         return {"total": sum(r["total"] for r in self.rows), "pods": self.rows}
+
+    def pod_statement(self, pod_id):
+        self.pod_calls.append(pod_id)
+        if self.pod_error:
+            raise self.pod_error
+        return {"pod_id": pod_id, "total": self.pod_totals.get(pod_id, 0.0), "days": []}
 
 
 def _table_text(pods, billed) -> str:
@@ -71,6 +78,7 @@ def test_a_pod_with_no_statement_row_shows_a_labelled_uptime_estimate():
 
     view = display.compact_pod(pod, billed=billed)
     assert view["spent_estimated"] is True and round(view["spent_usd"]) == 20
+    assert view["spent_estimate_reason"] == "not_billed_yet"
     # uptime keeps running after CREATED was taken at import, so only the whole dollars are fixed
     assert re.search(r"~\$20\.\d\d", _table_text([pod], billed))
     manifest = describe_display.build_manifest(pod, {}, billed=billed)
@@ -89,11 +97,45 @@ def test_one_statement_call_covers_every_listed_pod_from_the_oldest_rental_day()
     assert lium.calls[0]["start_day"] == (CREATED - timedelta(days=3)).strftime("%Y-%m-%d")
 
 
-def test_an_unreadable_statement_leaves_every_pod_on_the_labelled_estimate():
+def test_a_team_read_key_refused_the_account_statement_shows_each_pods_billed_total():
+    # a team read key: 403 on GET /billing/statement, 200 on GET /pods/{id}/statement (arhangel66's repro, lium#512)
     pod = _pod("p1")
-    billed = display.billed_totals(_Lium(error=RuntimeError("503")), [pod])
-    assert billed is None
-    assert display.compact_pod(pod, billed=billed)["spent_estimated"] is True
+    lium = _Lium(error=RuntimeError("403 Forbidden"), pod_totals={"p1": 2.0})
+
+    billed = display.billed_totals(lium, [pod])
+
+    assert lium.pod_calls == ["p1"]
+    view = display.compact_pod(pod, billed=billed)
+    assert (view["spent_usd"], view["spent_estimated"], view["spent_estimate_reason"]) == (2.0, False, None)
+    manifest = describe_display.build_manifest(pod, {}, billed=billed)
+    assert (manifest["billing"]["spent_usd"], manifest["billing"]["spent_estimated"]) == (2.0, False)
+    assert "$2.00" in _table_text([pod], billed) and "~" not in _table_text([pod], billed)
+
+
+def test_an_unreadable_statement_says_so_and_not_that_the_pod_was_not_billed(monkeypatch):
+    # GET /billing/statement and GET /pods/{id}/statement both 503: the estimate is labelled "could not be read"
+    from lium.cli import ui
+    from lium.cli.ps import command
+    from lium.cli.themed_console import ThemedConsole
+
+    pod = _pod("p1")
+    billed = display.billed_totals(_Lium(error=RuntimeError("503"), pod_error=RuntimeError("503")), [pod])
+
+    view = display.compact_pod(pod, billed=billed)
+    assert view["spent_estimated"] is True and view["spent_estimate_reason"] == "statement_unavailable"
+    manifest = describe_display.build_manifest(pod, {}, billed=billed)
+    assert manifest["billing"]["spent_estimate_reason"] == "statement_unavailable"
+    out = io.StringIO()
+    Console(file=out, width=160, force_terminal=False).print(describe_display.build_manifest_table(manifest))
+    assert "billing statement could not be read" in out.getvalue() and "not billed yet" not in out.getvalue()
+
+    out = io.StringIO()
+    piped = ThemedConsole(file=out, force_terminal=False, width=160)
+    monkeypatch.setattr(command, "console", piped)
+    monkeypatch.setattr(ui, "console", piped)
+    command._render([pod], "table", wide=True, filtered=False, show_index=True, billed=billed)
+    text = " ".join(out.getvalue().split())
+    assert "the billing statement could not be read" in text and "no charge for that pod yet" not in text
 
 
 def test_sort_by_spent_uses_the_billed_total():
