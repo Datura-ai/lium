@@ -64,7 +64,8 @@ def test_dry_run_set_password_neither_prompts_nor_echoes_the_password(no_client)
 def test_dry_run_does_not_echo_the_totp_code(no_client) -> None:
     result = CliRunner().invoke(
         provider_command,
-        ["--dry-run", "--hotkey", "hk1", "config", "set-email", "a@b.co", "--totp-code", "RECOVERY-1234"],
+        ["--dry-run", "--hotkey", "hk1", "config", "set-email", "a@b.co", "--totp-code-stdin"],
+        input="RECOVERY-1234\n",
     )
 
     assert result.exit_code == 0, result.output

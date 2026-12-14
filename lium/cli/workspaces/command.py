@@ -21,6 +21,7 @@ from lium.sdk.workspaces import BROWSER_EXPIRED, NEEDS_SESSION, PASSKEY_ONLY
 from lium.cli import ui
 from lium.cli.init.auth import SECOND_STEP_PROMPT, confirm_in_browser
 from lium.cli.interactive import is_interactive, noninteractive_reason
+from lium.cli.second_factor import code_reader, totp_code_stdin_option
 from lium.cli.settings import config as settings
 from lium.cli.utils import CliFailure, EXIT_CONFIGURATION_ERROR, ensure_config, handle_errors
 
@@ -229,21 +230,23 @@ def workspaces_use_command(workspace: str):
 @click.option(
     "--password-stdin", is_flag=True, help="Read the password from stdin (for scripts) instead of prompting"
 )
-@click.option("--totp-code", "--code", "code", help="Two-factor code from your authenticator app, or a recovery code (asked for when needed)")
+@totp_code_stdin_option
 @click.option(
     "--no-browser", is_flag=True, help="Confirm the browser page on another device: print its link and a code to compare"
 )
 @handle_errors
-def workspaces_login_command(email: Optional[str], password_stdin: bool, code: Optional[str], no_browser: bool):
+def workspaces_login_command(email: Optional[str], password_stdin: bool, totp_code_stdin: bool, no_browser: bool):
     """Sign in with e-mail and password; the session token is kept for the session-only subcommands.
 
     Accounts created with GitHub or Google sign-in set a password with "Forgot password" on lium.io first.
-    With two-factor sign-in on, the code is asked for after the password (or pass --totp-code; --code is the same);
-    press Enter instead to confirm the sign-in in a browser page (passkey or code), which a passkey-only account always does.
+    With two-factor sign-in on, the code is asked for after the password in a hidden prompt, or --totp-code-stdin reads
+    it from stdin (the line after the password with --password-stdin); the code is never a command-line value.
+    Press Enter instead (or send an empty line) to confirm the sign-in in a browser page (passkey or code), which a
+    passkey-only account always does.
     The page opens on this machine and hands the sign-in back to a one-time 127.0.0.1 address; with --no-browser its
     link and a code to compare are printed for another device instead.
     Without a terminal (or with LIUM_NONINTERACTIVE=1) nothing is asked: pass --email and --password-stdin; without
-    --totp-code the browser page's URL is printed and the command waits for it.
+    --totp-code-stdin the browser page's URL is printed and the command waits for it.
     """
     lium = workspace_client(login=True)  # no workspace check: `lium keys` needs the session on a server without workspaces too
     email = email or ui.prompt("E-mail", hint="pass --email")
@@ -260,8 +263,7 @@ def workspaces_login_command(email: Optional[str], password_stdin: bool, code: O
     try:
         token = lium.workspaces.login(email, password)
     except LiumTwoFactorRequired as challenge:
-        if not code and is_interactive():
-            code = click.prompt(SECOND_STEP_PROMPT, default="", show_default=False, hide_input=True)
+        code = code_reader(totp_code_stdin)(SECOND_STEP_PROMPT)
         token = None
         if code:
             try:

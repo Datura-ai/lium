@@ -13,6 +13,7 @@ from lium.cli.provider._render import (
     emit_error,
     render,
 )
+from lium.cli.second_factor import totp_code_stdin_option
 from lium.cli.settings import ConfigManager
 from lium.provider.client import ProviderClient, discord_connected_from_profile
 from lium.provider.errors import ARG_INVALID, PORTAL_AUTH_INVALID, ProviderError
@@ -29,12 +30,7 @@ def portal_command() -> None:
     is_flag=True,
     help="Bypass the local token cache and re-authenticate.",
 )
-@click.option(
-    "--totp-code",
-    metavar="CODE",
-    help="Authenticator code or recovery code, for an account with two-factor sign-in "
-    "(asked for in a terminal when omitted; Enter there, or no terminal, confirms the sign-in in a browser page).",
-)
+@totp_code_stdin_option
 @click.option(
     "--no-browser",
     is_flag=True,
@@ -57,14 +53,14 @@ def portal_command() -> None:
 @with_provider_overrides
 @click.pass_context
 def login(
-    ctx: click.Context, force: bool, totp_code: str | None, no_browser: bool, email: str | None, use_token: bool
+    ctx: click.Context, force: bool, totp_code_stdin: bool, no_browser: bool, email: str | None, use_token: bool
 ) -> None:
     opts = (ctx.obj or {}).get("provider_opts") or {}
     if use_token:
         _login_token(ctx, click.prompt("API token", hide_input=True).strip())
         return
     if email:
-        _login_email(ctx, email, totp_code, no_browser)
+        _login_email(ctx, email, totp_code_stdin, no_browser)
         return
     if not opts.get("hotkey"):
         # a plain login is a hotkey login, also while an e-mail account or token is the active identity
@@ -80,7 +76,7 @@ def login(
             )
         )
 
-    client = build_client(ctx, totp_code, browser=True, no_browser=no_browser)
+    client = build_client(ctx, totp_code_stdin, browser=True, no_browser=no_browser)
     try:
         response = client.login(force=force)
     except ProviderError as e:
@@ -112,12 +108,13 @@ def login(
     )
 
 
-def _login_email(ctx: click.Context, email: str, totp_code: str | None, no_browser: bool = False) -> None:
+def _login_email(ctx: click.Context, email: str, totp_code_stdin: bool, no_browser: bool = False) -> None:
     password = os.environ.get("LIUM_PROVIDER_PASSWORD") or click.prompt("Password", hide_input=True)
     opts = (ctx.obj or {}).get("provider_opts") or {}
     # the account id is only known after sign-in; the e-mail is a placeholder until then
     client = attach_totp_code(
-        ProviderClient(portal_url=opts.get("portal_url"), account=email), totp_code, browser=True, no_browser=no_browser
+        ProviderClient(portal_url=opts.get("portal_url"), account=email), totp_code_stdin, browser=True,
+        no_browser=no_browser,
     )
     try:
         response = client.login_email(email, password)

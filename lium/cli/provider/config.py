@@ -30,6 +30,7 @@ from lium.cli.provider._guards import (
 )
 from lium.cli.provider._overrides import with_provider_overrides
 from lium.cli.provider._render import discord_incentive_warnings, render
+from lium.cli.second_factor import totp_code_stdin_option
 from lium.provider.client import discord_connected_from_profile, with_discord_eligibility
 from lium.provider.errors import ARG_INVALID, ProviderError
 
@@ -105,18 +106,13 @@ def opt_out(ctx: click.Context) -> None:
 
 @config_command.command("set-email", short_help="Update contact email.")
 @click.argument("email", required=True)
-@click.option(
-    "--totp-code",
-    metavar="CODE",
-    help="Authenticator code or recovery code, for an account with an authenticator app "
-    "(asked for in a terminal when omitted).",
-)
+@totp_code_stdin_option
 @with_provider_overrides
 @click.pass_context
-def set_email(ctx: click.Context, email: str, totp_code: str | None) -> None:
+def set_email(ctx: click.Context, email: str, totp_code_stdin: bool) -> None:
     require_hotkey(ctx, group="config", signer=True)
     require_persona_ack(ctx)
-    client = build_client(ctx, totp_code)
+    client = build_client(ctx, totp_code_stdin)
     try:
         body = client.set_email(email)
     except ProviderError as e:

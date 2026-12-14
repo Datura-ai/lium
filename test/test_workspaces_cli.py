@@ -891,27 +891,14 @@ MFA_CHALLENGE = {"mfa_required": True, "mfa_token": "mfa.fixture.token"}  # no a
 
 
 @responses.activate
-def test_login_with_two_factor_on_sends_the_code_and_keeps_the_session(home):
-    responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
-    responses.add(responses.POST, f"{API}/auth/login-totp", json=fixture("login"))
-
-    result = run("workspaces", "login", "--email", "ana@example.com", "--totp-code", "123456", "--password-stdin",
-                 input="pw\n")
-
-    assert result.exit_code == 0, result.output
-    assert "[session]\ntoken = eyJ.fixture.session" in config_text(home)
-    assert json.loads(responses.calls[1].request.body) == {"mfa_token": "mfa.fixture.token", "code": "123456"}
-
-
-@responses.activate
 def test_a_wrong_two_factor_code_is_refused_as_a_login(home):
     me()
     responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
     responses.add(responses.POST, f"{API}/auth/login-totp", status=401,
                   json={"message": {"totp": "Invalid authentication code."}})
 
-    result = run("workspaces", "login", "--email", "ana@example.com", "--code", "000000", "--password-stdin",
-                 input="pw\n")
+    result = run("workspaces", "login", "--email", "ana@example.com", "--totp-code-stdin", "--password-stdin",
+                 input="pw\n000000\n")
 
     assert result.exit_code == EXIT_API_ERROR
     assert "Login refused: wrong or expired two-factor code" in " ".join(result.output.split())
@@ -1032,7 +1019,7 @@ def test_no_browser_prints_the_link_and_code_and_polls(home, browser):
 
 @responses.activate
 def test_enter_at_the_code_prompt_confirms_in_the_browser(home, browser, monkeypatch):
-    monkeypatch.setattr("lium.cli.workspaces.command.is_interactive", lambda: True)
+    monkeypatch.setattr("lium.cli.second_factor.is_interactive", lambda: True)
     browser_step(APPROVED)
 
     result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", "--no-browser",
@@ -1046,7 +1033,7 @@ def test_enter_at_the_code_prompt_confirms_in_the_browser(home, browser, monkeyp
 
 @responses.activate
 def test_a_code_at_the_prompt_still_signs_in_with_the_code(home, browser, monkeypatch):
-    monkeypatch.setattr("lium.cli.workspaces.command.is_interactive", lambda: True)
+    monkeypatch.setattr("lium.cli.second_factor.is_interactive", lambda: True)
     responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
     responses.add(responses.POST, f"{API}/auth/login-totp", json=fixture("login"))
 
@@ -1064,8 +1051,8 @@ def test_a_passkey_only_account_confirms_in_the_browser(home, browser):
     responses.add(responses.POST, f"{API}/auth/login-totp", status=409,
                   json={"message": {"totp": "The authenticator app is off for this account. Use a passkey."}})
 
-    result = run("workspaces", "login", "--email", "ana@example.com", "--code", "000000", "--password-stdin",
-                 "--no-browser", input="pw\n")
+    result = run("workspaces", "login", "--email", "ana@example.com", "--totp-code-stdin", "--password-stdin",
+                 "--no-browser", input="pw\n000000\n")
 
     assert result.exit_code == 0, result.output
     assert "[session]\ntoken = eyJ.browser.session" in config_text(home)

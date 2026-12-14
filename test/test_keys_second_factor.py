@@ -4,7 +4,7 @@ before that rule answers the first call and refuses the field (`extra="forbid"`,
 
 Covered: `lium keys create` (old server, asked + --totp-code-stdin, asked + hidden terminal prompt, asked without a
 terminal, a refused code; the code is never a command-line value), the SDK (`Lium.api_keys.create`), and
-`lium signup --billing-key` (MintBillingKeyAction, whose key code is only ever prompted for).
+`lium signup --billing-key` (MintBillingKeyAction, whose key code is read like any other, DAH-8327).
 """
 
 import json
@@ -57,7 +57,7 @@ def test_an_older_server_never_reads_stdin_and_sees_no_code(home, monkeypatch):
     session(monkeypatch)
     responses.add(responses.POST, f"{API}/keys", json=created("ci"))
     read: list[bool] = []
-    monkeypatch.setattr("lium.cli.keys.command._stdin_code", lambda *_: read.append(True) or "123456")
+    monkeypatch.setattr("lium.cli.second_factor.code_reader", lambda from_stdin: read.append(True) or (lambda _: "1"))
 
     result = run("keys", "create", "ci", "--totp-code-stdin")
 
@@ -83,7 +83,7 @@ def test_asked_for_a_code_the_stdin_one_is_sent_on_the_retry(home, monkeypatch):
 @responses.activate
 def test_asked_for_a_code_a_terminal_is_asked_with_the_input_hidden(home, monkeypatch):
     session(monkeypatch)
-    monkeypatch.setattr("lium.cli.keys.command.is_interactive", lambda: True)
+    monkeypatch.setattr("lium.cli.second_factor.is_interactive", lambda: True)
     hidden: list[bool] = []
     real_prompt = __import__("click").prompt
 
@@ -91,7 +91,7 @@ def test_asked_for_a_code_a_terminal_is_asked_with_the_input_hidden(home, monkey
         hidden.append(kwargs.get("hide_input"))
         return real_prompt(*args, **kwargs)
 
-    monkeypatch.setattr("lium.cli.keys.command.click.prompt", prompt)
+    monkeypatch.setattr("lium.cli.second_factor.click.prompt", prompt)
     responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
     responses.add(responses.POST, f"{API}/keys", json=created("ci"))
 
@@ -105,7 +105,7 @@ def test_asked_for_a_code_a_terminal_is_asked_with_the_input_hidden(home, monkey
 @responses.activate
 def test_asked_for_a_code_without_a_terminal_names_the_option_and_mints_nothing(home, monkeypatch):
     session(monkeypatch)
-    monkeypatch.setattr("lium.cli.keys.command.is_interactive", lambda: False)
+    monkeypatch.setattr("lium.cli.second_factor.is_interactive", lambda: False)
     responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
 
     result = run("keys", "create", "ci", "--json")
@@ -118,7 +118,7 @@ def test_asked_for_a_code_without_a_terminal_names_the_option_and_mints_nothing(
 @responses.activate
 def test_an_empty_answer_mints_nothing(home, monkeypatch):
     session(monkeypatch)
-    monkeypatch.setattr("lium.cli.keys.command.is_interactive", lambda: True)
+    monkeypatch.setattr("lium.cli.second_factor.is_interactive", lambda: True)
     responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
 
     result = run("keys", "create", "ci", input="\n")
@@ -199,32 +199,22 @@ def test_billing_key_asked_for_a_code_asks_and_retries(monkeypatch):
     sent = _signup_server(monkeypatch, [(400, asks_for_a_code()), (200, billing)])
     prompts: list[str] = []
 
-    def ask(prompt=None, prompt_only=False):
-        prompts.append((prompt, prompt_only))
+    def ask(prompt):
+        prompts.append(prompt)
         return "123456"
 
     result = actions.MintBillingKeyAction(email="a@b.c", password="pw", ask_code=ask).execute({})
 
     assert result.ok, result.error
     assert "totp_code" not in sent[0] and sent[1]["totp_code"] == "123456"
-    assert prompts == [(actions.KEY_CODE_PROMPT, True)]  # the key's code is prompted for, never --totp-code's
-
-
-def test_signups_totp_code_answers_the_sign_in_only_never_the_key(monkeypatch):
-    monkeypatch.setattr(actions, "is_interactive", lambda: False)
-    ask = actions.totp_code_source("111111")
-
-    assert ask(actions.KEY_CODE_PROMPT, prompt_only=True) is None  # no terminal: nothing, not the command-line code
-    assert ask() == "111111"  # the sign-in still takes it
+    assert prompts == [actions.KEY_CODE_PROMPT]  # asked only after the server asked, for the key's own code
 
 
 def test_billing_key_on_an_older_server_sends_no_code(monkeypatch):
     billing = {"id": "k-1", "key": "sk_billing", "scopes": ["billing"]}
     sent = _signup_server(monkeypatch, [(200, billing)])
 
-    result = actions.MintBillingKeyAction(
-        email="a@b.c", password="pw", ask_code=lambda prompt=None, prompt_only=False: "1"
-    ).execute({})
+    result = actions.MintBillingKeyAction(email="a@b.c", password="pw", ask_code=lambda prompt: "1").execute({})
 
     assert result.ok and sent == [{"name": actions.BILLING_KEY_NAME, "scopes": ["billing"]}]
 

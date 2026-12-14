@@ -7,9 +7,10 @@ from rich.markup import escape
 
 from lium.cli import ui
 from lium.cli.init.actions import SetupSshKeyAction
+from lium.cli.second_factor import code_reader, totp_code_stdin_option
 from lium.cli.utils import CliFailure, handle_errors
 from .actions import (
-    FingerprintSignupAction, MintBillingKeyAction, SignupAction, generate_password, totp_code_source,
+    FingerprintSignupAction, MintBillingKeyAction, SignupAction, generate_password,
 )
 
 
@@ -26,14 +27,11 @@ FUND_BEFORE_RENTING = "Check the balance with 'lium balance' and fund the accoun
               help="Account password (generated when omitted). Falls back to LIUM_SIGNUP_PASSWORD.")
 @click.option("--billing-key", "billing_key", is_flag=True,
               help="Also mint a key holding only the 'billing' scope (top-ups, no pods), kept as [api] billing_api_key.")
-@click.option("--totp-code", "totp_code", default=None,
-              help="Authenticator or recovery code, for an e-mail account with two-factor sign-in on "
-                   "(asked for on a terminal when needed; with no code, or on an account with passkeys only, "
-                   "the sign-in is confirmed in a browser page).")
+@totp_code_stdin_option
 @click.option("--json", "json_output", is_flag=True, help="Print machine-readable JSON")
 @handle_errors
 def signup_command(email: str | None, no_email: bool, display_name: str | None, password: str | None,
-                   billing_key: bool, totp_code: str | None, json_output: bool):
+                   billing_key: bool, totp_code_stdin: bool, json_output: bool):
     """Create a Lium account and store the API key it mints.
 
     Non-interactive: safe to run from an agent. The API key is written to
@@ -63,9 +61,9 @@ def signup_command(email: str | None, no_email: bool, display_name: str | None, 
     if bool(email) == no_email:
         raise click.UsageError("Pass --email <address>, or --no-email for an account without one (not both).")
     if no_email:
-        if password or display_name or totp_code:
+        if password or display_name or totp_code_stdin:
             raise click.UsageError(
-                "--password, --name and --totp-code go with --email; a --no-email account has none of them."
+                "--password, --name and --totp-code-stdin go with --email; a --no-email account has none of them."
             )
         _signup_without_email(billing_key, json_output)
         return
@@ -73,7 +71,7 @@ def signup_command(email: str | None, no_email: bool, display_name: str | None, 
     password = password or generate_password()
     display_name = display_name or email.split("@")[0]
 
-    ask_code = totp_code_source(totp_code)  # one source: a code is accepted once, so later asks prompt
+    ask_code = code_reader(totp_code_stdin)  # each ask reads a new code: one is accepted once
     signup_result = SignupAction(email=email, password=password, display_name=display_name,
                                  ask_code=ask_code).execute({})
     if not signup_result.ok:

@@ -1,0 +1,189 @@
+"""DAH-8327: every command reads a two-factor or recovery code through one helper (lium.cli.second_factor): a hidden
+terminal prompt, or one line of stdin per code with --totp-code-stdin. No command takes the code as a command-line
+value. One row per surface: signup's sign-in, signup --billing-key's key retry, workspaces login, keys create,
+provider portal login and provider config set-email.
+"""
+
+import io
+import json
+
+import pytest
+import responses
+from click.testing import CliRunner
+from test_keys_budgets_cli import calls_to, created, session
+from test_keys_second_factor import asks_for_a_code
+from test_signup_cli import CHALLENGE, FakeResponse, ssh_setup_ok, stored_config  # noqa: F401 - fixtures
+from test_workspaces_cli import API, config_text, fixture, home, run  # noqa: F401 - the `home` fixture
+
+from lium.cli.cli import cli
+from lium.cli.provider.command import provider_command
+from lium.cli.signup import actions as signup_actions
+from lium.provider.client import ProviderClient
+from lium.provider.errors import ARG_INVALID, ProviderAuthError, ProviderError
+
+MFA_CHALLENGE = {"mfa_required": True, "mfa_token": "mfa.fixture.token"}
+
+
+def refused_as_a_value(result, flag: str = "--totp-code") -> bool:
+    return result.exit_code == 2 and f"No such option '{flag}'" in result.output
+
+
+# ------------------------------------------------------------------------------------------------- signup sign-in
+def _signup_server(monkeypatch, keys: list[tuple[int, dict]] | None = None) -> list[tuple[str, dict | None]]:
+    sent: list[tuple[str, dict | None]] = []
+
+    def fake_post(url, **kwargs):
+        path = url.rsplit("/api", 1)[-1]
+        sent.append((path, kwargs.get("json")))
+        if path == "/users":
+            return FakeResponse(200, {"msg": "success"})
+        if path == "/auth/login-totp":
+            return FakeResponse(200, {"token": "jwt-token"})
+        if path == "/keys":
+            return FakeResponse(*keys.pop(0))
+        return FakeResponse(200, CHALLENGE)
+
+    monkeypatch.setattr(signup_actions.requests, "post", fake_post)
+    monkeypatch.setattr(signup_actions.requests, "get",
+                        lambda url, **kwargs: FakeResponse(200, [{"name": "Default", "key": "sk_minted"}]))
+    return sent
+
+
+def test_signup_takes_no_code_as_a_command_line_value(monkeypatch, stored_config, ssh_setup_ok):
+    sent = _signup_server(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["signup", "--email", "ada@example.com", "--totp-code", "123456"])
+
+    assert refused_as_a_value(result), result.output
+    assert sent == []
+
+
+def test_signup_reads_the_sign_in_code_from_stdin(monkeypatch, stored_config, ssh_setup_ok):
+    sent = _signup_server(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["signup", "--email", "ada@example.com", "--totp-code-stdin"], input="123456\n")
+
+    assert result.exit_code == 0, result.output
+    assert stored_config["api.api_key"] == "sk_minted"
+    assert ("/auth/login-totp", {"mfa_token": "mfa.fixture.token", "code": "123456"}) in sent
+
+
+# ------------------------------------------------------------------------------------------------- billing retry
+def test_signup_billing_key_reads_each_code_from_its_own_stdin_line(monkeypatch, stored_config, ssh_setup_ok):
+    billing = {"id": "k-1", "key": "sk_billing", "scopes": ["billing"]}
+    sent = _signup_server(monkeypatch, keys=[(400, asks_for_a_code()), (200, billing)])
+
+    result = CliRunner().invoke(
+        cli, ["signup", "--email", "ada@example.com", "--billing-key", "--totp-code-stdin"],
+        input="111111\n222222\n333333\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    codes = [body["code"] for path, body in sent if path == "/auth/login-totp"]
+    keys = [body for path, body in sent if path == "/keys"]
+    assert codes == ["111111", "222222"]  # the account's sign-in, then the billing key's own sign-in
+    assert "totp_code" not in keys[0] and keys[1]["totp_code"] == "333333"
+    assert stored_config["api.billing_api_key"] == "sk_billing"
+
+
+# ------------------------------------------------------------------------------------------------- workspaces login
+@responses.activate
+@pytest.mark.parametrize("flag", ["--totp-code", "--code"])
+def test_workspaces_login_takes_no_code_as_a_command_line_value(home, flag):
+    result = run("workspaces", "login", "--email", "ana@example.com", flag, "123456", "--password-stdin",
+                 input="pw\n")
+
+    assert refused_as_a_value(result, flag), result.output
+    assert len(responses.calls) == 0
+
+
+@responses.activate
+def test_workspaces_login_reads_the_code_from_the_stdin_line_after_the_password(home):
+    responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    responses.add(responses.POST, f"{API}/auth/login-totp", json=fixture("login"))
+
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", "--totp-code-stdin",
+                 input="pw\n123456\n")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(responses.calls[1].request.body) == {"mfa_token": "mfa.fixture.token", "code": "123456"}
+    assert "[session]\ntoken = eyJ.fixture.session" in config_text(home)
+
+
+# ------------------------------------------------------------------------------------------------- keys create
+@responses.activate
+def test_keys_create_takes_no_code_as_a_command_line_value(home, monkeypatch):
+    session(monkeypatch)
+    responses.add(responses.POST, f"{API}/keys", json=created("ci"))
+
+    result = run("keys", "create", "ci", "--totp-code", "123456")
+
+    assert refused_as_a_value(result), result.output
+    assert calls_to("/keys", "POST") == []
+
+
+@responses.activate
+def test_keys_create_reads_the_code_through_the_shared_reader(home, monkeypatch):
+    session(monkeypatch)
+    responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
+    responses.add(responses.POST, f"{API}/keys", json=created("ci"))
+    from lium.cli import second_factor
+
+    read: list[bool] = []
+    reader = second_factor.code_reader
+    monkeypatch.setattr(second_factor, "code_reader", lambda from_stdin: read.append(from_stdin) or reader(from_stdin))
+
+    result = run("keys", "create", "ci", "--totp-code-stdin", input="123456\n")
+
+    assert result.exit_code == 0, result.output
+    assert read == [True]
+    assert json.loads(calls_to("/keys", "POST")[1].request.body)["totp_code"] == "123456"
+
+
+# ------------------------------------------------------------------------------------------------- provider portal
+def test_portal_login_takes_no_code_as_a_command_line_value(monkeypatch):
+    monkeypatch.setenv("LIUM_PROVIDER_PASSWORD", "pw")
+    signed_in: list[bool] = []
+    monkeypatch.setattr(ProviderClient, "login_email", lambda self, email, password: signed_in.append(True))
+
+    result = CliRunner().invoke(provider_command, ["portal", "login", "--email", "a@b.co", "--totp-code", "123456"])
+
+    assert refused_as_a_value(result), result.output
+    assert signed_in == []
+
+
+def test_portal_login_reads_the_code_from_stdin(monkeypatch):
+    monkeypatch.setenv("LIUM_PROVIDER_PASSWORD", "pw")
+    asked: list[str] = []
+
+    def login_email(self, email, password):
+        asked.append(self.sign_in_code())
+        raise ProviderError("stop after the code was read", code=ARG_INVALID)
+
+    monkeypatch.setattr(ProviderClient, "login_email", login_email)
+
+    CliRunner().invoke(provider_command, ["portal", "login", "--email", "a@b.co", "--totp-code-stdin"],
+                       input="123456\n")
+
+    assert asked == ["123456"]
+
+
+def test_portal_set_email_takes_no_code_as_a_command_line_value():
+    result = CliRunner().invoke(
+        provider_command, ["--dry-run", "--hotkey", "hk1", "config", "set-email", "a@b.co", "--totp-code", "1234"]
+    )
+
+    assert refused_as_a_value(result), result.output
+
+
+def test_portal_stdin_codes_answer_one_ask_each_then_a_script_is_refused(monkeypatch):
+    from lium.cli.provider import _client
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("111111\n222222\n"))
+    client = _client.attach_totp_code(ProviderClient(portal_url="https://portal.example.com", account="a"), True)
+
+    assert client.totp_code() == "111111"  # the sign-in
+    assert client.totp_code() == "222222"  # set-email's second code
+    with pytest.raises(ProviderAuthError) as excinfo:
+        client.totp_code()
+    assert excinfo.value.code == "PORTAL_AUTH_TOTP_REQUIRED"

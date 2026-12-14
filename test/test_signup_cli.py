@@ -1,5 +1,6 @@
 """DAH-2587: `lium signup` creates an account and stores the API key it mints."""
 
+import io
 import json
 import pathlib
 from pathlib import Path
@@ -10,6 +11,7 @@ from click.testing import CliRunner
 from lium.cli.actions import ActionResult
 from lium.cli.cli import cli
 from lium.cli.init.actions import SetupSshKeyAction
+from lium.cli.second_factor import code_reader
 from lium.cli.signup import actions as signup_actions
 
 
@@ -508,29 +510,7 @@ def test_a_billing_key_login_that_asks_for_a_two_factor_code_says_so(monkeypatch
 CHALLENGE = {"mfa_required": True, "mfa_token": "mfa.fixture.token"}
 
 
-def test_signup_with_totp_code_finishes_the_two_factor_login(monkeypatch, stored_config, ssh_setup_ok):
-    sent = []
-
-    def fake_post(url, **kwargs):
-        sent.append((url.rsplit("/api", 1)[-1], kwargs.get("json")))
-        if url.endswith("/users"):
-            return FakeResponse(200, {"msg": "success"})
-        if url.endswith("/auth/login-totp"):
-            return FakeResponse(200, {"token": "jwt-token"})
-        return FakeResponse(200, CHALLENGE)
-
-    monkeypatch.setattr(signup_actions.requests, "post", fake_post)
-    monkeypatch.setattr(signup_actions.requests, "get",
-                        lambda url, **kwargs: FakeResponse(200, [{"name": "Default", "key": "sk_minted"}]))
-
-    result = CliRunner().invoke(cli, ["signup", "--email", "ada@example.com", "--totp-code", "123456"])
-
-    assert result.exit_code == 0, result.output
-    assert stored_config["api.api_key"] == "sk_minted"
-    assert sent[-1] == ("/auth/login-totp", {"mfa_token": "mfa.fixture.token", "code": "123456"})
-
-
-def test_a_given_code_answers_once_then_a_terminal_is_asked(monkeypatch, stored_config):
+def test_each_ask_reads_a_new_code(monkeypatch, stored_config):
     codes = []
 
     def fake_post(url, **kwargs):
@@ -542,9 +522,8 @@ def test_a_given_code_answers_once_then_a_terminal_is_asked(monkeypatch, stored_
         return FakeResponse(200, CHALLENGE)
 
     monkeypatch.setattr(signup_actions.requests, "post", fake_post)
-    monkeypatch.setattr(signup_actions, "is_interactive", lambda: True)
-    monkeypatch.setattr(signup_actions.click, "prompt", lambda *a, **k: "654321")
-    ask = signup_actions.totp_code_source("123456")
+    monkeypatch.setattr("sys.stdin", io.StringIO("123456\n654321\n"))
+    ask = code_reader(True)
 
     for _ in range(2):
         assert signup_actions.MintBillingKeyAction(email="ada@example.com", password="pw", ask_code=ask).execute({}).ok
@@ -585,7 +564,7 @@ def test_a_passkey_only_account_finishes_the_second_step_in_a_browser(monkeypatc
     sent = _browser_step_server(monkeypatch)
 
     result = signup_actions.MintBillingKeyAction(
-        email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source("123456")
+        email="ada@example.com", password="pw", ask_code=lambda prompt: "123456"
     ).execute({})
 
     assert result.ok, result.error
@@ -599,11 +578,11 @@ def test_a_passkey_only_account_finishes_the_second_step_in_a_browser(monkeypatc
 
 def test_enter_at_the_code_prompt_confirms_in_a_browser(monkeypatch, stored_config):
     sent = _browser_step_server(monkeypatch, totp_status=200)
-    monkeypatch.setattr(signup_actions, "is_interactive", lambda: True)
-    monkeypatch.setattr(signup_actions.click, "prompt", lambda *a, **k: k.get("default", "654321"))
+    monkeypatch.setattr("lium.cli.second_factor.is_interactive", lambda: True)
+    monkeypatch.setattr("lium.cli.second_factor.click.prompt", lambda *a, **k: k.get("default", "654321"))
 
     result = signup_actions.MintBillingKeyAction(
-        email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source()
+        email="ada@example.com", password="pw", ask_code=code_reader(False)
     ).execute({})
 
     assert result.ok, result.error
@@ -615,7 +594,7 @@ def test_an_expired_browser_step_is_named_and_no_key_is_kept(monkeypatch, stored
     monkeypatch.setattr(signup_actions, "confirm_in_browser", lambda *a, **k: None)
 
     result = signup_actions.MintBillingKeyAction(
-        email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source("123456")
+        email="ada@example.com", password="pw", ask_code=lambda prompt: "123456"
     ).execute({})
 
     assert result.ok is False and "browser sign-in expired" in result.error
@@ -635,7 +614,7 @@ def test_a_refused_loopback_code_says_to_run_the_signup_again(monkeypatch, store
     monkeypatch.setattr(signup_actions.requests, "post", refuse_token)
 
     result = signup_actions.MintBillingKeyAction(
-        email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source("123456")
+        email="ada@example.com", password="pw", ask_code=lambda prompt: "123456"
     ).execute({})
 
     assert result.ok is False and "browser sign-in expired or was already used" in result.error
@@ -663,7 +642,7 @@ def test_a_wrong_two_factor_code_is_named_and_no_key_is_kept(monkeypatch, stored
     )
 
     result = signup_actions.MintBillingKeyAction(
-        email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source("000000")
+        email="ada@example.com", password="pw", ask_code=lambda prompt: "000000"
     ).execute({})
 
     assert result.ok is False and "wrong or expired two-factor code" in result.error

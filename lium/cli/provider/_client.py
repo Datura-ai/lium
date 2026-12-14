@@ -8,14 +8,16 @@ import click
 
 from lium.cli.init.auth import SECOND_STEP_PROMPT, confirm_in_browser
 from lium.cli.interactive import is_interactive
+from lium.cli.second_factor import code_reader
 from lium.provider.client import ProviderClient
 from lium.provider.errors import PORTAL_AUTH_TOTP_REQUIRED, ProviderAuthError
 
 
 def build_client(
-    ctx: click.Context, totp_code: str | None = None, *, browser: bool = False, no_browser: bool = False
+    ctx: click.Context, totp_code_stdin: bool = False, *, browser: bool = False, no_browser: bool = False
 ) -> ProviderClient:
-    """Construct ``ProviderClient`` from the resolved opts in ``ctx.obj``; ``totp_code`` answers a sign-in that asks for one."""
+    """Construct ``ProviderClient`` from the resolved opts in ``ctx.obj``; ``totp_code_stdin`` reads a code the portal
+    asks for from stdin instead of a terminal."""
     opts = (ctx.obj or {}).get("provider_opts") or {}
     client = ProviderClient(
         coldkey=opts.get("coldkey"),
@@ -24,41 +26,38 @@ def build_client(
         account=opts.get("account"),
         api_token=opts.get("token"),
     )
-    return attach_totp_code(client, totp_code, browser=browser, no_browser=no_browser)
-
-
-def _ask() -> str:
-    """The next code, or the portal's own refusal when nobody can be asked."""
-    if not is_interactive():
-        raise ProviderAuthError(
-            "this step needs another authenticator code: run it in a terminal to be asked",
-            code=PORTAL_AUTH_TOTP_REQUIRED,
-        )
-    return click.prompt("Authenticator code (or a recovery code)", err=True, hide_input=True)
+    return attach_totp_code(client, totp_code_stdin, browser=browser, no_browser=no_browser)
 
 
 def attach_totp_code(
-    client: ProviderClient, totp_code: str | None, *, browser: bool = False, no_browser: bool = False
+    client: ProviderClient, from_stdin: bool = False, *, browser: bool = False, no_browser: bool = False
 ) -> ProviderClient:
-    """An account with an authenticator app signs in with a code; only an interactive terminal can be asked.
+    """An account with an authenticator app signs in with a code, read by the shared reader (DAH-8327): a hidden
+    terminal prompt, or one stdin line per code with ``--totp-code-stdin``; never a command-line value.
 
-    A command that needs two codes (`config set-email`: the sign-in, then the address) asks the source
-    twice, and the portal accepts each code once. The one `--totp-code` answers the first ask; a terminal
-    is asked again, and a script without one gets the portal's refusal, not a silently reused code.
+    A command that needs two codes (`config set-email`: the sign-in, then the address) reads two, and the portal
+    accepts each code once; a script whose stdin holds no further code gets the portal's refusal.
 
     ``browser`` (`portal login`, DAH-7580): the sign-in's second step can also be confirmed in a browser page —
     Enter at the prompt, no terminal and no code, or a passkey-only account. Other commands never wait on a page.
     ``no_browser``: that page is opened on another device with a match code instead of handing back to this machine.
     """
-    if totp_code:
-        given = [totp_code]
-        client.totp_code = lambda: given.pop() if given else _ask()
-    elif is_interactive():
-        client.totp_code = _ask
+    if from_stdin or is_interactive():
+        ask = code_reader(from_stdin)
+
+        def step_up() -> str:
+            code = ask("Authenticator code (or a recovery code)")
+            if not code:
+                raise ProviderAuthError(
+                    "this step needs another authenticator code: run it in a terminal to be asked, "
+                    "or send it as the next stdin line with --totp-code-stdin",
+                    code=PORTAL_AUTH_TOTP_REQUIRED,
+                )
+            return code
+
+        client.totp_code = step_up
         if browser:
-            client.sign_in_code = lambda: click.prompt(
-                SECOND_STEP_PROMPT, default="", show_default=False, err=True, hide_input=True
-            )
+            client.sign_in_code = lambda: ask(SECOND_STEP_PROMPT) or ""
     if browser:
         client.confirm_in_browser = partial(confirm_in_browser, no_browser=no_browser)
     return client
