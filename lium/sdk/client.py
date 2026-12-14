@@ -1541,11 +1541,13 @@ class Lium:
                 still rented but gets no backup, and the result's ``backup_notice`` says so: check
                 it. ``False`` turns the backup off for this pod.
             expected_intro_price_per_gpu_hour: The node's intro price per GPU-hour
-                (:attr:`ExecutorInfo.intro_price_per_gpu`) shown to the renter. On a first rental of
-                the node the API then refuses the rent with a 409 ``price_changed`` :class:`LiumError`
-                instead of renting at the full price when the intro no longer applies or is now over
-                one cent higher. The intro is for a first rental only: if you rented the node before,
-                the quote is not checked and the rent starts at the regular ``price_per_gpu``.
+                (:attr:`ExecutorInfo.intro_price_per_gpu`) shown to the renter. The quote is checked
+                only on the billing account's first rental of that node (rentals by the account that
+                pays, a team's shared account included, count). The API then refuses the rent with a
+                409 ``price_changed`` :class:`LiumError` instead of renting at the full price when the
+                intro no longer applies or rose by more than one cent per GPU-hour; a rise of exactly
+                one cent is accepted. On a repeat rental of the node the quote is not checked and the
+                rent starts at the regular ``price_per_gpu``.
 
         Returns:
             Pod metadata as returned by the rent API (id, name, status, ssh command,
