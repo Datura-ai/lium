@@ -189,12 +189,23 @@ def test_portal_stdin_codes_answer_one_ask_each_then_a_script_is_refused(monkeyp
     assert excinfo.value.code == "PORTAL_AUTH_TOTP_REQUIRED"
 
 
-def test_email_stdin_needs_a_separate_password_before_prompt_or_login(monkeypatch):
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_email_stdin_needs_a_separate_password_before_prompt_or_login(monkeypatch, json_mode):
     monkeypatch.delenv("LIUM_PROVIDER_PASSWORD", raising=False)
     monkeypatch.setattr("click.prompt", lambda *a, **kw: pytest.fail("password prompt read the code"))
     monkeypatch.setattr(ProviderClient, "login_email", lambda *a: pytest.fail("called login without a password"))
-    result = CliRunner().invoke(
-        provider_command, ["portal", "login", "--email", "a@b.co", "--totp-code-stdin"], input="123456\n"
-    )
-    assert result.exit_code == 2, result.output
-    assert "Set LIUM_PROVIDER_PASSWORD when using --email with --totp-code-stdin." in result.output
+    args = ["portal", "login", "--email", "a@b.co", "--totp-code-stdin"]
+    if json_mode:
+        args.append("--json")
+    result = CliRunner().invoke(provider_command, args, input="123456\n")
+    assert result.exit_code == 1, result.output
+    message = "Set LIUM_PROVIDER_PASSWORD when using --email with --totp-code-stdin."
+    if json_mode:
+        payload = json.loads(result.stdout)
+        assert payload["ok"] is False
+        assert payload["error"]["code"] == "input.arg_invalid"
+        assert payload["error"]["exit_code"] == result.exit_code
+        assert payload["error"]["message"] == message
+        assert result.stderr == ""
+    else:
+        assert message in result.stderr

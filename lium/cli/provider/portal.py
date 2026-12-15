@@ -111,7 +111,15 @@ def login(
 def _login_email(ctx: click.Context, email: str, totp_code_stdin: bool, no_browser: bool = False) -> None:
     password = os.environ.get("LIUM_PROVIDER_PASSWORD")
     if not password and totp_code_stdin:
-        raise click.UsageError("Set LIUM_PROVIDER_PASSWORD when using --email with --totp-code-stdin.")
+        ctx.exit(
+            emit_error(
+                ctx,
+                ProviderError(
+                    "Set LIUM_PROVIDER_PASSWORD when using --email with --totp-code-stdin.",
+                    code=ARG_INVALID,
+                ),
+            )
+        )
     if not password:
         password = click.prompt("Password", hide_input=True)
     opts = (ctx.obj or {}).get("provider_opts") or {}
