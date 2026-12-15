@@ -121,6 +121,14 @@ def test_without_a_terminal_it_asks_for_yes(monkeypatch):
     assert result.exit_code == EXIT_CONFIGURATION_ERROR and not seen
 
 
+def test_a_gpu_that_dropped_off_the_host_gets_no_retry_hint(monkeypatch):
+    result, _ = _run(monkeypatch, ["my-pod", "--yes", "--json"],
+                     LiumError("API error 409: The reset did not start", code="gpus_lost_on_host"))
+    error = json.loads(result.stderr)["error"]
+    assert result.exit_code == EXIT_API_ERROR and error["code"] == "gpus_lost_on_host"
+    assert "Do not reset again" in error["hint"] and not error["hint"].startswith("Retry")
+
+
 def test_409_exits_non_zero_with_the_code(monkeypatch):
     result, _ = _run(monkeypatch, ["my-pod", "--yes", "--json"],
                      LiumError("API error 409: MIG is on", code="mig_enabled"))

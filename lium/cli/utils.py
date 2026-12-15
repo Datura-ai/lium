@@ -389,6 +389,9 @@ _HINTS_BY_CODE: Dict[str, str] = {
     # also a reset whose GPUs were reset but whose container did not start again, and a refusal with no GPU results
     "reset_not_supported": _RESET_UNFINISHED,
     "container_not_restarted": _RESET_UNFINISHED,
+    # the reset did not start and the pod was not stopped: only the provider's host reboot brings the GPU back
+    "gpus_lost_on_host": "Do not reset again: a reset cannot bring the GPU back. The pod was not stopped. Wait for "
+                         "the provider to reboot the host, or " + _OTHER_NODE + _KEEPS_BILLING,
     "rate_limited": "Wait a few seconds and retry; back off if it repeats",
     "server_error": "Retry; if it persists, re-run with LIUM_DEBUG=1 and report the request",
     "api_timeout": "Check the network (or LIUM_BASE_URL) and retry; if the command changes something "
