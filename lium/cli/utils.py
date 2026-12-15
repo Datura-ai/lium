@@ -687,7 +687,9 @@ def handle_errors(func):
             # know (API_KEY_BUDGET_EXCEEDED) still gets its class's hint, not the exit family's
             hint = (_gpu_count_hint(str(e)) or e.hint or _HINTS_BY_CODE.get(e.code or "")
                     or default_hint(code, exit_code))
-            fail(e.code or code, str(e), exit_code, _api_error_data(e), hint,
+            # A second-factor challenge has a stable CLI code even when the API labels it a generic 400.
+            public_code = code if isinstance(e, LiumSecondFactorRequired) else (e.code or code)
+            fail(public_code, str(e), exit_code, _api_error_data(e), hint,
                  request_id=e.request_id, prefix="Error: ")
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
             # the API did not answer once the SDK's retries ran out (``ps()`` in every command):

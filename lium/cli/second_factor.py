@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 import click
 
-from lium.cli.interactive import is_interactive
+from lium.cli.interactive import is_interactive, stdin_is_terminal
 
 CODE_PROMPT = "Two-factor code (authenticator app or recovery code)"
 
@@ -27,7 +27,9 @@ def code_reader(from_stdin: bool) -> Callable[..., str | None]:
 
     def ask(prompt: str = CODE_PROMPT) -> str | None:
         if from_stdin:
-            return sys.stdin.readline().strip()
+            if stdin_is_terminal():
+                raise click.UsageError("Redirect input for --totp-code-stdin or omit the flag to use the hidden prompt.")
+            return sys.stdin.readline().strip() if sys.stdin else ""
         if not is_interactive():
             return None
         return click.prompt(prompt, default="", show_default=False, hide_input=True, err=True).strip()

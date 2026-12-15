@@ -405,7 +405,7 @@ curl -fsSL https://lium.io/mine.sh | bash -s -- --register <TOKEN> --storage fil
 lium config set provider.coldkey miner-prod        # one-time: persist wallet identity
 lium config set provider.hotkey  miner-1
 lium provider portal login                         # JWT exchange via hotkey signature
-lium provider portal login --totp-code-stdin      # authenticator app, scripted: the code is one line of stdin (a terminal asks instead)
+lium provider portal login --totp-code-stdin      # redirect one code per line. With --email, set LIUM_PROVIDER_PASSWORD first
 lium provider portal login --no-browser           # confirm the browser step on another device (link + code)
                                                    # without a code: confirm in the browser page it prints (passkeys too)
 lium provider config set-email <EMAIL> --totp-code-stdin  # two codes, one stdin line each: the sign-in's, then the address's

@@ -267,7 +267,19 @@ def keys_create_command(
     try:
         key = create()
     except LiumSecondFactorRequired as needs_code:
-        key = create(_given(second_factor.code_reader(totp_code_stdin)(SECOND_FACTOR_PROMPT), str(needs_code)))
+        try:
+            code = second_factor.code_reader(totp_code_stdin)(SECOND_FACTOR_PROMPT)
+            answer = _given(code, str(needs_code))
+        except click.UsageError as error:
+            raise CliFailure(
+                "second_factor_required", str(error), EXIT_CONFIGURATION_ERROR,
+                data={"request_id": needs_code.request_id} if needs_code.request_id else None,
+            ) from error
+        except CliFailure as failure:
+            if needs_code.request_id:
+                failure.data["request_id"] = needs_code.request_id
+            raise
+        key = create(answer)
     try:
         missing = unrecorded(key, asked)
         if missing and not allow_unbudgeted:
