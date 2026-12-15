@@ -1,6 +1,7 @@
 """`lium keys`: API keys of a workspace (session-only on the server: a key cannot mint keys)."""
 
 import json
+import sys
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -10,7 +11,7 @@ from rich.table import Table
 from rich.text import Text
 
 from lium.cli import ui
-from lium.cli.interactive import is_interactive, noninteractive_reason
+from lium.cli.interactive import is_interactive, noninteractive_reason, stdin_is_terminal
 from lium.cli.settings import config as settings
 from lium.cli.utils import CliFailure, EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, format_date, handle_errors
 from lium.cli.workspaces.command import require_session, section_for, target_workspace, workspace_client
@@ -271,7 +272,13 @@ def keys_create_command(
     try:
         key = create()
     except LiumSecondFactorRequired as second_factor:
-        key = create(_stdin_code(str(second_factor)) if totp_code_stdin else _ask_second_factor(str(second_factor)))
+        try:
+            code = _stdin_code(str(second_factor)) if totp_code_stdin else _ask_second_factor(str(second_factor))
+        except CliFailure as failure:
+            if second_factor.request_id:
+                failure.data["request_id"] = second_factor.request_id
+            raise
+        key = create(code)
     try:
         missing = unrecorded(key, asked)
         if missing and not allow_unbudgeted:
@@ -319,7 +326,13 @@ def _ask_second_factor(why: str) -> str:
 
 def _stdin_code(why: str) -> str:
     """--totp-code-stdin: one line of stdin, read only after the server asked; the code is never a command-line value."""
-    return _given(click.get_text_stream("stdin").readline(), why)
+    if stdin_is_terminal():
+        raise CliFailure(
+            "second_factor_required",
+            "Redirect input for --totp-code-stdin or omit the flag to use the hidden prompt.",
+            EXIT_CONFIGURATION_ERROR,
+        )
+    return _given(sys.stdin.readline() if sys.stdin else "", why)
 
 
 def _given(code: str, why: str) -> str:

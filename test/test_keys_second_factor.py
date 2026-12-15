@@ -111,6 +111,7 @@ def test_asked_for_a_code_without_a_terminal_names_the_option_and_mints_nothing(
     result = run("keys", "create", "ci", "--json")
 
     assert result.exit_code == EXIT_CONFIGURATION_ERROR, result.output
+    assert json.loads(result.output)["data"]["request_id"] == "req-1"
     assert "--totp-code-stdin" in result.output and "0.53.3" in result.output
     assert len(bodies()) == 1
 
@@ -253,3 +254,19 @@ def test_billing_key_asked_without_a_code_source_mints_nothing(monkeypatch):
     result = actions.MintBillingKeyAction(fingerprint="fp").execute({})
 
     assert not result.ok and "0.53.3" in result.error and len(sent) == 1
+
+
+@responses.activate
+@pytest.mark.parametrize("terminal", [False, True])
+def test_stdin_requires_redirected_nonempty_input_and_keeps_request_id(home, monkeypatch, terminal):
+    session(monkeypatch)
+    monkeypatch.setattr("lium.cli.keys.command.stdin_is_terminal", lambda: terminal)
+    responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
+    result = run("keys", "create", "ci", "--totp-code-stdin", "--json", input="123456\n" if terminal else "\n")
+    assert result.exit_code == EXIT_CONFIGURATION_ERROR, result.output
+    envelope = json.loads(result.output)
+    assert envelope["error"]["code"] == "second_factor_required"
+    assert envelope["data"]["request_id"] == "req-1"
+    if terminal:
+        assert "hidden prompt" in envelope["error"]["message"]
+    assert len(bodies()) == 1
