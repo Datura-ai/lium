@@ -1,0 +1,2 @@
+### Changed
+- `Lium.up` docstring, `expected_intro_price_per_gpu_hour`: the API checks the quoted intro price only on the billing account's first rental of the node (rentals by the account that pays, a team's shared account included, count). It refuses with `price_changed` when the intro is gone or rose by more than one cent per GPU-hour; a rise of exactly one cent is accepted. On a repeat rental the quote is not checked and the rent starts at the node's regular price.
