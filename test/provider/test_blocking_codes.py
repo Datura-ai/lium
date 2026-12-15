@@ -10,6 +10,18 @@ def test_8x_capability_code_title():
     assert reason["title"] == "Idle 8× H200 / B200 / B300 / GB300 node offers no NCU profiling, GPU splitting or confidential computing"
 
 
+def test_the_driver_reason_names_the_version_the_validator_required():
+    code = "nvidia_driver_below_minimum"
+    context = {"nvidia_driver_version": "580.95.05", "required_nvidia_driver_version": "580.178.04"}
+    (reason,) = fallback_reasons({}, [{"code": code, "context": context}])
+    assert reason["measured"] == "580.95.05"
+    assert reason["required"] == "580.178.04 or newer"
+    assert "to 580.178.04 or newer" in reason["fix"]
+    # a reason from a validator before the field: the network minimum
+    (old,) = fallback_reasons({}, [{"code": code, "context": {"nvidia_driver_version": "575.57.08"}}])
+    assert old["required"] == "580.65.06 or newer"
+
+
 SYSBOX_OUTDATED = {
     "code": "SYSBOX_OUTDATED",
     "kind": "advisory",
