@@ -10,6 +10,7 @@ from collections.abc import Callable
 
 import click
 
+from lium.cli.code_prompt import hidden_code
 from lium.cli.interactive import is_interactive, stdin_is_terminal
 
 CODE_PROMPT = "Two-factor code (authenticator app or recovery code)"
@@ -32,7 +33,7 @@ def code_reader(from_stdin: bool) -> Callable[..., str | None]:
             return sys.stdin.readline().strip() if sys.stdin else ""
         if not is_interactive():
             return None
-        return click.prompt(prompt, default="", show_default=False, hide_input=True, err=True).strip()
+        return hidden_code(prompt).strip()
 
     return ask
 
