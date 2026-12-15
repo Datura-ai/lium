@@ -270,3 +270,32 @@ def test_stdin_requires_redirected_nonempty_input_and_keeps_request_id(home, mon
     if terminal:
         assert "hidden prompt" in envelope["error"]["message"]
     assert len(bodies()) == 1
+
+
+def _unsafe_prompt(*args, **kwargs):
+    import getpass
+    import warnings
+
+    assert kwargs["hide_input"]
+    warnings.warn("echo unavailable", getpass.GetPassWarning)
+    pytest.fail("continued to read after the terminal warning")
+
+
+@responses.activate
+def test_key_prompt_stops_before_visible_input(home, monkeypatch):
+    session(monkeypatch)
+    monkeypatch.setattr("lium.cli.keys.command.is_interactive", lambda: True)
+    monkeypatch.setattr("click.prompt", _unsafe_prompt)
+    responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
+
+    result = run("keys", "create", "ci", "--json")
+
+    assert result.exit_code == EXIT_CONFIGURATION_ERROR, result.output
+    assert json.loads(result.output)["error"]["code"] == "second_factor_required"
+    assert len(bodies()) == 1
+
+
+def test_billing_prompt_stops_before_visible_input(monkeypatch):
+    monkeypatch.setattr(actions, "is_interactive", lambda: True)
+    monkeypatch.setattr("click.prompt", _unsafe_prompt)
+    assert actions.totp_code_source()(actions.KEY_CODE_PROMPT, prompt_only=True) == ""

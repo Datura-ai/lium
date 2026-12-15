@@ -8,10 +8,10 @@ import string
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-import click
 import requests
 
 from lium.cli.actions import ActionResult
+from lium.cli.code_prompt import hidden_code
 from lium.cli.init.auth import SECOND_STEP_PROMPT, confirm_in_browser
 from lium.cli.interactive import is_interactive
 from lium.cli.settings import config
@@ -137,7 +137,7 @@ def totp_code_source(totp_code: str | None = None):
             return given.pop()
         if not is_interactive():
             return None
-        return click.prompt(prompt, default="", show_default=False, err=True, hide_input=True)
+        return hidden_code(prompt)
 
     return ask
 

@@ -11,6 +11,7 @@ from rich.table import Table
 from rich.text import Text
 
 from lium.cli import ui
+from lium.cli.code_prompt import hidden_code
 from lium.cli.interactive import is_interactive, noninteractive_reason, stdin_is_terminal
 from lium.cli.settings import config as settings
 from lium.cli.utils import CliFailure, EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, format_date, handle_errors
@@ -321,7 +322,7 @@ def _ask_second_factor(why: str) -> str:
             f"{noninteractive_reason()}).",
             EXIT_CONFIGURATION_ERROR,
         )
-    return _given(click.prompt(SECOND_FACTOR_PROMPT, default="", show_default=False, hide_input=True, err=True), why)
+    return _given(hidden_code(SECOND_FACTOR_PROMPT), why)
 
 
 def _stdin_code(why: str) -> str:
