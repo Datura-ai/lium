@@ -13,8 +13,6 @@ import click
 from lium.cli.code_prompt import hidden_code
 from lium.cli.interactive import is_interactive, stdin_is_terminal
 
-CODE_PROMPT = "Two-factor code (authenticator app or recovery code)"
-
 totp_code_stdin_option = click.option(
     "--totp-code-stdin", "totp_code_stdin", is_flag=True,
     help="Read each two-factor code the server asks for (authenticator or recovery code) as one line of stdin "
@@ -24,18 +22,18 @@ totp_code_stdin_option = click.option(
 
 def code_reader(from_stdin: bool) -> Callable[..., str | None]:
     """``ask(prompt)``: the next code, stripped: a line of stdin with ``from_stdin`` ('' at its end), else a hidden
-    terminal prompt ('' on Enter); ``None`` when there is neither, so the caller says how to give one."""
+    terminal prompt ('' on Enter unless required); ``None`` when there is neither, so the caller says how to give one."""
 
-    def ask(prompt: str = CODE_PROMPT) -> str | None:
+    def ask(prompt: str, *, required: bool = False) -> str | None:
         if from_stdin:
             if stdin_is_terminal():
                 raise click.UsageError("Redirect input for --totp-code-stdin or omit the flag to use the hidden prompt.")
             return sys.stdin.readline().strip() if sys.stdin else ""
         if not is_interactive():
             return None
-        return hidden_code(prompt).strip()
+        return hidden_code(prompt, required=required).strip()
 
     return ask
 
 
-__all__ = ["CODE_PROMPT", "code_reader", "totp_code_stdin_option"]
+__all__ = ["code_reader", "totp_code_stdin_option"]

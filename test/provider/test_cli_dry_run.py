@@ -30,6 +30,7 @@ def no_client(monkeypatch):
         ["-y", "--hotkey", "hk1", "node", "update-price", "abc-node", "--price", "0.01", "--dry-run"],
         ["-y", "--hotkey", "hk1", "node", "intro-price", "abc-node", "--clear", "--dry-run"],
         ["--dry-run", "--hotkey", "hk1", "config", "opt-out"],
+        ["--dry-run", "--hotkey", "hk1", "config", "set-email", "a@b.co", "--totp-code-stdin"],
         ["--dry-run", "--hotkey", "hk1", "sync", "to-miner-server"],
         ["--dry-run", "--hotkey", "hk1", "config", "connect-discord", "--no-wait"],
     ],
@@ -59,18 +60,6 @@ def test_dry_run_set_password_neither_prompts_nor_echoes_the_password(no_client)
     assert result.exit_code == 0, result.output
     assert no_client == []
     assert "s3cret-value" not in result.output
-
-
-def test_dry_run_does_not_echo_the_totp_code(no_client) -> None:
-    result = CliRunner().invoke(
-        provider_command,
-        ["--dry-run", "--hotkey", "hk1", "config", "set-email", "a@b.co", "--totp-code-stdin"],
-        input="RECOVERY-1234\n",
-    )
-
-    assert result.exit_code == 0, result.output
-    assert no_client == []
-    assert "RECOVERY-1234" not in result.output
 
 
 def test_dry_run_json_envelope_reports_intent(no_client) -> None:

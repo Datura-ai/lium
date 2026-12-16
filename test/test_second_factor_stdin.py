@@ -168,6 +168,41 @@ def test_portal_login_reads_the_code_from_stdin(monkeypatch):
     assert asked == ["123456"]
 
 
+@pytest.mark.parametrize("args", [
+    ["portal", "login", "--email", "a@b.co"],
+    ["--hotkey", "hk1", "-y", "config", "set-email", "a@b.co"],
+])
+def test_provider_terminal_stdin_refusal_is_json(monkeypatch, args):
+    monkeypatch.setenv("LIUM_PROVIDER_PASSWORD", "pw")
+    monkeypatch.setattr("lium.cli.second_factor.stdin_is_terminal", lambda: True)
+    monkeypatch.setattr(ProviderClient, "login_email", lambda self, email, password: self.sign_in_code())
+    monkeypatch.setattr(ProviderClient, "set_email", lambda self, email: self.totp_code())
+
+    result = CliRunner().invoke(provider_command, [*args, "--json", "--totp-code-stdin"])
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "input.arg_invalid"
+    assert payload["error"]["exit_code"] == result.exit_code
+    assert "Redirect input" in payload["error"]["message"]
+    assert result.stderr == ""
+
+
+def test_provider_required_prompt_asks_again_on_enter(monkeypatch):
+    from lium.cli.provider import _client
+
+    answers = iter(["", "123456"])
+    monkeypatch.delenv("LIUM_NONINTERACTIVE", raising=False)
+    monkeypatch.setattr("lium.cli.interactive.stdin_is_terminal", lambda: True)
+    monkeypatch.setattr("click.termui.hidden_prompt_func", lambda prompt: next(answers))
+    client = _client.attach_totp_code(ProviderClient(portal_url="https://portal.example.com", account="a"))
+
+    code = client.totp_code()
+
+    assert code == "123456"
+
+
 def test_portal_set_email_takes_no_code_as_a_command_line_value():
     result = CliRunner().invoke(
         provider_command, ["--dry-run", "--hotkey", "hk1", "config", "set-email", "a@b.co", "--totp-code", "1234"]

@@ -10,7 +10,7 @@ from lium.cli.init.auth import SECOND_STEP_PROMPT, confirm_in_browser
 from lium.cli.interactive import is_interactive
 from lium.cli.second_factor import code_reader
 from lium.provider.client import ProviderClient
-from lium.provider.errors import PORTAL_AUTH_TOTP_REQUIRED, ProviderAuthError
+from lium.provider.errors import ARG_INVALID, PORTAL_AUTH_TOTP_REQUIRED, ProviderAuthError, ProviderError
 
 
 def build_client(
@@ -45,8 +45,14 @@ def attach_totp_code(
     if from_stdin or is_interactive():
         ask = code_reader(from_stdin)
 
-        def step_up() -> str:
-            code = ask("Authenticator code (or a recovery code)")
+        def step_up(*, sign_in: bool = False) -> str:
+            prompt = SECOND_STEP_PROMPT if sign_in else "Authenticator code (or a recovery code)"
+            try:
+                code = ask(prompt, required=not sign_in)
+            except click.UsageError as e:
+                raise ProviderError(e.message, code=ARG_INVALID) from e
+            if sign_in:
+                return code or ""
             if not code:
                 raise ProviderAuthError(
                     "this step needs another authenticator code: run it in a terminal to be asked, "
@@ -57,7 +63,7 @@ def attach_totp_code(
 
         client.totp_code = step_up
         if browser:
-            client.sign_in_code = lambda: ask(SECOND_STEP_PROMPT) or ""
+            client.sign_in_code = partial(step_up, sign_in=True)
     if browser:
         client.confirm_in_browser = partial(confirm_in_browser, no_browser=no_browser)
     return client
