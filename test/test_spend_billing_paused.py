@@ -63,11 +63,14 @@ def test_ps_carries_the_rows_billing_paused(monkeypatch, sent, parsed):
 
 
 def test_a_positional_podinfo_call_written_before_billing_paused_keeps_backup_notice():
-    # every field but billing_paused, in order, as a call written before it existed passes them
-    names = [f.name for f in dataclasses.fields(PodInfo) if f.init and f.name != "billing_paused"]
+    # backup_notice was the final argument then. Later fields are absent from this call.
+    fields = [f.name for f in dataclasses.fields(PodInfo) if f.init]
+    names = fields[:fields.index("backup_notice") + 1]
     args = ["notice" if n == "backup_notice" else None for n in names]
 
     pod = PodInfo(*args)
 
     assert pod.backup_notice == "notice"
     assert pod.billing_paused is False
+    assert pod.pull_progress is None
+    assert PodInfo(*args, True).billing_paused is True
