@@ -119,10 +119,12 @@ def _rent_node(sdk: Lium, spec: str, pod_name: str, template_id: Optional[str]):
     count, gpu = _parse_machine(spec)
     # `Lium.rent`/`Lium.supports` land with #184 (DAH-3047); an SDK without them keeps the listing path
     if hasattr(sdk, "rent") and sdk.supports("rent_by_spec"):
-        rented = sdk.rent(gpu_type=gpu, gpu_count=count, name=pod_name, template_id=template_id)
+        rented = sdk.rent(
+            gpu_type=gpu, gpu_count=count, name=pod_name, template_id=template_id, confirmed_only=True
+        )
         return rented.executor, rented.price_per_hour, rented.pod
     executor = _select_executor(sdk.ls(), spec)
-    pod_dict = sdk.up(executor_id=executor.id, name=pod_name, template_id=template_id)
+    pod_dict = sdk.up(executor_id=executor.id, name=pod_name, template_id=template_id, confirmed_only=True)
     return executor, _rent_price(executor), pod_dict
 
 

@@ -161,6 +161,20 @@ def one():
     return 1
 
 
+@pytest.mark.parametrize("method", ["up", "rent"])
+def test_new_machine_waits_for_a_confirmed_rent_before_operating(fake, monkeypatch, method):
+    fake.rent_by_spec = method == "rent"
+
+    def unresolved(**kwargs):
+        assert kwargs.get("confirmed_only") is True
+        raise LiumError("unconfirmed rent", code="rent_outcome_unknown")
+
+    monkeypatch.setattr(fake, method, unresolved)
+    with pytest.raises(LiumError, match="unconfirmed rent"):
+        D.machine(machine="A100")(double)(21)
+    assert not any(c[0] in {"wait_ready", "schedule_termination", "upload", "exec", "down"} for c in fake.calls)
+
+
 def test_call_rents_cheapest_sets_ttl_bounds_run_and_cleans_up(fake, capsys):
     remote = D.machine(machine="A100", timeout=600)(double)
 

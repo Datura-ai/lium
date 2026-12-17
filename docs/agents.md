@@ -260,12 +260,19 @@ print(r.to_dict())  # status, exit_code, outputs, missing_outputs, cleanup, cost
 `status` is `succeeded`, `failed`, `timed_out`, `budget_exhausted`, `rent_failed`, `boot_failed` or `error`;
 `cleanup` is `removed` once the pod is confirmed gone from the pod list, `scheduled` when that was not confirmed and the
 acknowledged server-side removal at `removal_scheduled_at` stands, or `unknown` when neither was confirmed, or when a rent
-whose answer was lost may still have created a pod named `name` (check `lium ps`). `cost_usd` is read from the billing statement only after a confirmed removal; otherwise use
-`estimated_cost_usd`.
+whose answer was lost may still have created a pod named `name`. `cost_usd` is read from the billing statement only after a confirmed removal.
+Otherwise use `estimated_cost_usd` when available.
 
-After server-side scheduling succeeds, removal survives caller exit. A Ctrl-C during the rent still finds the pod by name
-and removes it before re-raising; a hard kill (SIGKILL, a lost machine) during rent or scheduling leaves the pod to the
-removal sent with the rent (`termination_hours`): the deadline rounded up to whole hours, at most 720, from boot. Captured stdout and stderr keep their last `output_tail_bytes` (16 MiB) each, and an output
+If a rent result is unknown, check `lium ps` before trying again. A pod may be billing. Two callers can use
+the same name. A job leaves the original server-side timer in place and never deletes a pod by name.
+For your own automation, call `client.rent(gpu_type="H100", confirmed_only=True)` to require a pod ID
+from the rental response or its replay. New rentals from `@lium.machine` also use this check.
+
+If you interrupt a job before it receives a pod ID, check `lium ps`. The job sends a termination timer
+with the rent request. The server counts from boot and rounds the deadline up to whole hours, at most 720.
+Once the server acknowledges a more precise schedule, that schedule survives caller exit.
+
+Captured stdout and stderr keep their last `output_tail_bytes` (16 MiB) each, and an output
 file past `max_download_bytes` (10 GiB) is refused into `missing_outputs`; every transfer is cut at the time left.
 
 From the shell, `lium job run` makes the same call. Its exit code follows the job: 0 on success, the command's own
