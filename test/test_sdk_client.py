@@ -703,3 +703,23 @@ def test_switch_template_maps_local_volume_path_from_the_response(monkeypatch):
 
     assert new.local_volume_path == "/root"
     assert new.default_restore_path == "/root/restored"
+
+
+def test_pending_pull_progress_in_ps_and_up(monkeypatch):
+    from lium.cli.ps.display import pending_eta_lines
+    from lium.cli.up.actions import WaitReadyAction
+
+    row = {"id": "d7b3e3b2-0f7c-4f7e-9c3c-0b3f1a2e9a01", "status": "PENDING",
+           "phase": "pulling image", "estimated_ready_seconds": 0}
+    monkeypatch.setattr(Lium, "_request", lambda *a, **kw: SimpleNamespace(json=lambda: [row]))
+    client = Lium(Config(api_key="test"))
+    assert client.ps()[0].eta_hint() == "estimate elapsed (phase: pulling image)"
+    counts = "3 of 7 layers done, 1.2 GB downloaded"
+    row["create_progress"] = {"stage": row["phase"], "message": f"Pulling docker image private:tag: {counts}"}
+    pod = client.ps()[0]
+    lines = pending_eta_lines([pod])
+    WaitReadyAction()._progress(lines.append)(pod, "PENDING", 30)
+    assert len(lines) == 2
+    assert all(counts in line and "private" not in line for line in lines)
+    row["phase"] = "starting container"
+    assert counts not in client.ps()[0].eta_hint()
