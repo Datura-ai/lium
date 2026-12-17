@@ -112,3 +112,25 @@ def test_ps_watch_follows_a_resize_after_the_wide_layout(monkeypatch):
     monkeypatch.setenv("COLUMNS", "80")
     command._render(pods, "table", wide=False, filtered=False, show_index=True)
     assert "22:20301 +10" not in out.getvalue() and tty.width == 80
+
+
+@pytest.mark.parametrize("seconds", [18, 0])
+def test_ps_wide_preserves_pull_progress_at_80_columns(monkeypatch, seconds):
+    from lium.cli import ui
+    from lium.cli.ps import command
+    from lium.cli.themed_console import ThemedConsole
+
+    out = io.StringIO()
+    console = ThemedConsole(file=out, force_terminal=False, width=80)
+    monkeypatch.setattr(command, "console", console)
+    monkeypatch.setattr(ui, "console", console)
+    pod = _pod("eager-wolf-aa")
+    pod.status = "PENDING"
+    pod.phase = "pulling image"
+    pod.estimated_ready_seconds = seconds
+    pod.pull_progress = "3 of 7 layers done, 1.2 GB downloaded"
+
+    command._render([pod], "table", wide=True, filtered=False, show_index=True)
+
+    assert pod.eta_hint() in out.getvalue()
+    assert console.width == 80
