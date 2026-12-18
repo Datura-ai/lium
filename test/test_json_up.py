@@ -568,4 +568,5 @@ def test_up_warns_before_renting_a_flex_node_that_the_pod_may_move(monkeypatch):
     assert "brave-fox-3a is a FLEX node" in stderr
     assert "other GPUs of the same model and count" in stderr
     assert "loses files outside the volume" in stderr
+    assert "not billed" not in stderr
     assert "https://docs.lium.io/pod-users/node-tiers" in stderr
