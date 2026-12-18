@@ -8,12 +8,14 @@ terminal, a refused code; the code is never a command-line value), the SDK (`Liu
 """
 
 import json
+from unittest.mock import Mock
 
 import pytest
 import responses
 from test_keys_budgets_cli import calls_to, created, session
 from test_workspaces_cli import API, home, run  # noqa: F401 - the `home` fixture
 
+from lium.cli import second_factor
 from lium.cli.signup import actions
 from lium.cli.utils import EXIT_CONFIGURATION_ERROR
 from lium.sdk import Config, Lium, LiumSecondFactorRequired
@@ -72,9 +74,12 @@ def test_asked_for_a_code_the_stdin_one_is_sent_on_the_retry(home, monkeypatch):
     responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
     responses.add(responses.POST, f"{API}/keys", json=created("ci"))
 
+    reader = Mock(wraps=second_factor.code_reader)
+    monkeypatch.setattr(second_factor, "code_reader", reader)
     result = run("keys", "create", "ci", "--totp-code-stdin", input="123456\n")
 
     assert result.exit_code == 0, result.output
+    reader.assert_called_once_with(True)
     first, second = bodies()
     assert "totp_code" not in first
     assert second == {**first, "totp_code": "123456"}

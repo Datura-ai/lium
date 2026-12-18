@@ -1,6 +1,6 @@
 """DAH-8327: every command reads a two-factor or recovery code through one helper (lium.cli.second_factor): a hidden
 terminal prompt, or one line of stdin per code with --totp-code-stdin. No command takes the code as a command-line
-value. One row per surface: signup's sign-in, signup --billing-key's key retry, workspaces login, keys create,
+value. One row per surface: signup's sign-in, signup --billing-key's key retry, workspaces login,
 provider portal login and provider config set-email.
 """
 
@@ -11,7 +11,6 @@ from unittest.mock import Mock
 import pytest
 import responses
 from click.testing import CliRunner
-from test_keys_budgets_cli import calls_to, created, session
 from test_keys_second_factor import asks_for_a_code
 from test_signup_cli import CHALLENGE, FakeResponse, ssh_setup_ok, stored_config  # noqa: F401 - fixtures
 from test_workspaces_cli import API, config_text, fixture, home, run  # noqa: F401 - the `home` fixture
@@ -146,25 +145,6 @@ def test_workspaces_login_reads_the_code_from_the_stdin_line_after_the_password(
     assert result.exit_code == 0, result.output
     assert json.loads(responses.calls[1].request.body) == {"mfa_token": "mfa.fixture.token", "code": "123456"}
     assert "[session]\ntoken = eyJ.fixture.session" in config_text(home)
-
-
-# ------------------------------------------------------------------------------------------------- keys create
-@responses.activate
-def test_keys_create_reads_the_code_through_the_shared_reader(home, monkeypatch):
-    session(monkeypatch)
-    responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
-    responses.add(responses.POST, f"{API}/keys", json=created("ci"))
-    from lium.cli import second_factor
-
-    read: list[bool] = []
-    reader = second_factor.code_reader
-    monkeypatch.setattr(second_factor, "code_reader", lambda from_stdin: read.append(from_stdin) or reader(from_stdin))
-
-    result = run("keys", "create", "ci", "--totp-code-stdin", input="123456\n")
-
-    assert result.exit_code == 0, result.output
-    assert read == [True]
-    assert json.loads(calls_to("/keys", "POST")[1].request.body)["totp_code"] == "123456"
 
 
 # ------------------------------------------------------------------------------------------------- provider portal
