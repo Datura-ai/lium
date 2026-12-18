@@ -125,15 +125,17 @@ def refuse_if_key_configured() -> ActionResult | None:
 
 def _signed_in(body: dict, ask_code) -> tuple[str | None, str | None]:
     """The session token of a login answer, finishing a two-factor challenge (DAH-5906) with a code, or with
-    the browser page (passkey or code, DAH-7580) when there is no code or the account has passkeys only.
-    ``ask_code`` is a :func:`lium.cli.second_factor.code_reader` (DAH-8327)."""
+    the browser page (passkey or code, DAH-7580). Signup distinguishes missing redirected input (None)
+    from the browser fallback (an empty string, including Enter at the hidden prompt)."""
     if not body.get("mfa_required"):
         token = body.get("token")
         return (token, None) if token else (None, "login returned no session token")
     if ask_code is None:
         return None, "the account asks for a two-factor code: pass --totp-code-stdin and send it on stdin, or run it in a terminal"
     code = ask_code(SECOND_STEP_PROMPT)
-    if not code:
+    if code is None:
+        return None, "--totp-code-stdin expected a non-empty code on stdin"
+    if code == "":
         return _browser_second_step(body.get("mfa_token"))
     try:
         response = request_same_origin(

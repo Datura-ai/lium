@@ -71,7 +71,15 @@ def signup_command(email: str | None, no_email: bool, display_name: str | None, 
     password = password or generate_password()
     display_name = display_name or email.split("@")[0]
 
-    ask_code = code_reader(totp_code_stdin)  # each ask reads a new code: one is accepted once
+    read_code = code_reader(totp_code_stdin)
+
+    def ask_code(prompt: str) -> str | None:
+        code = read_code(prompt)
+        # Only a redirected input failure must stop signup instead of offering browser sign-in.
+        if totp_code_stdin and not code:
+            return None
+        return code or ""
+
     signup_result = SignupAction(email=email, password=password, display_name=display_name,
                                  ask_code=ask_code).execute({})
     if not signup_result.ok:

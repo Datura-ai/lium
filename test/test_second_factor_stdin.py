@@ -58,6 +58,36 @@ def test_signup_takes_no_code_as_a_command_line_value(monkeypatch, stored_config
     assert sent == []
 
 
+@pytest.mark.parametrize("stdin", ["", "  \n"])
+def test_signup_missing_stdin_code_does_not_open_browser(monkeypatch, stored_config, ssh_setup_ok, stdin):
+    sent = _signup_server(monkeypatch)
+    monkeypatch.setattr(signup_actions, "_browser_second_step", lambda *_: pytest.fail("unexpected browser"))
+
+    result = CliRunner().invoke(cli, ["signup", "--email", "ada@example.com", "--totp-code-stdin"], input=stdin)
+
+    assert result.exit_code != 0
+    assert "expected a non-empty code on stdin" in result.output
+    assert "/auth/login-totp" not in [path for path, _ in sent]
+    assert "api.api_key" not in stored_config
+
+
+def test_signup_enter_at_hidden_prompt_uses_browser(monkeypatch, stored_config, ssh_setup_ok):
+    sent = _signup_server(monkeypatch)
+    monkeypatch.setattr("lium.cli.second_factor.is_interactive", lambda: True)
+    browser = []
+
+    def confirm(token):
+        browser.append(token)
+        return "jwt-token", None
+
+    monkeypatch.setattr(signup_actions, "_browser_second_step", confirm)
+    result = CliRunner().invoke(cli, ["signup", "--email", "ada@example.com"], input="\n")
+
+    assert result.exit_code == 0, result.output
+    assert browser == [CHALLENGE["mfa_token"]]
+    assert "/auth/login-totp" not in [path for path, _ in sent]
+
+
 def test_signup_reads_the_sign_in_code_from_stdin(monkeypatch, stored_config, ssh_setup_ok):
     sent = _signup_server(monkeypatch)
 
