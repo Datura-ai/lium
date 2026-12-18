@@ -97,7 +97,8 @@ def require_persona_ack(ctx: click.Context, *, stdin_reserved: bool = False) -> 
     Mirrors :func:`lium.cli.provider.command.enforce_persona_gate` but lives
     here to avoid a circular import (the subgroup modules in turn import
     ``command.py`` only via the umbrella). Every write passes here first, so
-    ``--dry-run`` stops here too.
+    ``--dry-run`` stops here too. When ``stdin_reserved`` is true, require
+    explicit or cached acknowledgment without reading stdin.
     """
     stop_if_dry_run(ctx)
     opts = (ctx.obj or {}).get("provider_opts") or {}

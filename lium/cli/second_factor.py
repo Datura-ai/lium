@@ -28,7 +28,11 @@ def code_reader(from_stdin: bool, *, distinguish_eof: bool = False) -> Callable[
         if from_stdin:
             if stdin_is_terminal():
                 raise click.UsageError("Redirect input for --totp-code-stdin or omit the flag to use the hidden prompt.")
-            line = sys.stdin.readline() if sys.stdin else ""
+            try:
+                line = sys.stdin.readline() if sys.stdin else ""
+            except (OSError, ValueError):
+                # UnicodeError is a ValueError. Never include the stream's contents in the error.
+                raise click.UsageError("Could not read --totp-code-stdin. Redirect readable text input.") from None
             # Signup accepts a blank line as an explicit request for browser confirmation.
             if distinguish_eof and line == "":
                 return None

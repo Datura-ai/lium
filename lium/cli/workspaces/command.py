@@ -263,7 +263,10 @@ def workspaces_login_command(email: Optional[str], password_stdin: bool, totp_co
     try:
         token = lium.workspaces.login(email, password)
     except LiumTwoFactorRequired as challenge:
-        code = code_reader(totp_code_stdin)(SECOND_STEP_PROMPT)
+        try:
+            code = code_reader(totp_code_stdin)(SECOND_STEP_PROMPT)
+        except click.UsageError as error:
+            raise CliFailure("invalid_arguments", error.format_message(), EXIT_CONFIGURATION_ERROR) from None
         token = None
         if code:
             try:

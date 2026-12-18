@@ -6,6 +6,7 @@ provider portal login and provider config set-email.
 
 import io
 import json
+from unittest.mock import Mock
 
 import pytest
 import responses
@@ -59,18 +60,6 @@ def test_signup_takes_no_code_as_a_command_line_value(monkeypatch, stored_config
     assert sent == []
 
 
-def test_signup_missing_stdin_code_does_not_open_browser(monkeypatch, stored_config, ssh_setup_ok):
-    sent = _signup_server(monkeypatch)
-    monkeypatch.setattr(signup_actions, "_browser_second_step", lambda *_: pytest.fail("unexpected browser"))
-
-    result = CliRunner().invoke(cli, ["signup", "--email", "ada@example.com", "--totp-code-stdin"], input="")
-
-    assert result.exit_code != 0
-    assert "expected a line on stdin" in result.output
-    assert "/auth/login-totp" not in [path for path, _ in sent]
-    assert "api.api_key" not in stored_config
-
-
 def test_signup_enter_at_hidden_prompt_uses_browser(monkeypatch, stored_config, ssh_setup_ok):
     sent = _signup_server(monkeypatch)
     monkeypatch.setattr("lium.cli.second_factor.is_interactive", lambda: True)
@@ -88,7 +77,8 @@ def test_signup_enter_at_hidden_prompt_uses_browser(monkeypatch, stored_config, 
     assert "/auth/login-totp" not in [path for path, _ in sent]
 
 
-def test_signup_blank_lines_choose_browser_for_both_sign_ins(monkeypatch, stored_config, ssh_setup_ok):
+@pytest.mark.parametrize("lines", ["", "\n\n", "123456\n"])
+def test_signup_stdin_sign_in(monkeypatch, stored_config, ssh_setup_ok, lines):
     billing = {"id": "k-1", "key": "sk_billing", "scopes": ["billing"]}
     sent = _signup_server(monkeypatch, keys=[(200, billing)])
     browser = []
@@ -98,24 +88,22 @@ def test_signup_blank_lines_choose_browser_for_both_sign_ins(monkeypatch, stored
         return "jwt-token", None
 
     monkeypatch.setattr(signup_actions, "_browser_second_step", confirm)
-    result = CliRunner().invoke(
-        cli, ["signup", "--email", "ada@example.com", "--billing-key", "--totp-code-stdin"], input="\n\n"
-    )
-
-    assert result.exit_code == 0, result.output
-    assert browser == [CHALLENGE["mfa_token"]] * 2
-    assert "/auth/login-totp" not in [path for path, _ in sent]
-    assert stored_config["api.billing_api_key"] == "sk_billing"
-
-
-def test_signup_reads_the_sign_in_code_from_stdin(monkeypatch, stored_config, ssh_setup_ok):
-    sent = _signup_server(monkeypatch)
-
-    result = CliRunner().invoke(cli, ["signup", "--email", "ada@example.com", "--totp-code-stdin"], input="123456\n")
-
-    assert result.exit_code == 0, result.output
-    assert stored_config["api.api_key"] == "sk_minted"
-    assert ("/auth/login-totp", {"mfa_token": "mfa.fixture.token", "code": "123456"}) in sent
+    args = ["signup", "--email", "ada@example.com", "--totp-code-stdin"]
+    if lines == "\n\n":
+        args.append("--billing-key")
+    result = CliRunner().invoke(cli, args, input=lines)
+    assert browser == [CHALLENGE["mfa_token"]] * (2 if lines == "\n\n" else 0)
+    codes = [body for path, body in sent if path == "/auth/login-totp"]
+    if not lines:
+        assert result.exit_code != 0 and "expected a line on stdin" in result.output
+        assert not codes and "api.api_key" not in stored_config
+    else:
+        assert result.exit_code == 0, result.output
+        assert stored_config["api.api_key"] == "sk_minted"
+        if lines.strip():
+            assert codes == [{"mfa_token": "mfa.fixture.token", "code": "123456"}]
+        else:
+            assert not codes and stored_config["api.billing_api_key"] == "sk_billing"
 
 
 # ------------------------------------------------------------------------------------------------- billing retry
@@ -222,9 +210,8 @@ def test_portal_login_reads_the_code_from_stdin(monkeypatch):
     ["portal", "login", "--email", "a@b.co"],
     ["--hotkey", "hk1", "-y", "config", "set-email", "a@b.co"],
 ])
-def test_provider_terminal_stdin_refusal_is_json(monkeypatch, args):
+def test_provider_code_input_failure_is_json(monkeypatch, args, input_failure):
     monkeypatch.setenv("LIUM_PROVIDER_PASSWORD", "pw")
-    monkeypatch.setattr("lium.cli.second_factor.stdin_is_terminal", lambda: True)
     monkeypatch.setattr(ProviderClient, "login_email", lambda self, email, password: self.sign_in_code())
     monkeypatch.setattr(ProviderClient, "set_email", lambda self, email: self.totp_code())
 
@@ -235,7 +222,7 @@ def test_provider_terminal_stdin_refusal_is_json(monkeypatch, args):
     assert payload["ok"] is False
     assert payload["error"]["code"] == "input.arg_invalid"
     assert payload["error"]["exit_code"] == result.exit_code
-    assert "Redirect input" in payload["error"]["message"]
+    assert input_failure in payload["error"]["message"]
     assert result.stderr == ""
 
 
@@ -313,9 +300,8 @@ def test_token_login_rejects_code_stdin_before_prompt(monkeypatch, json_mode):
 
 
 @pytest.mark.parametrize("billing", [False, True])
-def test_signup_terminal_code_input_preserves_recovery(monkeypatch, stored_config, ssh_setup_ok, billing):
+def test_signup_code_input_failure_preserves_recovery(monkeypatch, stored_config, ssh_setup_ok, billing, input_failure):
     _signup_server(monkeypatch, keys=[(400, asks_for_a_code())], challenge=not billing)
-    monkeypatch.setattr("lium.cli.second_factor.stdin_is_terminal", lambda: True)
     args = ["signup", "--email", "ada@example.com", "--json", "--totp-code-stdin"]
     if billing:
         args.append("--billing-key")
@@ -327,10 +313,10 @@ def test_signup_terminal_code_input_preserves_recovery(monkeypatch, stored_confi
         assert payload["api_key"] == "sk_minted"
         assert payload["password"]
         assert payload["billing_key_configured"] is False
-        assert "Redirect input" in payload["billing_key_error"]
+        assert input_failure in payload["billing_key_error"]
     else:
         assert payload["error"]["code"] == "signup_failed"
-        assert "Redirect input" in payload["error"]["message"]
+        assert input_failure in payload["error"]["message"]
         assert payload["data"]["password"]
 
 
@@ -346,3 +332,26 @@ def test_provider_unacknowledged_persona_preserves_code_input(monkeypatch):
     error = json.loads(result.stdout)["error"]
     assert error["code"] == "input.arg_invalid"
     assert "--yes" in error["hint"]
+
+
+@pytest.fixture(params=["terminal", "io", "decode"])
+def input_failure(monkeypatch, request):
+    terminal = request.param == "terminal"
+    monkeypatch.setattr("lium.cli.second_factor.stdin_is_terminal", lambda: terminal)
+    if not terminal:
+        stream = Mock()
+        stream.stdin.readline.side_effect = (OSError if request.param == "io" else UnicodeError)("private input")
+        monkeypatch.setattr("lium.cli.second_factor.sys", stream)
+    return "Redirect input" if terminal else "Could not read"
+
+
+@responses.activate
+def test_workspace_code_input_failure_is_json(home, monkeypatch, input_failure):
+    monkeypatch.setenv("LIUM_OUTPUT", "json")
+    responses.add(responses.POST, f"{API}/users/login", json=MFA_CHALLENGE)
+    result = run("workspaces", "login", "--email", "ana@example.com", "--password-stdin", "--totp-code-stdin",
+                 input="pw\n")
+    error = json.loads(result.stderr)["error"]
+    assert result.exit_code != 0 and error["code"] == "invalid_arguments"
+    assert input_failure in error["message"] and "private input" not in result.output
+    assert len(responses.calls) == 1
