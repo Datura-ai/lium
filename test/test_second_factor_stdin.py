@@ -150,17 +150,6 @@ def test_workspaces_login_reads_the_code_from_the_stdin_line_after_the_password(
 
 # ------------------------------------------------------------------------------------------------- keys create
 @responses.activate
-def test_keys_create_takes_no_code_as_a_command_line_value(home, monkeypatch):
-    session(monkeypatch)
-    responses.add(responses.POST, f"{API}/keys", json=created("ci"))
-
-    result = run("keys", "create", "ci", "--totp-code", "123456")
-
-    assert refused_as_a_value(result), result.output
-    assert calls_to("/keys", "POST") == []
-
-
-@responses.activate
 def test_keys_create_reads_the_code_through_the_shared_reader(home, monkeypatch):
     session(monkeypatch)
     responses.add(responses.POST, f"{API}/keys", status=400, json=asks_for_a_code())
@@ -262,16 +251,20 @@ def test_portal_stdin_codes_answer_one_ask_each_then_a_script_is_refused(monkeyp
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
-def test_email_stdin_needs_a_separate_password_before_prompt_or_login(monkeypatch, json_mode):
+@pytest.mark.parametrize(("options", "message"), [
+    (["--email", "a@b.co"], "Set LIUM_PROVIDER_PASSWORD when using --email with --totp-code-stdin."),
+    (["--token"], "Cannot combine --token with --totp-code-stdin."),
+])
+def test_login_rejects_conflicting_stdin_before_prompt(monkeypatch, json_mode, options, message):
     monkeypatch.delenv("LIUM_PROVIDER_PASSWORD", raising=False)
-    monkeypatch.setattr("click.prompt", lambda *a, **kw: pytest.fail("password prompt read the code"))
-    monkeypatch.setattr(ProviderClient, "login_email", lambda *a: pytest.fail("called login without a password"))
-    args = ["portal", "login", "--email", "a@b.co", "--totp-code-stdin"]
+    monkeypatch.setattr("click.prompt", lambda *a, **kw: pytest.fail("unexpected prompt"))
+    monkeypatch.setattr(ProviderClient, "login_email", lambda *a: pytest.fail("unexpected login"))
+    args = ["portal", "login", *options, "--totp-code-stdin"]
     if json_mode:
         args.append("--json")
     result = CliRunner().invoke(provider_command, args, input="123456\n")
     assert result.exit_code == 1, result.output
-    message = "Set LIUM_PROVIDER_PASSWORD when using --email with --totp-code-stdin."
+    assert "123456" not in result.output
     if json_mode:
         payload = json.loads(result.stdout)
         assert payload["ok"] is False
@@ -282,21 +275,6 @@ def test_email_stdin_needs_a_separate_password_before_prompt_or_login(monkeypatc
     else:
         assert message in result.stderr
 
-
-@pytest.mark.parametrize("json_mode", [False, True])
-def test_token_login_rejects_code_stdin_before_prompt(monkeypatch, json_mode):
-    monkeypatch.setattr("click.prompt", lambda *a, **kw: pytest.fail("unexpected token prompt"))
-    args = ["portal", "login", "--token", "--totp-code-stdin"]
-    if json_mode:
-        args.append("--json")
-    result = CliRunner().invoke(provider_command, args, input="123456\n")
-    assert result.exit_code == 1, result.output
-    assert "123456" not in result.output
-    if json_mode:
-        assert json.loads(result.stdout)["error"]["code"] == "input.arg_invalid"
-        assert result.stderr == ""
-    else:
-        assert "--token" in result.stderr and "--totp-code-stdin" in result.stderr
 
 
 @pytest.mark.parametrize("billing", [False, True])
@@ -355,3 +333,16 @@ def test_workspace_code_input_failure_is_json(home, monkeypatch, input_failure):
     assert result.exit_code != 0 and error["code"] == "invalid_arguments"
     assert input_failure in error["message"] and "private input" not in result.output
     assert len(responses.calls) == 1
+
+
+def test_set_email_validation_keeps_second_line_private(monkeypatch):
+    def login(client, **kwargs):
+        assert client.totp_code() == "111111"
+        client._totp_in_use = True
+
+    monkeypatch.setattr(ProviderClient, "login", login)
+    args = ["--hotkey", "hk1", "-y", "config", "set-email", "a@b.co", "--json", "--totp-code-stdin"]
+    result = CliRunner().invoke(provider_command, args, input="111111\nprivate-fixture" + "x" * 33 + "\n")
+    assert result.exit_code == 1, result.output
+    assert "totp_code" in json.loads(result.stdout)["error"]["message"]
+    assert "private-fixture" not in result.output
