@@ -14,7 +14,7 @@ import re
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from lium.provider.errors import PORTS_INVALID, ProviderError
 
@@ -189,6 +189,8 @@ class SetEmailPayload(BaseModel):
 
     Light syntactic check; the portal performs full RFC-5322 validation.
     """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     email: str = Field(
         min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"

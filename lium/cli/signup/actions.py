@@ -8,12 +8,11 @@ import string
 from datetime import datetime, timezone
 from urllib.parse import quote
 
+import click
 import requests
 
 from lium.cli.actions import ActionResult
-from lium.cli.code_prompt import hidden_code
 from lium.cli.init.auth import SECOND_STEP_PROMPT, confirm_in_browser
-from lium.cli.interactive import is_interactive
 from lium.cli.settings import config
 from lium.sdk.exceptions import LiumError
 from lium.sdk.utils import request_same_origin
@@ -125,33 +124,22 @@ def refuse_if_key_configured() -> ActionResult | None:
     )
 
 
-def totp_code_source(totp_code: str | None = None):
-    """Codes for a sign-in that asks for one (lium#370's rule): ``--totp-code`` answers the first ask,
-    a terminal is asked after that (Enter: confirm in a browser instead), and without one nothing is
-    asked (``None``, which also goes to the browser page). ``prompt_only`` (the new key's code, DAH-8086) skips
-    ``--totp-code``: that code answers the sign-in only, and a key's code never comes from the command line."""
-    given = [totp_code] if totp_code else []
-
-    def ask(prompt: str = SECOND_STEP_PROMPT, prompt_only: bool = False) -> str | None:
-        if given and not prompt_only:
-            return given.pop()
-        if not is_interactive():
-            return None
-        return hidden_code(prompt)
-
-    return ask
-
-
 def _signed_in(body: dict, ask_code) -> tuple[str | None, str | None]:
     """The session token of a login answer, finishing a two-factor challenge (DAH-5906) with a code, or with
-    the browser page (passkey or code, DAH-7580) when there is no code or the account has passkeys only."""
+    the browser page (passkey or code, DAH-7580). Signup distinguishes missing redirected input (None)
+    from the browser fallback (an empty string, a blank line or Enter at the hidden prompt)."""
     if not body.get("mfa_required"):
         token = body.get("token")
         return (token, None) if token else (None, "login returned no session token")
     if ask_code is None:
-        return None, "the account asks for a two-factor code: pass --totp-code <code>, or run it in a terminal"
-    code = ask_code()
-    if not code:
+        return None, "the account asks for a two-factor code: pass --totp-code-stdin and send it on stdin, or run it in a terminal"
+    try:
+        code = ask_code(SECOND_STEP_PROMPT)
+    except click.UsageError as exc:
+        return None, exc.format_message()
+    if code is None:
+        return None, "--totp-code-stdin expected a line on stdin (a code or a blank line for browser confirmation)"
+    if code == "":
         return _browser_second_step(body.get("mfa_token"))
     try:
         response = request_same_origin(
@@ -465,10 +453,16 @@ class MintBillingKeyAction:
             asked = _two_factor_detail(key_response) if key_response.status_code == 400 else None
             if asked:
                 # DAH-8086: two-factor on, so the server wants a code before it mints; sent only now, as an older
-                # server refuses the field. The sign-in's code is spent: ask_code prompts for the next one.
-                code = self.ask_code(KEY_CODE_PROMPT, prompt_only=True) if self.ask_code else None
+                # server refuses the field. The sign-in's code is spent: ask_code reads the next one.
+                try:
+                    code = self.ask_code(KEY_CODE_PROMPT) if self.ask_code else None
+                except click.UsageError as exc:
+                    return ActionResult(ok=False, data={}, error=exc.format_message())
                 if not code:
-                    return ActionResult(ok=False, data={}, error=f"{asked} Run it in a terminal to be asked for a code.")
+                    return ActionResult(
+                        ok=False, data={},
+                        error=f"{asked} Run it in a terminal to be asked for a code, or pass --totp-code-stdin.",
+                    )
                 key_response = mint({**request, "totp_code": code})
         except (requests.RequestException, LiumError) as e:
             return ActionResult(ok=False, data={}, error=f"billing key request failed: {e}")

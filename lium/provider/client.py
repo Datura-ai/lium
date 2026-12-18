@@ -250,8 +250,8 @@ class ProviderClient:
         ask = self.sign_in_code or self.totp_code
         if ask is None and self.confirm_in_browser is None:
             raise ProviderAuthError(
-                "this account has an authenticator app: pass --totp-code, or run "
-                "`lium provider portal login` in a terminal to be asked for the code",
+                "this account has an authenticator app: pass --totp-code-stdin and send the code on stdin, or run "
+                "`lium provider portal login` in a terminal to be asked for it",
                 code=PORTAL_AUTH_TOTP_REQUIRED,
             )
         if not response.mfa_token:

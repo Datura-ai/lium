@@ -1,7 +1,6 @@
 """`lium keys`: API keys of a workspace (session-only on the server: a key cannot mint keys)."""
 
 import json
-import sys
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -10,9 +9,8 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
-from lium.cli import ui
-from lium.cli.code_prompt import hidden_code
-from lium.cli.interactive import is_interactive, noninteractive_reason, stdin_is_terminal
+from lium.cli import second_factor, ui
+from lium.cli.interactive import noninteractive_reason
 from lium.cli.settings import config as settings
 from lium.cli.utils import CliFailure, EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, format_date, handle_errors
 from lium.cli.workspaces.command import require_session, section_for, target_workspace, workspace_client
@@ -182,11 +180,7 @@ def keys_list_command(workspace: Optional[str], json_output: bool):
 )
 @click.option("--workspace", "-w", default=None, help="Workspace name or id the key is bound to (default: current)")
 @click.option("--save", is_flag=True, help="Keep the key in ~/.lium/config.ini for `--workspace <name>`")
-@click.option(
-    "--totp-code-stdin", "totp_code_stdin", is_flag=True,
-    help="When the server asks for a two-factor code, read it (authenticator or recovery code) as one line from "
-         "stdin instead of a hidden terminal prompt; stdin is read only if the server asks",
-)
+@second_factor.totp_code_stdin_option
 @click.option("--json", "json_output", is_flag=True, help="Machine-readable output")
 @handle_errors
 def keys_create_command(
@@ -272,14 +266,20 @@ def keys_create_command(
     # the code goes only on the retry the server asked for: a server before DAH-8086 refuses the field (422)
     try:
         key = create()
-    except LiumSecondFactorRequired as second_factor:
+    except LiumSecondFactorRequired as needs_code:
         try:
-            code = _stdin_code(str(second_factor)) if totp_code_stdin else _ask_second_factor(str(second_factor))
+            code = second_factor.code_reader(totp_code_stdin)(SECOND_FACTOR_PROMPT)
+            answer = _given(code, str(needs_code))
+        except click.UsageError as error:
+            raise CliFailure(
+                "second_factor_required", str(error), EXIT_CONFIGURATION_ERROR,
+                data={"request_id": needs_code.request_id} if needs_code.request_id else None,
+            ) from error
         except CliFailure as failure:
-            if second_factor.request_id:
-                failure.data["request_id"] = second_factor.request_id
+            if needs_code.request_id:
+                failure.data["request_id"] = needs_code.request_id
             raise
-        key = create(code)
+        key = create(answer)
     try:
         missing = unrecorded(key, asked)
         if missing and not allow_unbudgeted:
@@ -313,31 +313,15 @@ def keys_create_command(
 SECOND_FACTOR_PROMPT = "Two-factor code (authenticator app or recovery code; not the one you signed in with)"
 
 
-def _ask_second_factor(why: str) -> str:
-    """A code for the server's ask (DAH-8086), from a terminal; refused without one or on an empty answer."""
-    if not is_interactive():
+def _given(code: Optional[str], why: str) -> str:
+    """The code read for the server's ask (DAH-8086); refused without a terminal or stdin, or on an empty answer."""
+    if code is None:
         raise CliFailure(
             "second_factor_required",
             f"{why} Pass --totp-code-stdin and send the code on stdin (no prompt shown because "
             f"{noninteractive_reason()}).",
             EXIT_CONFIGURATION_ERROR,
         )
-    return _given(hidden_code(SECOND_FACTOR_PROMPT), why)
-
-
-def _stdin_code(why: str) -> str:
-    """--totp-code-stdin: one line of stdin, read only after the server asked; the code is never a command-line value."""
-    if stdin_is_terminal():
-        raise CliFailure(
-            "second_factor_required",
-            "Redirect input for --totp-code-stdin or omit the flag to use the hidden prompt.",
-            EXIT_CONFIGURATION_ERROR,
-        )
-    return _given(sys.stdin.readline() if sys.stdin else "", why)
-
-
-def _given(code: str, why: str) -> str:
-    code = code.strip()
     if not code:
         raise CliFailure(
             "second_factor_required",
