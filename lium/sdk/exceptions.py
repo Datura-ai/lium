@@ -12,15 +12,17 @@ class LiumError(Exception):
 
     ``code``, ``hint`` and ``request_id`` come from the API's error envelope
     (``error: {code, message, hint, request_id}``) and the ``X-Request-Id``
-    header; all three are ``None`` when the server did not send them.
+    header; all three are ``None`` when the server did not send them. ``data`` is the error body's structured
+    fields on a plain API error, such as validation details, or ``{}`` when none were sent.
     """
 
     def __init__(self, message: str = "", *, code: str | None = None, hint: str | None = None,
-                 request_id: str | None = None) -> None:
+                 request_id: str | None = None, data: dict | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.hint = hint
         self.request_id = request_id
+        self.data = data or {}
 
 
 class LiumAuthError(LiumError):
@@ -41,6 +43,17 @@ class LiumTwoFactorRequired(LiumSessionError):
     def __init__(self, mfa_token: str) -> None:
         super().__init__("Two-factor authentication is on: a code from the authenticator app is needed")
         self.mfa_token = mfa_token
+
+
+class LiumSecondFactorRequired(LiumError):
+    """The server asks for a second factor to confirm the call: minting an API key on an account with two-factor
+    on (lium-platform DAH-8086). Send the same call again with ``totp_code``, an authenticator or recovery code;
+    a passkey-only account confirms on lium.io instead. The message is the server's. ``code_sent`` tells a
+    refused code from a missing one."""
+
+    def __init__(self, message: str, *, code_sent: bool = False, **context) -> None:
+        super().__init__(message, **context)
+        self.code_sent = code_sent
 
 
 class LiumRateLimitError(LiumError):

@@ -29,6 +29,7 @@ from lium.sdk import (
     LiumNotFoundError,
     LiumPermissionError,
     LiumRateLimitError,
+    LiumSecondFactorRequired,
     LiumServerError,
     LiumSessionError,
     PodInfo,
@@ -575,6 +576,9 @@ def _classify_sdk_error(error: LiumError) -> tuple[str, int]:
         return "missing_scope", EXIT_PERMISSION_DENIED
     if isinstance(error, LiumPermissionError):
         return "permission_denied", EXIT_PERMISSION_DENIED
+    if isinstance(error, LiumSecondFactorRequired):
+        # DAH-8086: the server asked for (or refused) a two-factor code; the same exit as a missing code
+        return "second_factor_required", EXIT_CONFIGURATION_ERROR
     if isinstance(error, LiumSessionError):
         # a missing/refused browser session (workspaces, keys): same exit 3 as any other
         # refused call, but the hint must name the login, not an API key
@@ -710,7 +714,9 @@ def handle_errors(func):
             # know (API_KEY_BUDGET_EXCEEDED) still gets its class's hint, not the exit family's
             hint = (_gpu_count_hint(str(e)) or e.hint or _HINTS_BY_CODE.get(e.code or "")
                     or default_hint(code, exit_code))
-            fail(e.code or code, str(e), exit_code, _api_error_data(e), hint,
+            # A second-factor challenge has a stable CLI code even when the API labels it a generic 400.
+            public_code = code if isinstance(e, LiumSecondFactorRequired) else (e.code or code)
+            fail(public_code, str(e), exit_code, _api_error_data(e), hint,
                  request_id=e.request_id, prefix="Error: ")
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
             # the API did not answer once the SDK's retries ran out (``ps()`` in every command):

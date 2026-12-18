@@ -1166,7 +1166,7 @@ class Lium:
                 f"API error 409: {_response_error_message(resp)}",
                 gpus=[parse_gpu_outcome(g) for g in data["gpus"]], container_restarted=data.get("container_restarted"), **context,
             )
-        raise LiumError(f"API error {resp.status_code}: {_response_error_message(resp)}", **context)
+        raise LiumError(f"API error {resp.status_code}: {_response_error_message(resp)}", data=_error_data(resp), **context)
 
     def _dict_to_backup_config(self, config_dict: Dict) -> BackupConfig:
         """Convert backup config dict to BackupConfig object."""

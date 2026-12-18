@@ -543,7 +543,7 @@ def test_a_given_code_answers_once_then_a_terminal_is_asked(monkeypatch, stored_
 
     monkeypatch.setattr(signup_actions.requests, "post", fake_post)
     monkeypatch.setattr(signup_actions, "is_interactive", lambda: True)
-    monkeypatch.setattr(signup_actions.click, "prompt", lambda *a, **k: "654321")
+    monkeypatch.setattr("click.prompt", lambda *a, **k: "654321")
     ask = signup_actions.totp_code_source("123456")
 
     for _ in range(2):
@@ -600,7 +600,7 @@ def test_a_passkey_only_account_finishes_the_second_step_in_a_browser(monkeypatc
 def test_enter_at_the_code_prompt_confirms_in_a_browser(monkeypatch, stored_config):
     sent = _browser_step_server(monkeypatch, totp_status=200)
     monkeypatch.setattr(signup_actions, "is_interactive", lambda: True)
-    monkeypatch.setattr(signup_actions.click, "prompt", lambda *a, **k: k.get("default", "654321"))
+    monkeypatch.setattr("click.prompt", lambda *a, **k: k.get("default", "654321"))
 
     result = signup_actions.MintBillingKeyAction(
         email="ada@example.com", password="pw", ask_code=signup_actions.totp_code_source()
