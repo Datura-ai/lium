@@ -20,15 +20,19 @@ totp_code_stdin_option = click.option(
 )
 
 
-def code_reader(from_stdin: bool) -> Callable[..., str | None]:
-    """``ask(prompt)``: the next code, stripped: a line of stdin with ``from_stdin`` ('' at its end), else a hidden
+def code_reader(from_stdin: bool, *, distinguish_eof: bool = False) -> Callable[..., str | None]:
+    """``ask(prompt)``: the next code, stripped: a line of stdin with ``from_stdin`` ('' at EOF by default), else a hidden
     terminal prompt ('' on Enter unless required); ``None`` when there is neither, so the caller says how to give one."""
 
     def ask(prompt: str, *, required: bool = False) -> str | None:
         if from_stdin:
             if stdin_is_terminal():
                 raise click.UsageError("Redirect input for --totp-code-stdin or omit the flag to use the hidden prompt.")
-            return sys.stdin.readline().strip() if sys.stdin else ""
+            line = sys.stdin.readline() if sys.stdin else ""
+            # Signup accepts a blank line as an explicit request for browser confirmation.
+            if distinguish_eof and line == "":
+                return None
+            return line.strip()
         if not is_interactive():
             return None
         return hidden_code(prompt, required=required).strip()

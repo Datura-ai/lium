@@ -58,15 +58,14 @@ def test_signup_takes_no_code_as_a_command_line_value(monkeypatch, stored_config
     assert sent == []
 
 
-@pytest.mark.parametrize("stdin", ["", "  \n"])
-def test_signup_missing_stdin_code_does_not_open_browser(monkeypatch, stored_config, ssh_setup_ok, stdin):
+def test_signup_missing_stdin_code_does_not_open_browser(monkeypatch, stored_config, ssh_setup_ok):
     sent = _signup_server(monkeypatch)
     monkeypatch.setattr(signup_actions, "_browser_second_step", lambda *_: pytest.fail("unexpected browser"))
 
-    result = CliRunner().invoke(cli, ["signup", "--email", "ada@example.com", "--totp-code-stdin"], input=stdin)
+    result = CliRunner().invoke(cli, ["signup", "--email", "ada@example.com", "--totp-code-stdin"], input="")
 
     assert result.exit_code != 0
-    assert "expected a non-empty code on stdin" in result.output
+    assert "expected a line on stdin" in result.output
     assert "/auth/login-totp" not in [path for path, _ in sent]
     assert "api.api_key" not in stored_config
 
@@ -86,6 +85,26 @@ def test_signup_enter_at_hidden_prompt_uses_browser(monkeypatch, stored_config, 
     assert result.exit_code == 0, result.output
     assert browser == [CHALLENGE["mfa_token"]]
     assert "/auth/login-totp" not in [path for path, _ in sent]
+
+
+def test_signup_blank_lines_choose_browser_for_both_sign_ins(monkeypatch, stored_config, ssh_setup_ok):
+    billing = {"id": "k-1", "key": "sk_billing", "scopes": ["billing"]}
+    sent = _signup_server(monkeypatch, keys=[(200, billing)])
+    browser = []
+
+    def confirm(token):
+        browser.append(token)
+        return "jwt-token", None
+
+    monkeypatch.setattr(signup_actions, "_browser_second_step", confirm)
+    result = CliRunner().invoke(
+        cli, ["signup", "--email", "ada@example.com", "--billing-key", "--totp-code-stdin"], input="\n\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert browser == [CHALLENGE["mfa_token"]] * 2
+    assert "/auth/login-totp" not in [path for path, _ in sent]
+    assert stored_config["api.billing_api_key"] == "sk_billing"
 
 
 def test_signup_reads_the_sign_in_code_from_stdin(monkeypatch, stored_config, ssh_setup_ok):
