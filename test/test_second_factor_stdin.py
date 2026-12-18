@@ -244,3 +244,19 @@ def test_email_stdin_needs_a_separate_password_before_prompt_or_login(monkeypatc
         assert result.stderr == ""
     else:
         assert message in result.stderr
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_token_login_rejects_code_stdin_before_prompt(monkeypatch, json_mode):
+    monkeypatch.setattr("click.prompt", lambda *a, **kw: pytest.fail("unexpected token prompt"))
+    args = ["portal", "login", "--token", "--totp-code-stdin"]
+    if json_mode:
+        args.append("--json")
+    result = CliRunner().invoke(provider_command, args, input="123456\n")
+    assert result.exit_code == 1, result.output
+    assert "123456" not in result.output
+    if json_mode:
+        assert json.loads(result.stdout)["error"]["code"] == "input.arg_invalid"
+        assert result.stderr == ""
+    else:
+        assert "--token" in result.stderr and "--totp-code-stdin" in result.stderr

@@ -56,6 +56,13 @@ def login(
     ctx: click.Context, force: bool, totp_code_stdin: bool, no_browser: bool, email: str | None, use_token: bool
 ) -> None:
     opts = (ctx.obj or {}).get("provider_opts") or {}
+    if use_token and totp_code_stdin:
+        ctx.exit(
+            emit_error(
+                ctx,
+                ProviderError("Cannot combine --token with --totp-code-stdin.", code=ARG_INVALID),
+            )
+        )
     if use_token:
         _login_token(ctx, click.prompt("API token", hide_input=True).strip())
         return
