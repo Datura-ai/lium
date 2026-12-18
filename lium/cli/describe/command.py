@@ -6,6 +6,7 @@ import click
 from lium.sdk import Lium
 from lium.cli import ui
 from lium.cli.utils import CliFailure, EXIT_POD_NOT_FOUND, ensure_config, handle_errors, resolve_output_format
+from lium.cli.ps.display import billed_totals
 from . import display
 from .actions import pod_detail, pod_history, resolve_pod
 
@@ -52,7 +53,7 @@ def describe_command(pod_id: str, json_output: bool, output_format: str):
         ui.print(display.build_events_table(manifest))
         return
 
-    manifest = display.build_manifest(pod, pod_detail(lium, pod.id))
+    manifest = display.build_manifest(pod, pod_detail(lium, pod.id), billed_totals(lium, [pod]))
 
     if json_output:
         click.echo(json.dumps(manifest, indent=2, ensure_ascii=False))

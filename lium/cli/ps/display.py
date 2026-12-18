@@ -1,7 +1,7 @@
 """Display formatting logic for ps command."""
 
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 from rich.table import Table
 
 from lium.sdk import PodInfo, pod_ssh_command
@@ -43,19 +43,70 @@ def format_duration(seconds: float) -> str:
     return f"{hours / 24:.1f}d"
 
 
-def _format_cost(created_at: str, price_per_hour: Optional[float]) -> str:
-    """Calculate and format cost based on uptime."""
-    if not created_at or price_per_hour is None:
-        return "—"
+NOT_BILLED_YET = "not_billed_yet"
+STATEMENT_UNAVAILABLE = "statement_unavailable"
 
-    dt_created = _parse_timestamp(created_at)
-    if not dt_created:
-        return "—"
 
-    duration = datetime.now(timezone.utc) - dt_created
-    hours = duration.total_seconds() / 3600
-    cost = hours * price_per_hour
-    return f"${cost:.2f}"
+def billed_totals(lium, pods: List[PodInfo]) -> Optional[Dict[str, Optional[float]]]:
+    """``{pod_id: total}`` the ledger debited: one ``GET /billing/statement`` for every pod listed, else each pod's
+    own ``GET /pods/{id}/statement``. A pod absent from the map has no charge yet; None (the map, or one pod's
+    value) means its charges could not be read.
+
+    Uptime x price is not spend: hours a pod is billed at 0 (its node unavailable) cost nothing.
+    """
+    if not pods:
+        return {}
+    days = [dt for dt in (_parse_timestamp(p.created_at) for p in pods if p.created_at) if dt]
+    try:
+        statement = lium.billing_statement(
+            start_day=min(days).astimezone(timezone.utc).strftime("%Y-%m-%d") if days else None,
+            end_day=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        )
+    except Exception:  # noqa: BLE001 - a key without account-wide `read` (a team read key: 403) can read each pod
+        return _individual_totals(lium, pods)
+    return {
+        str(row["pod_id"]): float(row["total"])
+        for row in statement.get("pods") or []
+        if isinstance(row, dict) and row.get("pod_id") is not None and row.get("total") is not None
+    }
+
+
+def _individual_totals(lium, pods: List[PodInfo]) -> Dict[str, Optional[float]]:
+    totals: Dict[str, Optional[float]] = {}
+    for pod in pods:
+        try:
+            statement = lium.pod_statement(pod.id)
+            total = float(statement["total"])
+        except Exception:  # noqa: BLE001 - this pod's charges are unreadable: its estimate says so
+            totals[pod.id] = None
+            continue
+        # The account statement omits unbilled pods. The per-pod endpoint sums an empty ledger to zero.
+        # A real ledger row can also cost zero, for example while the node is unavailable.
+        if total == 0 and statement.get("days") == []:
+            continue
+        totals[pod.id] = total
+    return totals
+
+
+def estimate_reason(pod: PodInfo, billed: Optional[Dict[str, Optional[float]]]) -> Optional[str]:
+    """None when Spent is the billed total; else why it is the uptime estimate."""
+    if billed is None or (pod.id in billed and billed[pod.id] is None):
+        return STATEMENT_UNAVAILABLE
+    return None if pod.id in billed else NOT_BILLED_YET
+
+
+def pod_spent(pod: PodInfo, billed: Optional[Dict[str, Optional[float]]]) -> Tuple[Optional[float], bool]:
+    """``(usd, estimated)``: the statement's total for the pod, else uptime x price flagged as an estimate."""
+    if estimate_reason(pod, billed) is None:
+        return round(billed[pod.id], 2), False
+    return _spent_usd(pod.created_at, pod.executor.price_per_hour if pod.executor else None), True
+
+
+def _format_cost(spent: Optional[float], estimated: bool) -> str:
+    """``$3.20`` billed, ``~$3.20`` an uptime estimate."""
+    if spent is None:
+        return "—"
+    return f"{'~' if estimated else ''}${spent:.2f}"
 
 
 def _spend_cap_usd(created_at: str, removal_scheduled_at: Optional[str], price_per_hour: Optional[float]) -> Optional[float]:
@@ -69,10 +120,10 @@ def _spend_cap_usd(created_at: str, removal_scheduled_at: Optional[str], price_p
     return round((dt_removal - dt_created).total_seconds() / 3600 * price_per_hour, 2)
 
 
-def _format_spent(created_at: str, removal_scheduled_at: Optional[str], price_per_hour: Optional[float]) -> str:
-    """'$3.20' — or '$3.20/$12.50' when a removal is scheduled, spent against the cap."""
-    spent = _format_cost(created_at, price_per_hour)
-    cap = _spend_cap_usd(created_at, removal_scheduled_at, price_per_hour)
+def _format_spent(pod: PodInfo, billed: Optional[Dict[str, float]]) -> str:
+    """'$3.20' — or '$3.20/$12.50' when a removal is scheduled, spent against the cap; '~' marks an estimate."""
+    spent = _format_cost(*pod_spent(pod, billed))
+    cap = _spend_cap_usd(pod.created_at, pod.removal_scheduled_at, pod.executor.price_per_hour if pod.executor else None)
     return f"{spent}/${cap:.2f}" if cap is not None and spent != "—" else spent
 
 
@@ -123,14 +174,15 @@ def pending_eta_lines(pods: List[PodInfo]) -> List[str]:
     return lines
 
 
-def compact_pod(pod: PodInfo, index: Optional[int] = None) -> dict:
+def compact_pod(pod: PodInfo, index: Optional[int] = None, billed: Optional[Dict[str, float]] = None) -> dict:
     """Slim, table-equivalent JSON view of a pod.
 
     ``index`` is the 1-based row number in this listing — the number `lium rm 1`
     refers to, sorted or filtered as shown; None for a single-pod lookup
-    (`ps <pod>`), which defines no rows.
+    (`ps <pod>`), which defines no rows. ``billed`` is :func:`billed_totals`.
     """
     executor = pod.executor
+    spent, estimated = pod_spent(pod, billed)
     view = {
         "index": index,
         "id": pod.id,
@@ -142,7 +194,9 @@ def compact_pod(pod: PodInfo, index: Optional[int] = None) -> dict:
         "config": _gpu_config(pod),
         "template": _format_template_name(pod.template) if pod.template else None,
         "price_per_hour": executor.price_per_hour if executor else None,
-        "spent_usd": _spent_usd(pod.created_at, executor.price_per_hour if executor else None),
+        "spent_usd": spent,
+        "spent_estimated": estimated,  # true: uptime x price, not the billed total
+        "spent_estimate_reason": estimate_reason(pod, billed),  # not_billed_yet | statement_unavailable | null
         "spend_cap_usd": _spend_cap_usd(
             pod.created_at, pod.removal_scheduled_at, executor.price_per_hour if executor else None
         ),
@@ -171,7 +225,7 @@ def compact_pod(pod: PodInfo, index: Optional[int] = None) -> dict:
 
 
 def _spent_usd(created_at: str, price_per_hour: Optional[float]) -> Optional[float]:
-    """Numeric counterpart of _format_cost; None when unknown."""
+    """Uptime x price, the estimate shown when the billing statement has no row; None when unknown."""
     if not created_at or price_per_hour is None:
         return None
     dt_created = _parse_timestamp(created_at)
@@ -186,12 +240,14 @@ def format_header(pod_count: int) -> str:
     return f"Pods  ({pod_count} active)"
 
 
-def build_pods_table(pods: List[PodInfo], short: bool = False, show_index: bool = True) -> tuple[Table | None, str]:
+def build_pods_table(
+    pods: List[PodInfo], short: bool = False, show_index: bool = True, billed: Optional[Dict[str, float]] = None
+) -> tuple[Table | None, str]:
     """Build pods table, returns (table, header).
 
     ``show_index`` adds the ``#`` column: the row number other commands accept
     as a pod index. It is off for a single-pod lookup (`ps <pod>`), which
-    defines no rows.
+    defines no rows. ``billed`` is :func:`billed_totals`.
     """
 
     if not pods:
@@ -213,8 +269,7 @@ def build_pods_table(pods: List[PodInfo], short: bool = False, show_index: bool 
         return max(map(len, cells), default=1)
 
     prices = [f"${pod.executor.price_per_hour:.2f}" if pod.executor else "—" for pod in pods]
-    spent = [_format_spent(pod.created_at, pod.removal_scheduled_at, pod.executor.price_per_hour if pod.executor else None)
-             for pod in pods]
+    spent = [_format_spent(pod, billed) for pod in pods]
     uptimes = [_format_uptime(pod.created_at) for pod in pods]
 
     # Add columns
@@ -237,11 +292,9 @@ def build_pods_table(pods: List[PodInfo], short: bool = False, show_index: bool 
         if executor:
             config = _gpu_config(pod)
             price_str = f"${executor.price_per_hour:.2f}"
-            price_per_hour = executor.price_per_hour
         else:
             config = "—"
             price_str = "—"
-            price_per_hour = None
 
         status_color = console.pod_status_color(pod.status)
         status_text = f"[{status_color}]{pod.status.upper()}[/]"

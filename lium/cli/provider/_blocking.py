@@ -76,7 +76,7 @@ _ALIASES = {
     "no_unrented_capacity": "no_unrented_capacity_for_gpu_count",
 }
 
-# The validator's ``get_min_driver_multiplier``: the lowest driver that earns idle pay.
+# The validators' network minimum: only for a driver reason without ``required_nvidia_driver_version`` (older validators).
 MIN_NVIDIA_DRIVER = "580.65.06"
 
 # What the fix of each idle-pay code needs from whoever runs it, the values the portal's catalog serves
@@ -170,8 +170,9 @@ def _idle_pay_entry(code: str, context: Mapping[str, Any], message: str | None, 
     node = node_id or "<id>"
     title, measured, required, fix = message or code, None, None, message or code
     if code == "nvidia_driver_below_minimum":
-        minimum = MIN_NVIDIA_DRIVER
-        title = "NVIDIA driver below the network minimum"
+        # the version the validator held the node to (its branch's floor); a reason from an older validator has none
+        minimum = ctx.get("required_nvidia_driver_version") or MIN_NVIDIA_DRIVER
+        title = "NVIDIA driver below the minimum for its branch"
         measured = ctx.get("nvidia_driver_version")
         required = f"{minimum} or newer"
         fix = (

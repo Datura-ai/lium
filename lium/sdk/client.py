@@ -77,6 +77,8 @@ from .models import (
     ExecutorInfo,
     GpuClockOutcome,
     GpuClockResult,
+    GpuResetOutcome,
+    GpuResetResult,
     GpuStats,
     JobQuote,
     PodInfo,
@@ -95,6 +97,7 @@ from .utils import (
     parse_api_timestamp,
     request_same_origin,
     spend_cap_deadline,
+    TRANSIENT_ERRORS,
     with_retry,
 )
 from .api_keys import ApiKeysClient
@@ -641,6 +644,13 @@ def budget_error(detail: str, key: Optional[str] = None, **context: Optional[str
     )
 
 
+def _gpu_reset_outcome(gpu: Dict[str, Any]) -> GpuResetOutcome:
+    return GpuResetOutcome(
+        index=int(gpu.get("index", -1)), uuid=gpu.get("uuid") or "", result=gpu.get("result") or "",
+        detail=gpu.get("detail"),
+    )
+
+
 def _gpu_clock_outcome(gpu: Dict[str, Any]) -> GpuClockOutcome:
     return GpuClockOutcome(
         index=int(gpu.get("index", -1)), uuid=gpu.get("uuid") or "", result=gpu.get("result") or "",
@@ -649,7 +659,38 @@ def _gpu_clock_outcome(gpu: Dict[str, Any]) -> GpuClockOutcome:
     )
 
 
+GPU_RESET_POLL_SECONDS = 3
+GPU_RESET_POLL_TIMEOUT_SECONDS = 30
+# the server keeps a reset's state for 1 h (then the poll answers 404); a server unanswered that long has lost it
+GPU_RESET_SERVER_KEEPS_SECONDS = 3600
+GPU_RESET_MAY_STILL_RUN = "The reset may still finish; check the pod's GPUs (nvidia-smi) before you reset again"
 GPU_CLOCKS_MAY_HAVE_CHANGED = "The clocks may already have changed; check them in the pod (nvidia-smi -q -d CLOCK) before you try again"
+
+
+def _gpu_reset_result(pod: PodInfo, body: Dict[str, Any]) -> GpuResetResult:
+    """The final GPU reset answer as the result, or its error. An old backend's 200 has no ``status``."""
+    status = body.get("status") or ("failed" if body.get("ok") is False else "done")
+    error = body.get("error") or {}
+    gpus = [_gpu_reset_outcome(g) for g in body.get("gpus") or []]
+    if status == "timeout":
+        raise LiumServerError(
+            f"GPU reset: {error.get('message') or 'no answer in time'}",
+            code=error.get("code") or "gpu_reset_unavailable", hint=GPU_RESET_MAY_STILL_RUN,
+        )
+    if status == "failed":
+        message = f"GPU reset failed: {error.get('message') or 'the GPUs could not be reset'}"
+        code = error.get("code") or "reset_not_supported"
+        if gpus:
+            raise LiumGpuOperationError(
+                message, gpus=gpus, container_restarted=body.get("container_restarted"), code=code,
+            )
+        raise LiumError(message, code=code)
+    return GpuResetResult(
+        pod_id=str(body.get("pod_id", pod.id)),
+        ok=bool(body.get("ok")),
+        container_restarted=bool(body.get("container_restarted")),
+        gpus=gpus,
+    )
 
 
 def _error_data(response: requests.Response) -> Dict[str, Any]:
@@ -744,6 +785,20 @@ def _secure_available_gpu_count(row: Dict[str, Any]) -> Optional[int]:
     if row.get("tier") != "secure" or not row.get("spot_offer_only") or not held:
         return free
     return (free or 0) + held
+
+
+def _pull_progress(row: Dict[str, Any]) -> Optional[str]:
+    """Keep only the validator's numeric progress, never the image name or arbitrary log text."""
+    progress = row.get("create_progress")
+    if row.get("phase") != "pulling image" or not isinstance(progress, dict) or progress.get("stage") != row["phase"]:
+        return None
+    message = progress.get("message")
+    if not isinstance(message, str):
+        return None
+    match = re.fullmatch(
+        r"Pulling docker image .+: ([0-9]+ of [0-9]+ layers done, [0-9]+\.[0-9]+ GB downloaded)", message
+    )
+    return match.group(1) if match else None
 
 
 def _pod_gpu_count(row: Dict[str, Any]) -> Optional[int]:
@@ -1031,7 +1086,7 @@ class Lium:
         endpoint: str,
         base_url: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
-        parse_gpu_outcome: Callable[[Dict[str, Any]], Any] = _gpu_clock_outcome,
+        parse_gpu_outcome: Callable[[Dict[str, Any]], Any] = _gpu_reset_outcome,
         **kwargs,
     ) -> requests.Response:
         url = f"{base_url or self.config.base_url}/{endpoint.lstrip('/')}"
@@ -1059,7 +1114,7 @@ class Lium:
 
     @staticmethod
     def _raise_for_status(
-        resp: requests.Response, key: str = "", parse_gpu_outcome: Callable[[Dict[str, Any]], Any] = _gpu_clock_outcome,
+        resp: requests.Response, key: str = "", parse_gpu_outcome: Callable[[Dict[str, Any]], Any] = _gpu_reset_outcome,
     ) -> None:
         """Map a non-2xx response to the SDK exception for its status.
 
@@ -1105,11 +1160,11 @@ class Lium:
             raise LiumServerError(f"Server error: {resp.status_code}", **context)
         data = _error_data(resp) if resp.status_code == 409 else {}
         if data.get("gpus"):
-            # a GPU operation ran and failed: keep each GPU's outcome for the caller;
+            # a GPU operation ran and failed (a GPU, or the container restart): keep each GPU's outcome (and container state) for the caller;
             # a precheck refusal (``gpus: []``) stays a plain LiumError
             raise LiumGpuOperationError(
                 f"API error 409: {_response_error_message(resp)}",
-                gpus=[parse_gpu_outcome(g) for g in data["gpus"]], **context,
+                gpus=[parse_gpu_outcome(g) for g in data["gpus"]], container_restarted=data.get("container_restarted"), **context,
             )
         raise LiumError(f"API error {resp.status_code}: {_response_error_message(resp)}", data=_error_data(resp), **context)
 
@@ -1513,9 +1568,13 @@ class Lium:
                 still rented but gets no backup, and the result's ``backup_notice`` says so: check
                 it. ``False`` turns the backup off for this pod.
             expected_intro_price_per_gpu_hour: The node's intro price per GPU-hour
-                (:attr:`ExecutorInfo.intro_price_per_gpu`) shown to the renter. The API then refuses
-                the rent with a 409 ``price_changed`` :class:`LiumError` instead of renting at the
-                full price when the intro no longer applies or rose.
+                (:attr:`ExecutorInfo.intro_price_per_gpu`) shown to the renter. The quote is checked
+                only on the billing account's first rental of that node (rentals by the account that
+                pays, a team's shared account included, count). The API then refuses the rent with a
+                409 ``price_changed`` :class:`LiumError` instead of renting at the full price when the
+                intro no longer applies or rose by more than one cent per GPU-hour; a rise of exactly
+                one cent is accepted. On a repeat rental of the node the quote is not checked and the
+                rent starts at the regular ``price_per_gpu``.
 
         Returns:
             Pod metadata as returned by the rent API (id, name, status, ssh command,
@@ -2709,6 +2768,7 @@ class Lium:
                 estimated_ready_seconds=d.get("estimated_ready_seconds"),
                 eta_basis=d.get("eta_basis"),
                 phase=d.get("phase"),
+                pull_progress=_pull_progress(d),
                 gpu_count=pod_gpu_count,
                 workspace_id=d.get("workspace_id"),
                 cluster_id=d.get("cluster_id"),
@@ -2752,6 +2812,13 @@ class Lium:
             return {"start_day": start_day, "end_day": end_day, "total": 0.0, "pods": []}
         pods = data.get("pods")
         return {**data, "pods": pods if isinstance(pods, list) else []}
+
+    def pod_statement(self, pod_id: str) -> Dict[str, Any]:
+        """One pod's charges from the billing ledger (``GET /pods/{id}/statement``): ``total`` is what was debited,
+        ``days`` the ledger rows. Readable by any key that may read the pod, unlike :meth:`billing_statement`,
+        which needs account-wide ``read`` (a team read key gets 403 there)."""
+        data = self._request("GET", f"/pods/{pod_id}/statement").json()
+        return data if isinstance(data, dict) else {}
 
     def pod_feedback(
         self, pod: PodInfo, text: str = "", rating: Optional[int] = None, reason: Optional[str] = None
@@ -2832,6 +2899,76 @@ class Lium:
         forget_host_key(pod)
         self._release_ssh(pod)
         return result
+
+    def reset_gpu(
+        self,
+        pod: PodInfo,
+        gpu_indices: Optional[List[int]] = None,
+        on_progress: Optional[Callable[[float], None]] = None,
+    ) -> GpuResetResult:
+        """Reset a pod's hung GPUs: stops the container, resets the GPUs, starts it again.
+
+        Every process in the pod is stopped, even when one GPU is named; files are kept and the
+        SSH host key stays. ``POST /pods/{id}/reset-gpu`` starts the reset (202 with a ``request_id``),
+        then ``GET /pods/{id}/reset-gpu/{request_id}`` is polled until the server gives a final status; a reset
+        takes 1 to 2 minutes. There is no client-side limit on a running reset: the server ends it on the GPU
+        host's answer, when the host disconnects, or, on a server with a fixed reset time limit, when that limit
+        is reached while the reset may still run.
+
+        Args:
+            pod: Pod whose GPUs to reset.
+            gpu_indices: Pod GPU indices as ``nvidia-smi`` numbers them inside the pod; ``None`` resets all.
+            on_progress: Called with the seconds since the start before each poll.
+
+        Returns:
+            :class:`GpuResetResult`, one :class:`GpuResetOutcome` per GPU.
+
+        Raises:
+            LiumGpuOperationError: the reset operation failed and returned per-GPU outcomes. Inspect ``gpus`` and
+                ``container_restarted``; the container can fail to restart even when every GPU reset succeeds.
+            LiumError: refusals with the API's ``code`` (``invalid_gpu_index``, ``mig_enabled``, ...).
+            LiumServerError: ``gpu_reset_unavailable`` (the request was not sent, the GPU host disconnected
+                before answering, or a server with a fixed reset time limit reached it while the reset still runs)
+                or ``gpu_reset_timeout`` (the connection was lost while the reset was sent, or the server did not
+                answer a poll for an hour); after both the reset may still finish.
+        """
+        started = time.monotonic()
+        try:
+            # sent once: a 429 is the 1/min limit and a second reset must not follow a lost answer;
+            # an old backend answers 200 with the result after up to 50 s, past the 30 s default timeout
+            try:
+                body = self._request(
+                    "POST", f"/pods/{pod.id}/reset-gpu", json={"gpu_indices": gpu_indices}, retry=False, timeout=120,
+                ).json()
+            except requests.RequestException as e:
+                raise LiumServerError(
+                    f"GPU reset: no answer from the server ({e})", code="gpu_reset_timeout", hint=GPU_RESET_MAY_STILL_RUN,
+                ) from e
+            request_id = body.get("request_id")
+            answered = time.monotonic()
+            while body.get("status") == "running":
+                if on_progress:
+                    on_progress(time.monotonic() - started)
+                time.sleep(GPU_RESET_POLL_SECONDS)
+                if time.monotonic() - answered > GPU_RESET_SERVER_KEEPS_SECONDS:
+                    raise LiumServerError(
+                        f"GPU reset {request_id}: the server did not answer for {GPU_RESET_SERVER_KEEPS_SECONDS} s",
+                        code="gpu_reset_timeout", hint=GPU_RESET_MAY_STILL_RUN,
+                    )
+                try:
+                    body = self._request(
+                        "GET", f"/pods/{pod.id}/reset-gpu/{request_id}",
+                        retry=False, timeout=GPU_RESET_POLL_TIMEOUT_SECONDS,
+                    ).json()
+                    answered = time.monotonic()
+                except TRANSIENT_ERRORS:
+                    continue  # 5xx, 429 or a lost connection: the reset runs on, poll again
+                except LiumError as e:
+                    e.hint = GPU_RESET_MAY_STILL_RUN  # the reset was sent: a "Retry" could start a second one
+                    raise
+        finally:
+            self._release_ssh(pod)  # a failed reset stops the container too; held connections are dead
+        return _gpu_reset_result(pod, body)
 
     def lock_gpu_clocks(
         self, pod: PodInfo, min_mhz: int, max_mhz: int, gpu_indices: Optional[List[int]] = None,

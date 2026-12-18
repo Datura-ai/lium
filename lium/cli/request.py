@@ -19,7 +19,7 @@ UTC_TIME = click.DateTime(formats=["%Y-%m-%d", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M
 @click.option("--hours", type=click.IntRange(1, 720), default=None, help="Auto-rent: how long the pod runs.")
 @click.option("--template", "-t", "template", default=None, help="Auto-rent: template ID, HUID or name (default: one that fits the node).")
 @click.option("--start-after", type=UTC_TIME, default=None, help="Earliest start, UTC (YYYY-MM-DD[THH:MM]).")
-@click.option("--start-before", type=UTC_TIME, default=None, help="Latest start, UTC (YYYY-MM-DD[THH:MM]).")
+@click.option("--start-before", type=UTC_TIME, default=None, help="Latest start, a future UTC time (YYYY-MM-DD[THH:MM]).")
 @click.option("--json", "json_output", is_flag=True, help="Print machine-readable JSON")
 @handle_errors
 def request_command(gpu: str, count, auto_rent, max_price, hours, template, start_after, start_before, json_output):
@@ -37,7 +37,7 @@ def request_command(gpu: str, count, auto_rent, max_price, hours, template, star
     Examples:
       lium request B300 -n 8
       lium request H200 --json
-      lium request B200 -n 8 --auto-rent --max-price 4.5 --hours 24 -t pytorch --start-before 2026-11-10
+      lium request B200 -n 8 --auto-rent --max-price 4.5 --hours 24 -t pytorch --start-before YYYY-MM-DDTHH:MM
     """
     if auto_rent:
         missing = [flag for flag, value in (("--count", count), ("--max-price", max_price), ("--hours", hours)) if not value]

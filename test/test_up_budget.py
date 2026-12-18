@@ -187,11 +187,12 @@ def test_ps_json_spend_cap_is_none_without_a_schedule():
 
 
 def test_ps_table_shows_spent_against_the_cap():
-    with_cap = ps_display._format_spent(CREATED_STR, "2026-09-05T17:00:00Z", PRICE)
-    without = ps_display._format_spent(CREATED_STR, None, PRICE)
+    billed = {_pod().id: 3.2}
+    with_cap = ps_display._format_spent(_pod(removal="2026-09-05T17:00:00Z"), billed)
+    without = ps_display._format_spent(_pod(), billed)
 
-    assert with_cap.endswith("/$12.50") and with_cap.startswith("$")
-    assert "/" not in without
+    assert with_cap == "$3.20/$12.50"
+    assert without == "$3.20"
 
 
 def test_ps_spent_column_is_wide_enough_for_a_three_digit_cap():
@@ -205,7 +206,7 @@ def test_ps_spent_column_is_wide_enough_for_a_three_digit_cap():
     out = io.StringIO()
     Console(file=out, width=80, force_terminal=False).print(table)
 
-    assert ps_display._format_spent(pod.created_at, pod.removal_scheduled_at, PRICE) in out.getvalue()
+    assert ps_display._format_spent(pod, None) in out.getvalue()
 
 
 # --- lium up --budget -----------------------------------------------------------------------
