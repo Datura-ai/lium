@@ -8,6 +8,7 @@ import string
 from datetime import datetime, timezone
 from urllib.parse import quote
 
+import click
 import requests
 
 from lium.cli.actions import ActionResult
@@ -132,7 +133,10 @@ def _signed_in(body: dict, ask_code) -> tuple[str | None, str | None]:
         return (token, None) if token else (None, "login returned no session token")
     if ask_code is None:
         return None, "the account asks for a two-factor code: pass --totp-code-stdin and send it on stdin, or run it in a terminal"
-    code = ask_code(SECOND_STEP_PROMPT)
+    try:
+        code = ask_code(SECOND_STEP_PROMPT)
+    except click.UsageError as exc:
+        return None, exc.format_message()
     if code is None:
         return None, "--totp-code-stdin expected a line on stdin (a code or a blank line for browser confirmation)"
     if code == "":
@@ -450,7 +454,10 @@ class MintBillingKeyAction:
             if asked:
                 # DAH-8086: two-factor on, so the server wants a code before it mints; sent only now, as an older
                 # server refuses the field. The sign-in's code is spent: ask_code reads the next one.
-                code = self.ask_code(KEY_CODE_PROMPT) if self.ask_code else None
+                try:
+                    code = self.ask_code(KEY_CODE_PROMPT) if self.ask_code else None
+                except click.UsageError as exc:
+                    return ActionResult(ok=False, data={}, error=exc.format_message())
                 if not code:
                     return ActionResult(
                         ok=False, data={},

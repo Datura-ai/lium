@@ -91,7 +91,7 @@ def stop_if_dry_run(ctx: click.Context) -> None:
     ctx.exit(0)
 
 
-def require_persona_ack(ctx: click.Context) -> None:
+def require_persona_ack(ctx: click.Context, *, stdin_reserved: bool = False) -> None:
     """Run the persona gate before any spend-affecting subcommand.
 
     Mirrors :func:`lium.cli.provider.command.enforce_persona_gate` but lives
@@ -106,6 +106,8 @@ def require_persona_ack(ctx: click.Context) -> None:
         coldkey=opts.get("coldkey"),
         hotkey=opts.get("hotkey"),
         yes_flag=bool(opts.get("yes")),
+        # A pending code must never be read as consent.
+        input_func=(lambda: "n") if stdin_reserved else None,
     )
     if ok:
         return

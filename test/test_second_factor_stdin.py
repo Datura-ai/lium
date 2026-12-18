@@ -29,7 +29,8 @@ def refused_as_a_value(result, flag: str = "--totp-code") -> bool:
 
 
 # ------------------------------------------------------------------------------------------------- signup sign-in
-def _signup_server(monkeypatch, keys: list[tuple[int, dict]] | None = None) -> list[tuple[str, dict | None]]:
+def _signup_server(monkeypatch, keys: list[tuple[int, dict]] | None = None, *,
+                   challenge=True) -> list[tuple[str, dict | None]]:
     sent: list[tuple[str, dict | None]] = []
 
     def fake_post(url, **kwargs):
@@ -41,7 +42,7 @@ def _signup_server(monkeypatch, keys: list[tuple[int, dict]] | None = None) -> l
             return FakeResponse(200, {"token": "jwt-token"})
         if path == "/keys":
             return FakeResponse(*keys.pop(0))
-        return FakeResponse(200, CHALLENGE)
+        return FakeResponse(200, CHALLENGE if challenge else {"token": "jwt-token"})
 
     monkeypatch.setattr(signup_actions.requests, "post", fake_post)
     monkeypatch.setattr(signup_actions.requests, "get",
@@ -309,3 +310,39 @@ def test_token_login_rejects_code_stdin_before_prompt(monkeypatch, json_mode):
         assert result.stderr == ""
     else:
         assert "--token" in result.stderr and "--totp-code-stdin" in result.stderr
+
+
+@pytest.mark.parametrize("billing", [False, True])
+def test_signup_terminal_code_input_preserves_recovery(monkeypatch, stored_config, ssh_setup_ok, billing):
+    _signup_server(monkeypatch, keys=[(400, asks_for_a_code())], challenge=not billing)
+    monkeypatch.setattr("lium.cli.second_factor.stdin_is_terminal", lambda: True)
+    args = ["signup", "--email", "ada@example.com", "--json", "--totp-code-stdin"]
+    if billing:
+        args.append("--billing-key")
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == (0 if billing else 1)
+    payload = json.loads(result.stdout if billing else result.stderr)
+    if billing:
+        assert payload["api_key"] == "sk_minted"
+        assert payload["password"]
+        assert payload["billing_key_configured"] is False
+        assert "Redirect input" in payload["billing_key_error"]
+    else:
+        assert payload["error"]["code"] == "signup_failed"
+        assert "Redirect input" in payload["error"]["message"]
+        assert payload["data"]["password"]
+
+
+def test_provider_unacknowledged_persona_preserves_code_input(monkeypatch):
+    monkeypatch.setattr("lium.cli.provider._persona.is_acked", lambda *a, **kw: False)
+    monkeypatch.setattr("click.prompt", lambda *a, **kw: pytest.fail("unexpected stdin read"))
+    result = CliRunner().invoke(
+        provider_command, ["--hotkey", "hk1", "config", "set-email", "a@b.co", "--json", "--totp-code-stdin"],
+        input="123456\n",
+    )
+
+    assert result.exit_code == 1
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "input.arg_invalid"
+    assert "--yes" in error["hint"]

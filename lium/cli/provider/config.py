@@ -111,7 +111,7 @@ def opt_out(ctx: click.Context) -> None:
 @click.pass_context
 def set_email(ctx: click.Context, email: str, totp_code_stdin: bool) -> None:
     require_hotkey(ctx, group="config", signer=True)
-    require_persona_ack(ctx)
+    require_persona_ack(ctx, stdin_reserved=totp_code_stdin)
     client = build_client(ctx, totp_code_stdin)
     try:
         body = client.set_email(email)
