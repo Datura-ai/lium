@@ -461,6 +461,32 @@ def test_rental_context_never_enters_or_removes_a_concurrent_namesake(client, mo
 
 
 @responses.activate
+def test_rental_replays_a_lost_rent_before_a_namesake_and_removes_its_own_pod(client, monkeypatch):
+    # lium#519 review: a namesake listed after a lost reply must not stop the same-key replay that names our pod
+    _version(["rent_idempotency"])
+    _template()
+    _fleet()
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    monkeypatch.setattr(client, "wait_ready", lambda pod, timeout: pod)
+    other = _pod_row("other", "train", _node("cheap"), 1.2)
+
+    def listed(_request):
+        posted = any(c.request.method == "POST" for c in responses.calls)
+        return 200, {}, json.dumps([other] if posted else [])
+
+    responses.add_callback(responses.GET, f"{BASE}/pods", callback=listed)
+    url = f"{BASE}/executors/cheap/rent"
+    responses.add(responses.POST, url, status=502)
+    responses.add(responses.POST, url, json={"id": "mine", "name": "train"})
+    responses.add(responses.DELETE, f"{BASE}/pods/mine", status=204)
+    with client.rental(executor_id="cheap", name="train", ssh_keys=[KEY],
+                       template_id="22222222-2222-4222-8222-222222222222") as pod:
+        assert pod["id"] == "mine"
+    sent = [(c.request.method, c.request.url) for c in responses.calls if c.request.method != "GET"]
+    assert sent == [("POST", url), ("POST", url), ("DELETE", f"{BASE}/pods/mine")]
+
+
+@responses.activate
 def test_a_rent_by_id_can_turn_the_automatic_backup_off(client):
     _version(None)
     _template()

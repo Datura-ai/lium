@@ -1744,20 +1744,25 @@ class Lium:
             rent_reply = self._request("POST", rent_endpoint, json=payload, headers=rent_headers, retry=False)
             response = rent_reply.json()
         except (requests.RequestException, LiumServerError, LiumRateLimitError) as first:
-            # A listing can fail along with the POST. It is never proof of ownership.
-            existing = self._find_pod_by_name(
-                name, executor_info.id, attempts=3, interval=3, exclude=known_pod_ids
-            )
-            if existing and confirmed_only:
-                raise unconfirmed(
-                    f"The rent of pod {name!r} got no answer ({type(first).__name__}: {first}); a new pod with "
-                    f"that name is listed, but the name does not prove it is this rent's",
-                    [_pod_id_of(existing)],
-                ) from first
-            if existing:
-                return existing
+            # A listing can fail along with the POST. It is never proof of ownership. In confirmed-only mode the
+            # same-key replay comes first: it names this rent's pod, so the caller can own (and end) it.
             if confirmed_only and not self.supports(RENT_IDEMPOTENCY):
+                existing = self._find_pod_by_name(
+                    name, executor_info.id, attempts=3, interval=3, exclude=known_pod_ids
+                )
+                if existing:
+                    raise unconfirmed(
+                        f"The rent of pod {name!r} got no answer ({type(first).__name__}: {first}); a new pod with "
+                        f"that name is listed, but the name does not prove it is this rent's",
+                        [_pod_id_of(existing)],
+                    ) from first
                 raise unconfirmed("The server did not confirm the rent and does not advertise safe replay", []) from first
+            if not confirmed_only:
+                existing = self._find_pod_by_name(
+                    name, executor_info.id, attempts=3, interval=3, exclude=known_pod_ids
+                )
+                if existing:
+                    return existing
             time.sleep(1)
             try:
                 rent_reply = self._request("POST", rent_endpoint, json=payload, headers=rent_headers, retry=False)
