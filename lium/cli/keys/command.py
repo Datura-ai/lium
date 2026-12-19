@@ -1,6 +1,7 @@
 """`lium keys`: API keys of a workspace (session-only on the server: a key cannot mint keys)."""
 
 import json
+import sys
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -10,6 +11,8 @@ from rich.table import Table
 from rich.text import Text
 
 from lium.cli import ui
+from lium.cli.code_prompt import hidden_code
+from lium.cli.interactive import is_interactive, noninteractive_reason, stdin_is_terminal
 from lium.cli.settings import config as settings
 from lium.cli.utils import CliFailure, EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, format_date, handle_errors
 from lium.cli.workspaces.command import require_session, section_for, target_workspace, workspace_client
@@ -27,7 +30,7 @@ from lium.sdk.api_keys import (
     unrecorded,
 )
 from lium.sdk.models import WorkspaceInfo
-from lium.sdk.exceptions import LiumError, LiumNotFoundError
+from lium.sdk.exceptions import LiumError, LiumNotFoundError, LiumSecondFactorRequired
 
 # The scopes the option accepts. The server's list (`lium keys scopes`) is the source of what each one does; this
 # is only what the CLI lets you type. `billing` (the money routes: card payments, credit transfers, crypto
@@ -179,6 +182,11 @@ def keys_list_command(workspace: Optional[str], json_output: bool):
 )
 @click.option("--workspace", "-w", default=None, help="Workspace name or id the key is bound to (default: current)")
 @click.option("--save", is_flag=True, help="Keep the key in ~/.lium/config.ini for `--workspace <name>`")
+@click.option(
+    "--totp-code-stdin", "totp_code_stdin", is_flag=True,
+    help="When the server asks for a two-factor code, read it (authenticator or recovery code) as one line from "
+         "stdin instead of a hidden terminal prompt; stdin is read only if the server asks",
+)
 @click.option("--json", "json_output", is_flag=True, help="Machine-readable output")
 @handle_errors
 def keys_create_command(
@@ -191,6 +199,7 @@ def keys_create_command(
     allow_unbudgeted: bool,
     workspace: Optional[str],
     save: bool,
+    totp_code_stdin: bool,
     json_output: bool,
 ):
     """Create an API key bound to a workspace; the key is printed once.
@@ -206,6 +215,9 @@ def keys_create_command(
     budget, and one without pod visibility cannot record that: the CLI then refuses to create the key (exit 2;
     a key the server minted uncapped is revoked) unless --allow-unbudgeted is passed — each checked on its own,
     so a server that knows pod visibility but not budgets takes --pod-visibility.
+    With two-factor on, the server asks for a code before it mints the key: a hidden terminal prompt asks, or
+    --totp-code-stdin reads it from stdin (the code that signed you in is spent; use the next one). The code is
+    never a command-line value. A passkey-only account creates keys on lium.io.
 
     \b
     Examples:
@@ -244,16 +256,30 @@ def keys_create_command(
     section = section_for(target) if save else None
     if BILLING_SCOPE in chosen and not json_output:
         _warn_billing(lium, json_output)
-    key = lium.api_keys.create(
-        name,
-        chosen,
-        daily_budget_usd=daily_budget,
-        monthly_budget_usd=monthly_budget,
-        max_budget_usd=max_budget,
-        pod_visibility=pod_visibility,
-        workspace_id=target.id if target else None,
-        allow_unrecorded=True,
-    )
+    def create(code: str | None = None) -> ApiKeyInfo:
+        return lium.api_keys.create(
+            name,
+            chosen,
+            daily_budget_usd=daily_budget,
+            monthly_budget_usd=monthly_budget,
+            max_budget_usd=max_budget,
+            pod_visibility=pod_visibility,
+            workspace_id=target.id if target else None,
+            allow_unrecorded=True,
+            totp_code=code,
+        )
+
+    # the code goes only on the retry the server asked for: a server before DAH-8086 refuses the field (422)
+    try:
+        key = create()
+    except LiumSecondFactorRequired as second_factor:
+        try:
+            code = _stdin_code(str(second_factor)) if totp_code_stdin else _ask_second_factor(str(second_factor))
+        except CliFailure as failure:
+            if second_factor.request_id:
+                failure.data["request_id"] = second_factor.request_id
+            raise
+        key = create(code)
     try:
         missing = unrecorded(key, asked)
         if missing and not allow_unbudgeted:
@@ -282,6 +308,43 @@ def keys_create_command(
     ui.dim(
         f"Saved for `lium --workspace {escape(target.name)} …`" if save else "Not saved; add --save to use it with --workspace"
     )
+
+
+SECOND_FACTOR_PROMPT = "Two-factor code (authenticator app or recovery code; not the one you signed in with)"
+
+
+def _ask_second_factor(why: str) -> str:
+    """A code for the server's ask (DAH-8086), from a terminal; refused without one or on an empty answer."""
+    if not is_interactive():
+        raise CliFailure(
+            "second_factor_required",
+            f"{why} Pass --totp-code-stdin and send the code on stdin (no prompt shown because "
+            f"{noninteractive_reason()}).",
+            EXIT_CONFIGURATION_ERROR,
+        )
+    return _given(hidden_code(SECOND_FACTOR_PROMPT), why)
+
+
+def _stdin_code(why: str) -> str:
+    """--totp-code-stdin: one line of stdin, read only after the server asked; the code is never a command-line value."""
+    if stdin_is_terminal():
+        raise CliFailure(
+            "second_factor_required",
+            "Redirect input for --totp-code-stdin or omit the flag to use the hidden prompt.",
+            EXIT_CONFIGURATION_ERROR,
+        )
+    return _given(sys.stdin.readline() if sys.stdin else "", why)
+
+
+def _given(code: str, why: str) -> str:
+    code = code.strip()
+    if not code:
+        raise CliFailure(
+            "second_factor_required",
+            f"{why} No code given, so no key was created (a passkey-only account creates keys on lium.io).",
+            EXIT_CONFIGURATION_ERROR,
+        )
+    return code
 
 
 def _flags(asked: Dict[str, Any], fields: List[str]) -> List[str]:

@@ -257,6 +257,8 @@ class PodInfo(_Serializable):
     # positional PodInfo call written before it keeps its meaning.
     billing_paused: bool = False
 
+    pull_progress: Optional[str] = None
+
     def eta_hint(self) -> Optional[str]:
         """One line for a pod that is still starting, e.g. ``est. ready in ~18 s (phase: pulling image)``.
 
@@ -268,14 +270,15 @@ class PodInfo(_Serializable):
         if self.estimated_ready_seconds is None:
             eta = None
         elif self.estimated_ready_seconds <= 0:
-            eta = "est. ready any moment now"
+            eta = "estimate elapsed"
         elif self.estimated_ready_seconds < 90:
             eta = f"est. ready in ~{self.estimated_ready_seconds} s"
         else:
             eta = f"est. ready in ~{round(self.estimated_ready_seconds / 60)} min"
         if not self.phase:
             return eta
-        return f"{eta} (phase: {self.phase})" if eta else f"phase: {self.phase}"
+        phase = f"{self.phase}, {self.pull_progress}" if self.pull_progress else self.phase
+        return f"{eta} (phase: {phase})" if eta else f"phase: {phase}"
 
     @property
     def host(self) -> Optional[str]:

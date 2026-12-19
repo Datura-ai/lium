@@ -116,7 +116,7 @@ def _render(
     finally:
         console._width, console._height = previous
     for line in display.pending_eta_lines(pods):
-        ui.dim(escape(line))
+        console.dim(escape(line), soft_wrap=True)
     reasons = {display.estimate_reason(p, billed) for p in pods}
     if display.STATEMENT_UNAVAILABLE in reasons:
         ui.dim("~ Spent is an estimate (uptime x price): the billing statement could not be read")

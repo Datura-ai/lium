@@ -257,13 +257,14 @@ class WorkspacesClient:
         """The server's key rows for the workspace; :attr:`Lium.api_keys` returns them typed."""
         return [key.raw for key in self._lium.api_keys.list(workspace_id)]
 
-    def create_key(self, name: str, workspace_id: str) -> Dict[str, Any]:
+    def create_key(self, name: str, workspace_id: str, *, totp_code: str | None = None) -> Dict[str, Any]:
         """``POST /keys`` in the named workspace: the key is bound to it for good.
 
         Goes through :meth:`ApiKeysClient.create`, so the key gets ``read``, ``rent`` and ``manage`` —
         never ``billing`` — like every key minted without named scopes; pod visibility is left to the server's default.
+        On :class:`LiumSecondFactorRequired`, call again with ``totp_code`` (an authenticator or recovery code).
         """
-        return self._lium.api_keys.create(name, workspace_id=workspace_id).raw
+        return self._lium.api_keys.create(name, workspace_id=workspace_id, totp_code=totp_code).raw
 
 
 __all__ = ["WorkspacesClient", "WORKSPACE_HEADER", "NOT_ENABLED", "NEEDS_SESSION", "PASSKEY_ONLY", "BROWSER_EXPIRED"]

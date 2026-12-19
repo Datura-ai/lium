@@ -791,6 +791,20 @@ def _secure_available_gpu_count(row: Dict[str, Any]) -> Optional[int]:
     return (free or 0) + held
 
 
+def _pull_progress(row: Dict[str, Any]) -> Optional[str]:
+    """Keep only the validator's numeric progress, never the image name or arbitrary log text."""
+    progress = row.get("create_progress")
+    if row.get("phase") != "pulling image" or not isinstance(progress, dict) or progress.get("stage") != row["phase"]:
+        return None
+    message = progress.get("message")
+    if not isinstance(message, str):
+        return None
+    match = re.fullmatch(
+        r"Pulling docker image .+: ([0-9]+ of [0-9]+ layers done, [0-9]+\.[0-9]+ GB downloaded)", message
+    )
+    return match.group(1) if match else None
+
+
 def _pod_gpu_count(row: Dict[str, Any]) -> Optional[int]:
     """The pod's own billed GPU count from a ``/pods`` row (a string in the payload), or None."""
     return _int_or_none(row, "gpu_count")
@@ -1156,7 +1170,7 @@ class Lium:
                 f"API error 409: {_response_error_message(resp)}",
                 gpus=[parse_gpu_outcome(g) for g in data["gpus"]], container_restarted=data.get("container_restarted"), **context,
             )
-        raise LiumError(f"API error {resp.status_code}: {_response_error_message(resp)}", **context)
+        raise LiumError(f"API error {resp.status_code}: {_response_error_message(resp)}", data=_error_data(resp), **context)
 
     def _dict_to_backup_config(self, config_dict: Dict) -> BackupConfig:
         """Convert backup config dict to BackupConfig object."""
@@ -2773,6 +2787,7 @@ class Lium:
                 estimated_ready_seconds=d.get("estimated_ready_seconds"),
                 eta_basis=d.get("eta_basis"),
                 phase=d.get("phase"),
+                pull_progress=_pull_progress(d),
                 gpu_count=pod_gpu_count,
                 workspace_id=d.get("workspace_id"),
                 cluster_id=d.get("cluster_id"),
