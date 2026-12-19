@@ -131,6 +131,9 @@ BUILD_CONTEXT = "build_context"
 # Advertised by a backend whose rent, rent-by-spec and cluster rent honour Idempotency-Key, so a rent
 # whose response was lost can be resent with the same key without renting twice.
 RENT_IDEMPOTENCY = "rent_idempotency"
+# How long a same-key rent resend keeps asking while the first call still runs (409 idempotency_in_progress):
+# the backend holds a running call's key for 300 s (IN_FLIGHT_LOCK_SECONDS), so its answer comes within that.
+RENT_REPLAY_IN_PROGRESS_MAX_S = 300
 # Node specs report RAM and disk in KiB and GPU memory in MiB.
 _KIB_PER_GB = 1024 * 1024
 _MIB_PER_GB = 1024
@@ -1151,12 +1154,14 @@ class Lium:
             raise permission_error(_response_error_message(resp), key=key, **context)
         if resp.status_code == 404:
             raise LiumNotFoundError(f"Resource not found: {_response_error_message(resp)}", **context)
+        retry_after = None
+        try:  # seconds only; the HTTP-date form is ignored
+            retry_after = float((getattr(resp, "headers", None) or {}).get("Retry-After"))
+        except (TypeError, ValueError):
+            pass  # no or non-numeric Retry-After: the caller backs off on its own schedule
         if resp.status_code == 429:
             exc = LiumRateLimitError("Rate limit exceeded", **context)
-            try:  # seconds only; the HTTP-date form is ignored
-                exc.retry_after = float((getattr(resp, "headers", None) or {}).get("Retry-After"))
-            except (TypeError, ValueError):
-                pass  # no or non-numeric Retry-After: the caller backs off on its own schedule
+            exc.retry_after = retry_after
             raise exc
         if resp.status_code == 402 and context.get("code") in CARD_TOPUP_ERROR_CODES:
             raise card_topup_error(resp, **context)
@@ -1170,7 +1175,9 @@ class Lium:
                 f"API error 409: {_response_error_message(resp)}",
                 gpus=[parse_gpu_outcome(g) for g in data["gpus"]], container_restarted=data.get("container_restarted"), **context,
             )
-        raise LiumError(f"API error {resp.status_code}: {_response_error_message(resp)}", data=_error_data(resp), **context)
+        exc = LiumError(f"API error {resp.status_code}: {_response_error_message(resp)}", data=_error_data(resp), **context)
+        exc.retry_after = retry_after  # 409 idempotency_in_progress says when to ask again
+        raise exc
 
     def _dict_to_backup_config(self, config_dict: Dict) -> BackupConfig:
         """Convert backup config dict to BackupConfig object."""
@@ -1765,7 +1772,7 @@ class Lium:
                     return existing
             time.sleep(1)
             try:
-                rent_reply = self._request("POST", rent_endpoint, json=payload, headers=rent_headers, retry=False)
+                rent_reply = self._resend_rent(rent_endpoint, payload, rent_headers)
                 response = rent_reply.json()
             except Exception as second:
                 if (
@@ -1958,6 +1965,26 @@ class Lium:
             return frozenset(pod.id for pod in self.ps())
         except Exception:  # noqa: BLE001 - best effort by design
             return frozenset()
+
+    def _resend_rent(self, endpoint: str, payload: Dict[str, Any], headers: Dict[str, str]) -> requests.Response:
+        """Resend a rent whose answer was lost, with the same Idempotency-Key, until the server gives the first call's answer.
+
+        While the first call still runs the server answers 409 ``idempotency_in_progress`` with a Retry-After;
+        asking again after it returns that call's own answer (its pod id). Bounded by RENT_REPLAY_IN_PROGRESS_MAX_S;
+        past that, or on any other answer, the error propagates as it is.
+        """
+        waited = 0.0
+        while True:
+            try:
+                return self._request("POST", endpoint, json=payload, headers=headers, retry=False)
+            except LiumError as exc:
+                if exc.code != "idempotency_in_progress":
+                    raise
+                wait = max(1.0, exc.retry_after or 1.0)
+                if waited + wait > RENT_REPLAY_IN_PROGRESS_MAX_S:
+                    raise
+                waited += wait
+                time.sleep(wait)
 
     def _find_pod_by_name(
         self,
@@ -2390,9 +2417,7 @@ class Lium:
                 raise
             time.sleep(1)
             try:
-                data = self._request(
-                    "POST", "/executors/rent-by-spec", json=payload, headers=rent_headers, retry=False
-                ).json()
+                data = self._resend_rent("/executors/rent-by-spec", payload, rent_headers).json()
             except (requests.RequestException, LiumError) as exc:
                 # Either POST may have rented: an ambiguous resend is answered by looking again,
                 # never by a third POST. A definite refusal propagates as it is. An auth or balance
