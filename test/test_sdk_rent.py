@@ -156,16 +156,18 @@ def test_rent_hands_back_the_backup_notice(client):
     assert result.backup_notice == "no backup"
 
 
+@pytest.mark.parametrize("confirmed_only", [False, True])
 @responses.activate
-def test_dry_run_rents_nothing_and_registers_no_key(client):
+def test_dry_run_rents_nothing_and_registers_no_key(client, confirmed_only):
     _version(["rent_by_spec"])
     responses.add(
         responses.POST, f"{BASE}/executors/rent-by-spec",
         json={**RENTED, "dry_run": True, "pod_id": None, "attempts": 0},
     )
 
-    result = client.rent(gpu_type="H100", ssh_keys=[KEY], dry_run=True)
+    result = client.rent(gpu_type="H100", ssh_keys=[KEY], dry_run=True, confirmed_only=confirmed_only)
 
+    assert "confirmed_only" not in json.loads(responses.calls[-1].request.body)
     assert json.loads(responses.calls[-1].request.body)["dry_run"] is True
     assert result.dry_run is True and result.pod is None and result.attempts == 0
     assert result.executor.id == "exec-cheap" and result.price_per_hour == 1.2
@@ -241,6 +243,66 @@ def test_a_lost_rent_response_hands_back_the_pod_the_server_created(client, monk
     assert result.pod["id"] == "pod-uuid-7" and result.pod["name"] == "train-1"
     assert result.executor.id == "exec-cheap" and result.price_per_hour == 1.2
     assert result.server_side is True and result.attempts == 1 and result.dry_run is False
+
+
+@pytest.mark.parametrize("listing_fails", [False, True])
+@responses.activate
+def test_confirmed_rent_never_takes_a_namesake_after_a_lost_reply(client, monkeypatch, listing_fails):
+    import requests
+
+    _version(["rent_by_spec"])
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    url = f"{BASE}/executors/rent-by-spec"
+    responses.add(responses.GET, f"{BASE}/pods", status=503 if listing_fails else 200, json=[])
+    responses.add(responses.POST, url, body=requests.Timeout("response lost"))
+    other = _pod_row("other", "train", _node("different-host"), 3.0)
+    responses.add(responses.GET, f"{BASE}/pods", json=[other])
+
+    with pytest.raises(LiumError, match="ps") as err:
+        client.rent(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True)
+    assert err.value.code == "rent_outcome_unknown"
+    assert [c.request.url for c in responses.calls if c.request.method == "POST"] == [url]
+    assert not any(c.request.url == f"{BASE}/pods" for c in responses.calls)
+
+
+@pytest.mark.parametrize("lost", [0, 1, 2], ids=["direct", "replay", "both-lost"])
+@responses.activate
+def test_confirmed_rent_uses_only_a_response_id_and_the_original_key(client, monkeypatch, lost):
+    import requests
+
+    _version(["rent_by_spec", "rent_idempotency"])
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    url = f"{BASE}/executors/rent-by-spec"
+    for _ in range(lost):
+        responses.add(responses.POST, url, body=requests.Timeout("lost reply"))
+    if lost < 2:
+        responses.add(responses.POST, url, json=RENTED)
+    args = dict(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True)
+    if lost == 2:
+        with pytest.raises(LiumError, match="ps") as err:
+            client.rent(**args)
+        assert err.value.code == "rent_outcome_unknown"
+    else:
+        assert client.rent(**args).pod["id"] == RENTED["pod_id"]
+    posts = [c.request for c in responses.calls if c.request.method == "POST"]
+    assert len(posts) == (2 if lost else 1)
+    assert len({p.headers["Idempotency-Key"] for p in posts}) == 1
+    assert all(p.body == posts[0].body and "confirmed_only" not in json.loads(p.body) for p in posts)
+    assert not any(c.request.url == f"{BASE}/pods" for c in responses.calls)
+
+
+@pytest.mark.parametrize("bad", [
+    {"pod_id": None}, {"pod_id": "  "}, {"pod_id": True}, {"selected_executor": None},
+    {"selected_executor": {"id": ""}}, {"success": False}, {"dry_run": True}, {"price_per_hour": "unreadable"},
+])
+@responses.activate
+def test_confirmed_rent_ambiguous_success_does_not_create_another_order(client, bad):
+    _version(["rent_by_spec", "rent_idempotency"])
+    responses.add(responses.POST, f"{BASE}/executors/rent-by-spec", json={**RENTED, **bad})
+    with pytest.raises(LiumError, match="ps") as err:
+        client.rent(gpu_type="H100", ssh_keys=[KEY], confirmed_only=True)
+    assert err.value.code == "rent_outcome_unknown"
+    assert sum(c.request.method == "POST" for c in responses.calls) == 1
 
 
 @responses.activate
@@ -331,6 +393,71 @@ def test_older_backend_lists_filters_picks_the_cheapest_and_rents_by_id(client):
     assert responses.calls[-1].request.url == f"{BASE}/executors/cheap/rent"
     assert json.loads(responses.calls[-1].request.body)["template_id"] == "22222222-2222-4222-8222-222222222222"
     assert json.loads(responses.calls[-1].request.body)["enable_backups"] is True
+
+
+@responses.activate
+def test_confirmed_rent_on_older_backend_rejects_an_unverified_pod_on_the_same_host(client, monkeypatch):
+    _version(None)
+    _template()
+    _fleet()
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    responses.add(responses.GET, f"{BASE}/pods", json=[])
+    responses.add(responses.POST, f"{BASE}/executors/cheap/rent", status=502)
+    responses.add(responses.GET, f"{BASE}/pods", json=[_pod_row("other", "train", _node("cheap"), 1.2)])
+
+    with pytest.raises(client_module.LiumRentOutcomeUnknownError) as err:
+        client.rent(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True,
+                    template_id="22222222-2222-4222-8222-222222222222")
+    assert err.value.candidates == ["other"]
+    assert sum(c.request.method == "POST" for c in responses.calls) == 1
+
+
+@pytest.mark.parametrize("replay", [False, True])
+@responses.activate
+def test_confirmed_rent_by_id_repeats_only_with_idempotency(client, monkeypatch, replay):
+    _version(["rent_idempotency"] if replay else [])
+    _template()
+    _fleet()
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    responses.add(responses.GET, f"{BASE}/pods", json=[])
+    url = f"{BASE}/executors/cheap/rent"
+    responses.add(responses.POST, url, status=502)
+    responses.add(responses.POST, url, json={"id": "returned", "name": "train"})
+    args = dict(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True,
+                template_id="22222222-2222-4222-8222-222222222222")
+    if replay:
+        assert client.rent(**args).pod["id"] == "returned"
+    else:
+        with pytest.raises(client_module.LiumRentOutcomeUnknownError, match="ps"):
+            client.rent(**args)
+    posts = [c.request for c in responses.calls if c.request.method == "POST"]
+    assert len(posts) == (2 if replay else 1)
+    assert len({p.headers["Idempotency-Key"] for p in posts}) == 1
+    assert all(p.body == posts[0].body and "confirmed_only" not in json.loads(p.body) for p in posts)
+
+
+@pytest.mark.parametrize("status", [400, 502])
+@responses.activate
+def test_rental_context_never_enters_or_removes_a_concurrent_namesake(client, monkeypatch, status):
+    _template()
+    _fleet()
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    monkeypatch.setattr(client, "wait_ready", lambda *a, **kw: pytest.fail("used another caller's pod"))
+    other = _pod_row("other", "train", _node("cheap"), 1.2)
+
+    def listed(_request):
+        # The other client's pod appears during the POST, on the same node, with the exact name.
+        posted = any(c.request.method == "POST" for c in responses.calls)
+        return 200, {}, json.dumps([other] if posted else [])
+
+    responses.add_callback(responses.GET, f"{BASE}/pods", callback=listed)
+    responses.add(responses.POST, f"{BASE}/executors/cheap/rent", status=status, json={"detail": "failure"})
+    responses.add(responses.DELETE, f"{BASE}/pods/other", status=204)
+    with pytest.raises(LiumError):
+        with client.rental(executor_id="cheap", name="train", ssh_keys=[KEY],
+                           template_id="22222222-2222-4222-8222-222222222222"):
+            pytest.fail("ran on a guessed pod")
+    assert [c.request.method for c in responses.calls if c.request.method != "GET"] == ["POST"]
 
 
 @responses.activate

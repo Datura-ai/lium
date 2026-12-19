@@ -230,6 +230,10 @@ def _require_pin_directory(pins: Path) -> None:
     )
 
 
+def _has_rent_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and value == value.strip()
+
+
 def _pod_id_of(pod: Union[PodInfo, Dict[str, Any]]) -> str:
     return str(pod.get("id") if isinstance(pod, dict) else pod.id)
 
@@ -1557,7 +1561,8 @@ class Lium:
                 can rent a second pod.
             confirmed_only: Return only a pod the rent response named. A pod found by its name after a
                 lost answer is then not returned: :class:`LiumRentOutcomeUnknownError` is raised with its
-                id in ``candidates``, since a same-name pod may belong to another client.
+                id in ``candidates``, since a same-name pod may belong to another client. An unanswered
+                rent is retried only with the same key on servers advertising ``rent_idempotency``.
             before_send: Called with ``{"endpoint", "payload", "idempotency_key"}`` right before the first
                 rent request is sent, e.g. to journal it. If it raises, nothing is sent and the exception
                 propagates.
@@ -1636,16 +1641,12 @@ class Lium:
         confirmed_only: bool = False,
         before_send: Optional[Callable[[Dict[str, Any]], None]] = None,
         termination_hours: Optional[int] = None,
-        posted: Optional[List[bool]] = None,
         build_context_sha256: Optional[str] = None,
         enable_backups: bool = True,
         enable_jupyter: bool = False,
         expected_intro_price_per_gpu_hour: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """The rent call itself; :meth:`up` adds the optional wait on top.
-
-        ``posted`` gets an entry once the rent request is about to be sent, so a caller can
-        tell a failure that may have created a pod from one that cannot have."""
+        """The rent call itself. :meth:`up` adds the optional wait on top."""
         if sum(x is not None for x in (template_id, image, dockerfile_content)) > 1:
             raise ValueError(
                 "Provide only one of template_id, image or dockerfile_content"
@@ -1723,11 +1724,12 @@ class Lium:
 
         def unconfirmed(message: str, candidates: List[str]) -> LiumRentOutcomeUnknownError:
             return LiumRentOutcomeUnknownError(
-                message,
+                message + ". A pod may be billing. Check ps() before renting again.",
                 idempotency_key=rent_headers["Idempotency-Key"],
                 pod_name=name,
                 executor_id=executor_info.id,
                 candidates=candidates,
+                code="rent_outcome_unknown",
                 endpoint=rent_endpoint,
                 payload=payload,
             )
@@ -1738,14 +1740,11 @@ class Lium:
         known_pod_ids = self._pod_ids_before_rent()
         if before_send is not None:
             before_send({"endpoint": rent_endpoint, "payload": payload, "idempotency_key": rent_headers["Idempotency-Key"]})
-        if posted is not None:
-            posted.append(True)
         try:
             rent_reply = self._request("POST", rent_endpoint, json=payload, headers=rent_headers, retry=False)
             response = rent_reply.json()
         except (requests.RequestException, LiumServerError, LiumRateLimitError) as first:
-            # "Could not look" (the network that failed the POST fails ps() the
-            # same way) must fall through to the second POST, not escape here.
+            # A listing can fail along with the POST. It is never proof of ownership.
             existing = self._find_pod_by_name(
                 name, executor_info.id, attempts=3, interval=3, exclude=known_pod_ids
             )
@@ -1757,6 +1756,8 @@ class Lium:
                 ) from first
             if existing:
                 return existing
+            if confirmed_only and not self.supports(RENT_IDEMPOTENCY):
+                raise unconfirmed("The server did not confirm the rent and does not advertise safe replay", []) from first
             time.sleep(1)
             try:
                 rent_reply = self._request("POST", rent_endpoint, json=payload, headers=rent_headers, retry=False)
@@ -1790,6 +1791,16 @@ class Lium:
                     hint="Do not rent again until 'lium ps' shows whether the first request created a pod.",
                     request_id=getattr(second, "request_id", None),
                 ) from second
+
+        if confirmed_only and (
+            not isinstance(response, dict)
+            or response.get("success") is False
+            or response.get("dry_run")
+            or ("id" in response and not _has_rent_id(response["id"]))
+            or ("pod_id" in response and not _has_rent_id(response["pod_id"]))
+            or ("id" in response and response.get("pod_id", response["id"]) != response["id"])
+        ):
+            raise unconfirmed("The rent returned no usable confirmation", [])
 
         # Set when backups were asked for but the account cannot have one yet: the pod rents without it.
         # The body field first; the server sends the same text as a header.
@@ -1935,8 +1946,8 @@ class Lium:
     def _pod_ids_before_rent(self) -> frozenset:
         """Ids of the pods that exist right now, taken before a rent is sent.
 
-        A listing failure of any kind must not turn into a failed ``up``; an
-        empty snapshot only means the by-name lookup cannot rule out older pods.
+        A listing failure must not turn into a failed ``up``. An empty
+        snapshot cannot rule out older pods in a name lookup.
         """
         try:
             return frozenset(pod.id for pod in self.ps())
@@ -2028,15 +2039,15 @@ class Lium:
         timeout: int = 600,
         **up_kwargs: Any,
     ) -> Generator[PodInfo, None, None]:
-        """Rent a pod on ``executor_id`` for the duration of a ``with`` block and always remove it.
+        """Rent a pod for a ``with`` block and clean up only its confirmed ID.
 
         (:meth:`rent` is the other way to rent: by spec, returning a :class:`RentResult`
         the caller owns; ``rental`` is the scoped form that cleans up after itself.)
 
-        The pod is removed on the way out whether the block returned, raised, or
-        was interrupted, and also when the pod was created but never became
-        ready. A pod that outlives the code that needed it is the most common
-        way to pay for nothing.
+        Once the response confirms the pod ID, removal runs on return, error,
+        interruption and boot failure. If the ID is unknown, the block does not
+        run and no pod is removed by name. Check :meth:`ps` before trying again
+        because the original request may have started a billing pod.
 
         Args:
             executor_id: Target node ID.
@@ -2061,16 +2072,10 @@ class Lium:
             raise TypeError(f"rental() got unexpected keyword arguments: {sorted(unknown)}")
         rent_args.update(up_kwargs)
 
-        # The rent itself can raise after the server created the pod (a timed-out
-        # or failed second POST, a listing that failed while looking for it), so
-        # it runs inside the try; the ids snapshot lets the failure path remove
-        # only a pod that appeared during this call, never an older one that
-        # happens to carry the same name.
-        pods_before = self._pod_ids_or_none()
+        # Another client can rent on the same node under the same name during this request.
         created: Optional[Dict[str, Any]] = None
-        posted: List[bool] = []
         try:
-            created = self._rent(executor_id=executor_id, posted=posted, **rent_args)
+            created = self._rent(executor_id=executor_id, confirmed_only=True, **rent_args)
             ready = self.wait_ready(created, timeout=timeout)
             if ready is None:
                 raise LiumError(
@@ -2080,9 +2085,6 @@ class Lium:
         finally:
             if created is not None:
                 self._remove_quietly(created)
-            elif posted and pods_before is not None:
-                # before the POST nothing of ours exists; a new same-name pod is another caller's
-                self._remove_strays(rent_args["name"], executor_id, exclude=pods_before)
 
     def run_job(
         self,
@@ -2111,10 +2113,10 @@ class Lium:
         ``outputs`` (after a failure or a timeout too; each transfer bounded by the time left),
         then deletes the pod, waits until it is gone and reads its billed cost.
 
-        After server-side scheduling succeeds, removal survives caller exit. A Ctrl-C during the
-        rent still finds the pod by name and removes it (then re-raises); a hard kill during rent
-        or scheduling leaves the pod to the removal sent with the rent (``termination_hours``):
-        the deadline rounded up to whole hours, at most 720, counted by the server from boot. The limits are best
+        An interruption before the rental response can leave a billing pod. Check :meth:`ps`.
+        The job never deletes by name. With no confirmed ID, the timer sent with the rent
+        (``termination_hours``) still applies if the pod starts. It rounds the deadline up to
+        whole hours, at most 720, counted from boot. The limits are best
         effort: scheduled removal is processed periodically, so charges can exceed the budget.
 
         Args:
@@ -2125,16 +2127,16 @@ class Lium:
             inputs: ``{local path: remote path}`` uploaded before the command runs.
             outputs: ``{remote path: local path}`` downloaded after it ends.
             env: Environment for the command, sent as :meth:`exec` sends it.
-            name: Pod name prefix (default ``job``); ``-<8 hex>`` is always appended so only this
-                call's pod matches it when a lost rent response is looked up.
+            name: Pod name prefix (default ``job``). An eight-digit hex suffix helps find it in :meth:`ps`.
             boot_timeout: Seconds to wait for the pod to become ready (never past the limits).
             output_reserve_s: Seconds kept back from the command for copying outputs.
             output_tail_bytes: Keep the last this many bytes of stdout and of stderr each (16 MiB;
                 ``0`` keeps none). The timeout check does not depend on it.
             max_download_bytes: Refuse an output file past this size (10 GiB); it is reported
                 in ``missing_outputs``.
-            **rent_kwargs: Any other :meth:`rent` constraint (``max_price_per_gpu_hour``,
-                ``template_id``, ``min_vram_gb``, ``country``, ...). A ``termination_hours`` is sent
+            **rent_kwargs: Jobs require ``confirmed_only=True`` and set it internally. Other :meth:`rent`
+                constraints (``max_price_per_gpu_hour``, ``template_id``, ``min_vram_gb``, ``country``, ...)
+                pass through. The ``termination_hours`` value is sent
                 with the rent and counted by the server from pod start, as for :meth:`rent`; once the
                 pod runs, the job stops at the earlier of that end and the budget/deadline cutoff. If
                 the pod never became ready and its deletion fails, the cleanup only retries the
@@ -2160,29 +2162,6 @@ class Lium:
             boot_timeout=boot_timeout, output_reserve_s=output_reserve_s,
             output_tail_bytes=output_tail_bytes, max_download_bytes=max_download_bytes, **rent_kwargs,
         )
-
-    def _pod_ids_or_none(self) -> Optional[frozenset]:
-        """Ids of the pods that exist now, or ``None`` when the listing failed."""
-        try:
-            return frozenset(pod.id for pod in self.ps())
-        except Exception:  # noqa: BLE001 - a listing failure must not fail the rent
-            return None
-
-    def _remove_strays(self, name: str, executor_id: str, *, exclude: frozenset) -> None:
-        """Remove pods called ``name`` on ``executor_id`` that were not there before the rent.
-
-        The executor has to match: a pod whose executor is unknown may be another
-        ``rental()`` running with the default name, and is left alone."""
-        try:
-            pods = self.ps()
-        except Exception:  # noqa: BLE001 - cleanup must not mask the rent's error
-            return
-        for pod in pods:
-            if pod.id in exclude or pod.name != name:
-                continue
-            if pod.executor is None or pod.executor.id != executor_id:
-                continue
-            self._remove_quietly(pod)
 
     def _remove_quietly(self, pod: Union[Dict[str, Any], PodInfo]) -> None:
         """Best-effort removal for cleanup paths; a failure here must not mask the real error."""
@@ -2224,6 +2203,7 @@ class Lium:
         backup_id: Optional[str] = None,
         restore_path: Optional[str] = None,
         dry_run: bool = False,
+        confirmed_only: bool = False,
         termination_hours: Optional[int] = None,
         enable_backups: bool = True,
         enable_jupyter: bool = False,
@@ -2256,6 +2236,10 @@ class Lium:
                 refused there rather than sent with a constraint the server would not check.
             volume_id, ports, ssh_keys, ssh_name, enable_volume_encryption, backup_id,
                 restore_path, termination_hours, enable_backups: as in :meth:`up`.
+            confirmed_only: Require the rent response or its same-key replay to identify the pod.
+                Use this before running commands or deleting a new pod. By default a lost response
+                can be recovered by name, which another caller can reuse. If the outcome is unknown,
+                the pod may be billing. Check :meth:`ps` before renting again. A preview needs no ID.
             dry_run: Choose and price only; nothing is rented and no SSH key is registered
                 with the account. Against a rent-by-spec backend the request still carries
                 your SSH public key (``ssh_keys`` or the configured key: the server validates
@@ -2273,14 +2257,15 @@ class Lium:
             LiumError: ``interconnect`` was given and the backend rents by spec (nothing is
                 registered or rented).
             LiumServerError, LiumRateLimitError, requests.RequestException: the rent-by-spec
-                response was lost. The pod is looked up by name for ~9 s and returned when it
+                response was lost. By default, the pod is looked up by name for ~9 s and returned when it
                 appears. If it does not appear, a backend that honours the Idempotency-Key
                 (``rent_idempotency``) gets the rent once more with the same key, which replays
                 the first answer instead of renting again; after an ambiguous resend the pod is
                 looked up once more, and no third request is sent. A backend without the key
                 gets no resend, since a repeat could rent a second node; if no pod is found there,
                 the error propagates and the pod may still exist — check :meth:`ps`.
-            LiumError: code ``rent_outcome_unknown``: the resend got no usable answer (lost,
+            LiumError: code ``rent_outcome_unknown``: a confirmed-only rent could not be confirmed,
+                or the resend got no usable answer (lost,
                 5xx, 429, ``idempotency_in_progress``/``idempotency_outcome_unknown``, or refused for
                 authentication, permission or balance) and the pod was not listed; either request may
                 have rented it — check :meth:`ps` before renting again.
@@ -2309,6 +2294,7 @@ class Lium:
             enable_volume_encryption = self._template_offers_volume_encryption(template_id)
         # with no template, None stays: _rent_on_server defaults it, up() reads the default template
         rental = {
+            "confirmed_only": confirmed_only,
             "name": name,
             "template_id": template_id,
             "dockerfile_content": dockerfile_content,
@@ -2370,7 +2356,8 @@ class Lium:
         # A rent is billable and a lost response may have succeeded server-side, so it is never
         # retried blindly; a dry run rents nothing and keeps the retries. Pods that exist before
         # the rent can never be the one it created (see `up`).
-        known_pod_ids = frozenset() if dry_run else self._pod_ids_before_rent()
+        require_id = rental["confirmed_only"] and not dry_run
+        known_pod_ids = frozenset() if dry_run or require_id else self._pod_ids_before_rent()
         # No key on a dry run: the backend keeps a key whose request failed as pending, so its
         # transient retry would get a permanent 409 idempotency_outcome_unknown for a rent of nothing.
         rent_headers = self.headers if dry_run else {**self.headers, "Idempotency-Key": str(uuid.uuid4())}
@@ -2390,6 +2377,11 @@ class Lium:
             if found is not None:
                 return found
             if not self.supports(RENT_IDEMPOTENCY):
+                if require_id:
+                    raise LiumError(
+                        "The rent got no answer. A pod may be billing. Check ps() before renting again.",
+                        code="rent_outcome_unknown",
+                    )
                 raise
             time.sleep(1)
             try:
@@ -2419,6 +2411,30 @@ class Lium:
                     "rented: check ps() before renting again",
                     code="rent_outcome_unknown",
                 ) from exc
+        try:
+            result = self._server_rent_result(data, rental["name"], gpu_count, dry_run)
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError, LiumError) as exc:
+            # A malformed reply is not a refusal. Do not invite another billable request.
+            if not require_id:
+                raise
+            raise LiumError(
+                "The rent response could not be read. A pod may be billing. Check ps() before renting again.",
+                code="rent_outcome_unknown",
+            ) from exc
+        if require_id and (
+            data.get("success", True) is not True
+            or result.dry_run
+            or not result.pod
+            or not _has_rent_id(result.pod.get("id"))
+            or not _has_rent_id(result.executor.id)
+        ):
+            raise LiumError(
+                "The rent returned no usable confirmation. A pod may be billing. Check ps() before renting again.",
+                code="rent_outcome_unknown",
+            )
+        return result
+
+    def _server_rent_result(self, data: Dict[str, Any], name: str, gpu_count: int, dry_run: bool) -> RentResult:
         executor = self._dict_to_executor_info(data.get("selected_executor") or {})
         if executor is None:
             raise LiumError("rent-by-spec returned no node")
@@ -2429,7 +2445,7 @@ class Lium:
             gpu_count=gpu_count,
             pod=None
             if pod_id is None
-            else {"id": pod_id, "name": rental["name"], "status": "PENDING", "executor_id": executor.id},
+            else {"id": pod_id, "name": name, "status": "PENDING", "executor_id": executor.id},
             template_id=data.get("template_id"),
             candidates=int(data.get("candidates") or 1),
             alternatives=list(data.get("alternatives_considered") or []),
@@ -2442,7 +2458,9 @@ class Lium:
     def _rented_pod_result(
         self, rental: Dict[str, Any], gpu_count: int, known_pod_ids: frozenset
     ) -> Optional[RentResult]:
-        """The pod a rent-by-spec with a lost answer created, if it is listed."""
+        """Best-effort name recovery only for callers that allow it."""
+        if rental["confirmed_only"]:
+            return None
         pod = self._find_pod_info_by_name(rental["name"], None, attempts=3, interval=3, exclude=known_pod_ids)
         if pod is None or pod.executor is None:
             return None
@@ -2486,6 +2504,7 @@ class Lium:
             pod = self.up(
                 executor_id=executor.id,
                 name=rental["name"],
+                confirmed_only=rental["confirmed_only"],
                 template_id=rental["template_id"],
                 dockerfile_content=rental["dockerfile_content"],
                 build_context_sha256=rental["build_context_sha256"],
