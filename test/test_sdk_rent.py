@@ -655,7 +655,7 @@ def test_rent_sends_a_fresh_idempotency_key_and_still_posts_once(client, monkeyp
 
 
 @pytest.mark.parametrize(
-    "resend", ["replay", "timeout", 502, 429, 401, 403, "idempotency_outcome_unknown"]
+    "resend", ["replay", "timeout", 502, 429, 401, 403, "idempotency_in_progress", "idempotency_outcome_unknown"]
 )
 @responses.activate
 def test_a_lost_rent_response_is_resent_once_with_the_same_key_when_the_backend_honours_it(
@@ -691,7 +691,7 @@ def test_a_lost_rent_response_is_resent_once_with_the_same_key_when_the_backend_
 
 @pytest.mark.parametrize("listing", ["empty", "failed"])
 @pytest.mark.parametrize(
-    "resend", ["timeout", 502, 429, 401, 403, "idempotency_outcome_unknown"]
+    "resend", ["timeout", 502, 429, 401, 403, "idempotency_in_progress", "idempotency_outcome_unknown"]
 )
 @responses.activate
 def test_an_unresolved_resend_keeps_the_rent_outcome_unknown(client, monkeypatch, resend, listing):
@@ -768,6 +768,29 @@ def test_a_resend_kept_in_progress_stops_within_the_bound_and_keeps_the_outcome_
     assert raised.value.code == "rent_outcome_unknown"
     assert sleeps == [1] + [60.0] * 5  # 300 s of Retry-After, then it stops
     assert [c.request.url for c in responses.calls].count(url) == 7
+
+
+@responses.activate
+def test_a_default_rent_by_id_keeps_its_single_resend_when_the_first_call_is_in_progress(client, monkeypatch):
+    # lium#519 QA: only confirmed-only callers wait out idempotency_in_progress; rent()/up()/lium up keep two POSTs
+    import requests
+
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    _version(["rent_idempotency"])
+    _template()
+    _fleet()
+    responses.add(responses.GET, f"{BASE}/pods", json=[])
+    url = f"{BASE}/executors/cheap/rent"
+    responses.add(responses.POST, url, body=requests.Timeout("lost reply"))
+    responses.add(responses.POST, url, headers={"Retry-After": "1"}, **IN_PROGRESS)  # repeats while asked
+
+    with pytest.raises(LiumError) as raised:
+        client.rent(gpu_type="H100", name="train", ssh_keys=[KEY],
+                    template_id="22222222-2222-4222-8222-222222222222")
+    assert raised.value.code == "rent_outcome_unknown"
+    assert [c.request.url for c in responses.calls].count(url) == 2
+    assert sleeps == [3, 3, 3, 1]  # the listing looks and the 1 s before the resend; no Retry-After wait
 
 
 @responses.activate

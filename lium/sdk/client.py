@@ -1772,7 +1772,7 @@ class Lium:
                     return existing
             time.sleep(1)
             try:
-                rent_reply = self._resend_rent(rent_endpoint, payload, rent_headers)
+                rent_reply = self._resend_rent(rent_endpoint, payload, rent_headers, confirmed_only)
                 response = rent_reply.json()
             except Exception as second:
                 if (
@@ -1966,19 +1966,22 @@ class Lium:
         except Exception:  # noqa: BLE001 - best effort by design
             return frozenset()
 
-    def _resend_rent(self, endpoint: str, payload: Dict[str, Any], headers: Dict[str, str]) -> requests.Response:
-        """Resend a rent whose answer was lost, with the same Idempotency-Key, until the server gives the first call's answer.
+    def _resend_rent(
+        self, endpoint: str, payload: Dict[str, Any], headers: Dict[str, str], wait_in_progress: bool
+    ) -> requests.Response:
+        """Resend a rent whose answer was lost, once, with the same Idempotency-Key.
 
-        While the first call still runs the server answers 409 ``idempotency_in_progress`` with a Retry-After;
-        asking again after it returns that call's own answer (its pod id). Bounded by RENT_REPLAY_IN_PROGRESS_MAX_S;
-        past that, or on any other answer, the error propagates as it is.
+        With ``wait_in_progress`` (confirmed-only callers, which need the pod id to own the pod), a 409
+        ``idempotency_in_progress`` is asked again after its Retry-After until the first call's own answer comes,
+        bounded by RENT_REPLAY_IN_PROGRESS_MAX_S. Default calls keep the single resend: they recover a pod by
+        listing instead, and must not stall. Past the bound, or on any other answer, the error propagates.
         """
         waited = 0.0
         while True:
             try:
                 return self._request("POST", endpoint, json=payload, headers=headers, retry=False)
             except LiumError as exc:
-                if exc.code != "idempotency_in_progress":
+                if not wait_in_progress or exc.code != "idempotency_in_progress":
                     raise
                 wait = max(1.0, exc.retry_after or 1.0)
                 if waited + wait > RENT_REPLAY_IN_PROGRESS_MAX_S:
@@ -2417,7 +2420,7 @@ class Lium:
                 raise
             time.sleep(1)
             try:
-                data = self._resend_rent("/executors/rent-by-spec", payload, rent_headers).json()
+                data = self._resend_rent("/executors/rent-by-spec", payload, rent_headers, require_id).json()
             except (requests.RequestException, LiumError) as exc:
                 # Either POST may have rented: an ambiguous resend is answered by looking again,
                 # never by a third POST. A definite refusal propagates as it is. An auth or balance
