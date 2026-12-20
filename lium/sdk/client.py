@@ -2082,13 +2082,14 @@ class Lium:
         Once the response confirms the pod ID, removal runs on return, error,
         interruption and boot failure. If the ID is unknown, the block does not
         run and no pod is removed by name. Check :meth:`ps` before trying again
-        because the original request may have started a billing pod.
+        because the original request may have started a billing pod; pass
+        ``termination_hours`` so such a pod still ends on its own.
 
         Args:
             executor_id: Target node ID.
             timeout: Seconds to wait for the pod to become ready.
             **up_kwargs: Any other keyword argument :meth:`up` accepts
-                (``name``, ``template_id``, ``ports`` ...).
+                (``name``, ``template_id``, ``ports``, ``termination_hours`` ...).
 
         Yields:
             The ready :class:`PodInfo`.
@@ -2100,7 +2101,7 @@ class Lium:
         rent_args = dict(
             name="Your Pod", template_id=None, image=None, dockerfile_content=None, volume_id=None,
             ports=None, ssh_keys=None, ssh_name=None, enable_volume_encryption=None,
-            backup_id=None, restore_path=None, gpu_count=None, enable_backups=True,
+            backup_id=None, restore_path=None, gpu_count=None, enable_backups=True, termination_hours=None,
         )
         unknown = set(up_kwargs) - set(rent_args)
         if unknown:

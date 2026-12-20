@@ -771,6 +771,28 @@ def test_a_resend_kept_in_progress_stops_within_the_bound_and_keeps_the_outcome_
 
 
 @responses.activate
+def test_rental_sends_termination_hours_so_an_unconfirmed_pod_still_ends(client, monkeypatch):
+    # lium#519 review: when the rent cannot be confirmed nothing removes the pod, so its timer rides on the rent
+    import requests
+
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    _version(["rent_idempotency"])
+    _template()
+    _fleet()
+    responses.add(responses.GET, f"{BASE}/pods", json=[])
+    url = f"{BASE}/executors/cheap/rent"
+    responses.add(responses.POST, url, body=requests.Timeout("lost reply"))
+    responses.add(responses.POST, url, status=409,
+                  json={"error": {"code": "idempotency_outcome_unknown", "message": "not recorded"}})
+    with pytest.raises(client_module.LiumRentOutcomeUnknownError):
+        with client.rental(executor_id="cheap", name="train", ssh_keys=[KEY], termination_hours=3,
+                           template_id="22222222-2222-4222-8222-222222222222"):
+            pytest.fail("ran on an unconfirmed pod")
+    posts = [json.loads(c.request.body) for c in responses.calls if c.request.method == "POST"]
+    assert len(posts) == 2 and all(p["termination_hours"] == 3 for p in posts)
+
+
+@responses.activate
 def test_a_default_rent_by_id_keeps_its_single_resend_when_the_first_call_is_in_progress(client, monkeypatch):
     # lium#519 QA: only confirmed-only callers wait out idempotency_in_progress; rent()/up()/lium up keep two POSTs
     import requests
