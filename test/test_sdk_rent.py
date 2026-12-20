@@ -750,48 +750,31 @@ IN_PROGRESS = dict(status=409, json={"error": {"code": "idempotency_in_progress"
 
 @pytest.mark.parametrize("route", ["by-spec", "by-id"])
 @responses.activate
-def test_a_resend_answered_in_progress_asks_again_after_retry_after_and_gets_our_pod(client, monkeypatch, route):
-    # lium#519 review: the first rent can still be running at the same-key resend; asking again after
-    # its Retry-After returns the first call's own pod, so a confirmed-only caller can own and end it
+def test_a_confirmed_resend_answered_in_progress_keeps_one_resend_and_the_outcome_unknown(client, monkeypatch, route):
+    # lium#519 QA: confirmed-only keeps the same limit as rent()/up(): one first POST plus one same-key resend
     import requests
 
     sleeps = []
     monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
     _version(["rent_by_spec", "rent_idempotency"] if route == "by-spec" else ["rent_idempotency"])
     if route == "by-spec":
-        url, answer, args = f"{BASE}/executors/rent-by-spec", RENTED, dict(gpu_type="H100", name="train")
+        url, args = f"{BASE}/executors/rent-by-spec", dict(gpu_type="H100", name="train")
     else:
         _template()
         _fleet()
         responses.add(responses.GET, f"{BASE}/pods", json=[])
-        url, answer = f"{BASE}/executors/cheap/rent", {"id": "pod-uuid-1", "name": "train"}
-        args = dict(gpu_type="H100", name="train", template_id="22222222-2222-4222-8222-222222222222")
+        url, args = f"{BASE}/executors/cheap/rent", dict(
+            gpu_type="H100", name="train", template_id="22222222-2222-4222-8222-222222222222")
     responses.add(responses.POST, url, body=requests.Timeout("lost reply"))
-    responses.add(responses.POST, url, headers={"Retry-After": "2"}, **IN_PROGRESS)
-    responses.add(responses.POST, url, json=answer)
+    responses.add(responses.POST, url, headers={"Retry-After": "1"}, **IN_PROGRESS)  # repeats while asked
 
-    assert client.rent(ssh_keys=[KEY], confirmed_only=True, **args).pod["id"] == "pod-uuid-1"
-    posts = [c.request for c in responses.calls if c.request.method == "POST"]
-    assert len(posts) == 3 and len({p.headers["Idempotency-Key"] for p in posts}) == 1
-    assert sleeps == [1, 2.0]
-
-
-@responses.activate
-def test_a_resend_kept_in_progress_stops_within_the_bound_and_keeps_the_outcome_unknown(client, monkeypatch):
-    import requests
-
-    sleeps = []
-    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
-    _version(["rent_by_spec", "rent_idempotency"])
-    url = f"{BASE}/executors/rent-by-spec"
-    responses.add(responses.POST, url, body=requests.Timeout("lost reply"))
-    responses.add(responses.POST, url, headers={"Retry-After": "60"}, **IN_PROGRESS)  # repeats while asked
-
-    with pytest.raises(LiumError) as raised:
-        client.rent(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True)
+    with pytest.raises(LiumError, match="ps") as raised:
+        client.rent(ssh_keys=[KEY], confirmed_only=True, **args)
     assert raised.value.code == "rent_outcome_unknown"
-    assert sleeps == [1] + [60.0] * 5  # 300 s of Retry-After, then it stops
-    assert [c.request.url for c in responses.calls].count(url) == 7
+    posts = [c.request for c in responses.calls if c.request.method == "POST"]
+    assert len(posts) == 2 and len({p.headers["Idempotency-Key"] for p in posts}) == 1
+    assert len({p.body for p in posts}) == 1
+    assert sleeps == [1]
 
 
 @responses.activate
@@ -818,7 +801,7 @@ def test_rental_sends_termination_hours_so_an_unconfirmed_pod_still_ends(client,
 
 @responses.activate
 def test_a_default_rent_by_id_keeps_its_single_resend_when_the_first_call_is_in_progress(client, monkeypatch):
-    # lium#519 QA: only confirmed-only callers wait out idempotency_in_progress; rent()/up()/lium up keep two POSTs
+    # lium#519 QA: an in-progress answer to the resend is not waited out; rent()/up()/lium up keep two POSTs
     import requests
 
     sleeps = []

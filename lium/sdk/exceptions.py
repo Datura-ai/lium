@@ -13,11 +13,8 @@ class LiumError(Exception):
     ``code``, ``hint`` and ``request_id`` come from the API's error envelope
     (``error: {code, message, hint, request_id}``) and the ``X-Request-Id``
     header; all three are ``None`` when the server did not send them. ``data`` is the error body's structured
-    fields on a plain API error, such as validation details, or ``{}`` when none were sent. ``retry_after`` is
-    the response's ``Retry-After`` in seconds, ``None`` when absent.
+    fields on a plain API error, such as validation details, or ``{}`` when none were sent.
     """
-
-    retry_after: float | None = None
 
     def __init__(self, message: str = "", *, code: str | None = None, hint: str | None = None,
                  request_id: str | None = None, data: dict | None = None) -> None:
