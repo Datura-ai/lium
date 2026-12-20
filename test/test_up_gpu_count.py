@@ -175,6 +175,26 @@ def test_up_gpu_without_count_skips_a_whole_host_only_node(monkeypatch):
     assert _FakeLium.up_kwargs == {}
 
 
+@pytest.mark.parametrize("count, jupyter", [(None, False), (2, False), (2, True)])
+def test_the_listing_pick_skips_a_node_whose_minimum_is_above_the_count(count, jupyter):
+    """lium#520 review: a cheaper node with a four-GPU minimum was picked for one or two GPUs; the API refused."""
+    from lium.cli.up.actions import ResolveExecutorAction
+
+    cheap, fitting = _executor(8), _executor(8)
+    cheap.id, cheap.price_per_gpu, fitting.id, fitting.price_per_gpu = "cheap", 0.30, "fitting", 0.50
+    for node, minimum in ((cheap, 4), (fitting, 1)):
+        node.whole_host_only = node.whole_host_only_ssh_only = False
+        node.min_gpu_count = node.min_gpu_count_ssh_only = minimum
+    if jupyter:
+        cheap.min_gpu_count_ssh_only = 1  # only the Jupyter rent's own minimum applies to a Jupyter rent
+    lium = SimpleNamespace(supports=lambda feature: False, ls=lambda **kwargs: [cheap, fitting])
+
+    result = ResolveExecutorAction().execute({"lium": lium, "gpu": "H200", "count": count, "jupyter": jupyter})
+
+    assert result.ok and result.data["executor"].id == "fitting"
+    assert result.data["requested_gpu_count"] == (count or 1)
+
+
 def test_up_fails_on_a_silent_gpu_downgrade(monkeypatch):
     """Requested 8, billed 1: the pod is named, both numbers are shown, exit is non-zero."""
     result = _run_up(monkeypatch, "-c", "8", node_gpus=8, billed=1)

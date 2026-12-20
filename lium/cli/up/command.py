@@ -460,6 +460,7 @@ def up_command(
                 "ports": ports,
                 "template_id": template_id,
                 "dockerfile_content": dockerfile_content,
+                "jupyter": jupyter,
             })
         )
     except LiumError as exc:

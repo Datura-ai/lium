@@ -656,12 +656,15 @@ def test_whole_host_only_is_read_per_rent_shape(client, free, default_min, ssh_m
     info = client._dict_to_executor_info(node)
     assert info.whole_host_only is (default_min is None)
     assert info.whole_host_only_ssh_only is (ssh_min is None)
+    assert (info.min_gpu_count, info.min_gpu_count_ssh_only) == (default_min, ssh_min)
 
 
 def test_an_api_without_the_ssh_only_minimum_falls_back_to_the_default_one(client):
     node = {**_node("n", gpu_count=8), "min_gpu_count_for_rental": None}
     assert client._dict_to_executor_info(node).whole_host_only_ssh_only is True
     assert client._dict_to_executor_info(_node("n", gpu_count=8)).whole_host_only_ssh_only is None
+    node = {**_node("n", gpu_count=8), "min_gpu_count_for_rental": 4}
+    assert client._dict_to_executor_info(node).min_gpu_count_ssh_only == 4
 
 
 @pytest.mark.parametrize("enable_jupyter, posted", [(False, True), (True, False)])

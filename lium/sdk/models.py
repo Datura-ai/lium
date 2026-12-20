@@ -63,6 +63,10 @@ class ExecutorInfo(_Serializable):
     # The same for a rent without Jupyter (``min_gpu_count_for_ssh_only_rental`` null): it holds one port
     # fewer, so it can split where a Jupyter rent cannot. Falls back to ``whole_host_only`` without the field.
     whole_host_only_ssh_only: Optional[bool] = None
+    # The fewest GPUs one rent may take (the API's ``min_gpu_count_for_rental``, and for a rent without
+    # Jupyter ``min_gpu_count_for_ssh_only_rental``, falling back as above). None = not sent, or whole only.
+    min_gpu_count: Optional[int] = None
+    min_gpu_count_ssh_only: Optional[int] = None
 
     # How the GPUs are wired to each other, as Lium's `nvidia-smi topo` check saw them:
     # {"gpu_count", "gpu_pairs", "nvlink", "nvlink_links", "nvlink_pairs", "nvlink_active_links",
