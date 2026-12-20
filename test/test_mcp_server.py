@@ -693,6 +693,27 @@ def test_a_rate_limited_rent_whose_repeat_is_refused_rented_nothing(monkeypatch)
     assert retry["ok"] is True and retry["pod_id"] == "pod-2"
 
 
+def test_an_unanswered_rent_returns_at_once_and_its_one_replay_recovers_the_pod_unremoved(monkeypatch):
+    # a host times the tool out at 60 s: the 30 s first request plus an in-call 60 s resend outlasts it, and its
+    # cancel then removes the pod. The rent_pod call sends one request and the journal's replay finds the pod.
+    from lium.sdk import client as client_module
+
+    outcomes = [_no_answer(), _Answer(201, {"id": "pod-1"})]
+    sdk = _real_sdk(monkeypatch, outcomes)
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    tools = _real_tools(sdk)
+
+    lost = tools.rent_pod("node-a", "job", template_id="tpl-1")
+    posts_in_call = len(sdk.posts)
+    listed = tools.list_pods()
+
+    assert lost["error"]["code"] == "rent_outcome_unknown" and "Do NOT rent again" in lost["error"]["hint"]
+    assert posts_in_call == 1 and sleeps == []
+    assert len(sdk.posts) == 2 and len(set(sdk.posts)) == 1  # one same-key replay
+    assert listed["recovered_rentals"][0]["pod_ids"] == ["pod-1"] and sdk.removed == []
+
+
 def test_a_same_name_pod_found_after_a_lost_rent_is_shown_never_taken_or_removed(monkeypatch):
     # another client rents a pod with this name on this node while our request is unanswered
     sdk = _real_sdk(monkeypatch, [_no_answer(), _no_answer()], pods=lambda posts: [_pod("theirs", "job")] if posts else [])
@@ -781,7 +802,7 @@ def test_a_server_stopped_mid_request_is_replayed_with_the_same_key_after_a_rest
 
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_a_restarted_server_replays_the_lost_rent_with_the_same_key(monkeypatch, rental_state_dir, cancelled):
-    outcomes = [_no_answer(), _no_answer()]
+    outcomes = [_no_answer()]
     sdk = _real_sdk(monkeypatch, outcomes)
     rental = tools_module._Rental()
     before = _real_tools(sdk)
@@ -846,7 +867,7 @@ def test_a_replay_answer_that_is_not_a_stored_refusal_settles_nothing(monkeypatc
     _stored(409, {"detail": "Provider has paused new rentals for this node."}),
 ], ids=["402", "409"])
 def test_the_apis_stored_refusal_of_the_first_request_settles_it_as_never_rented(monkeypatch, rental_state_dir, stored):
-    outcomes = [_no_answer(), _no_answer(), stored]
+    outcomes = [_no_answer(), stored]
     sdk = _real_sdk(monkeypatch, outcomes)
     tools = _real_tools(sdk)
 
@@ -1070,7 +1091,7 @@ def test_a_server_for_another_account_leaves_an_orphaned_journal_to_its_own_acco
 
 def test_the_background_replays_a_wanted_rental_only_soon_after_it_was_sent(monkeypatch, rental_state_dir):
     """Hours later a replay that rents makes a pod nobody hears of; it waits for a call whose result reports it."""
-    outcomes = [_no_answer(), _no_answer()]
+    outcomes = [_no_answer()]
     sdk = _real_sdk(monkeypatch, outcomes)
     submitted = time.time()
     _real_tools(sdk).rent_pod("node-a", "job", template_id="tpl-1")
@@ -1080,10 +1101,10 @@ def test_the_background_replays_a_wanted_rental_only_soon_after_it_was_sent(monk
     after = _real_tools(sdk)  # restarted the next morning
     after._reconcile()  # what the background thread runs
 
-    assert len(sdk.posts) == 2 and after._recovered == []
+    assert len(sdk.posts) == 1 and after._recovered == []
     assert "not replayed in the background" in after._unresolved[0].last_error
     listed = after.list_pods()
-    assert len(sdk.posts) == 3 and listed["recovered_rentals"][0]["pod_ids"] == ["pod-1"]
+    assert len(sdk.posts) == 2 and listed["recovered_rentals"][0]["pod_ids"] == ["pod-1"]
 
 
 def test_a_cancel_that_lands_while_a_replay_keeps_the_pod_still_removes_it(monkeypatch, rental_state_dir):
@@ -1135,7 +1156,7 @@ def test_a_server_stopped_while_waiting_for_the_pod_hands_it_over_after_a_restar
 @pytest.mark.parametrize("receiving_call", ["rent_pod", "list_pods"])
 def test_recovered_pods_a_cancelled_call_was_handing_over_wait_for_the_next_call(monkeypatch, rental_state_dir,
                                                                                 receiving_call):
-    outcomes = [_no_answer(), _no_answer()]
+    outcomes = [_no_answer()]
     sdk = _real_sdk(monkeypatch, outcomes)
     tools = _real_tools(sdk)
     tools.rent_pod("node-a", "job", template_id="tpl-1")
@@ -1361,7 +1382,7 @@ def test_a_cancelled_pod_with_a_known_id_is_removed_after_a_restart_without_a_re
 
 
 def test_a_failed_capability_lookup_does_not_switch_replays_off(monkeypatch, rental_state_dir):
-    outcomes = [_no_answer(), _no_answer()]
+    outcomes = [_no_answer()]
     sdk = _real_sdk(monkeypatch, outcomes)
     tools = _real_tools(sdk)
     rental = tools_module._Rental()

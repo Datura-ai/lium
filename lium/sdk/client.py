@@ -1504,6 +1504,7 @@ class Lium:
         idempotency_key: Optional[str] = None,
         confirmed_only: bool = False,
         before_send: Optional[Callable[[Dict[str, Any]], None]] = None,
+        resend: bool = True,
         termination_hours: Optional[int] = None,
         enable_backups: bool = True,
         enable_jupyter: bool = False,
@@ -1569,6 +1570,9 @@ class Lium:
             before_send: Called with ``{"endpoint", "payload", "idempotency_key"}`` right before the first
                 rent request is sent, e.g. to journal it. If it raises, nothing is sent and the exception
                 propagates.
+            resend: ``False`` with ``confirmed_only``: a first rent request that got no answer raises
+                :class:`LiumRentOutcomeUnknownError` at once instead of being resent here, for a caller that
+                journals the request and replays its key itself (the MCP server, whose host may time out first).
             termination_hours: Sent with the rent (1 to 720): the server removes the pod this
                 many hours after it starts, even if this process never gets to schedule it.
             enable_backups: Lium backs up a new pod's volume automatically by default when the
@@ -1606,6 +1610,7 @@ class Lium:
             idempotency_key=idempotency_key,
             confirmed_only=confirmed_only,
             before_send=before_send,
+            resend=resend,
             termination_hours=termination_hours,
             enable_backups=enable_backups,
             enable_jupyter=enable_jupyter,
@@ -1643,6 +1648,7 @@ class Lium:
         idempotency_key: Optional[str] = None,
         confirmed_only: bool = False,
         before_send: Optional[Callable[[Dict[str, Any]], None]] = None,
+        resend: bool = True,
         termination_hours: Optional[int] = None,
         build_context_sha256: Optional[str] = None,
         enable_backups: bool = True,
@@ -1758,7 +1764,10 @@ class Lium:
                 )
                 if existing:
                     return existing
-            time.sleep(RENT_CONFIRMED_RESEND_DELAY_S if confirmed_only else 1)
+            rate_limited = isinstance(first, LiumRateLimitError)  # refused outright: no first rent is still running
+            if confirmed_only and not resend and not rate_limited:
+                raise unconfirmed(f"The rent of pod {name!r} got no answer ({type(first).__name__}: {first})", []) from first
+            time.sleep(RENT_CONFIRMED_RESEND_DELAY_S if confirmed_only and not rate_limited else 1)
             try:
                 rent_reply = self._request("POST", rent_endpoint, json=payload, headers=rent_headers, retry=False)
                 response = rent_reply.json()
@@ -2365,7 +2374,7 @@ class Lium:
             data = self._request(
                 "POST", "/executors/rent-by-spec", json=payload, headers=rent_headers, retry=dry_run
             ).json()
-        except (requests.RequestException, LiumServerError, LiumRateLimitError):
+        except (requests.RequestException, LiumServerError, LiumRateLimitError) as first:
             if dry_run:
                 raise
             # The server may have rented before the response was lost: hand back the pod it
@@ -2383,7 +2392,8 @@ class Lium:
                         code="rent_outcome_unknown",
                     )
                 raise
-            time.sleep(RENT_CONFIRMED_RESEND_DELAY_S if require_id else 1)
+            # a 429 was refused outright, so no first rent is still running to wait out
+            time.sleep(RENT_CONFIRMED_RESEND_DELAY_S if require_id and not isinstance(first, LiumRateLimitError) else 1)
             try:
                 data = self._request(
                     "POST", "/executors/rent-by-spec", json=payload, headers=rent_headers, retry=False

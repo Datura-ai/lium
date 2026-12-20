@@ -778,6 +778,29 @@ def test_a_confirmed_resend_answered_in_progress_keeps_one_resend_and_the_outcom
     assert sleeps == [client_module.RENT_CONFIRMED_RESEND_DELAY_S] and client_module.RENT_CONFIRMED_RESEND_DELAY_S >= 60
 
 
+@pytest.mark.parametrize("route", ["by-spec", "by-id"])
+@responses.activate
+def test_a_confirmed_rent_refused_429_is_resent_after_one_second(client, monkeypatch, route):
+    # a 429 leaves no first rent running, so the 60 s wait for one does not apply (lium#519 MCP review)
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    _version(["rent_by_spec", "rent_idempotency"] if route == "by-spec" else ["rent_idempotency"])
+    if route == "by-spec":
+        url, args = f"{BASE}/executors/rent-by-spec", dict(gpu_type="H100", name="train")
+    else:
+        _template()
+        _fleet()
+        responses.add(responses.GET, f"{BASE}/pods", json=[])
+        url, args = f"{BASE}/executors/cheap/rent", dict(
+            gpu_type="H100", name="train", template_id="22222222-2222-4222-8222-222222222222")
+    responses.add(responses.POST, url, status=429, json={"error": {"code": "rate_limited", "message": "slow"}})
+    responses.add(responses.POST, url, headers={"Retry-After": "1"}, **IN_PROGRESS)
+
+    with pytest.raises(LiumError):
+        client.rent(ssh_keys=[KEY], confirmed_only=True, **args)
+    assert sleeps == [1]
+
+
 @responses.activate
 def test_rental_sends_termination_hours_so_an_unconfirmed_pod_still_ends(client, monkeypatch):
     # lium#519 review: when the rent cannot be confirmed nothing removes the pod, so its timer rides on the rent
