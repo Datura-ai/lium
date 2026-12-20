@@ -396,20 +396,44 @@ def test_older_backend_lists_filters_picks_the_cheapest_and_rents_by_id(client):
 
 
 @responses.activate
-def test_confirmed_rent_on_older_backend_rejects_an_unverified_pod_on_the_same_host(client, monkeypatch):
+def test_confirmed_rent_on_older_backend_never_looks_a_pod_up_by_name(client, monkeypatch):
     _version(None)
     _template()
     _fleet()
-    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
     responses.add(responses.GET, f"{BASE}/pods", json=[])
     responses.add(responses.POST, f"{BASE}/executors/cheap/rent", status=502)
     responses.add(responses.GET, f"{BASE}/pods", json=[_pod_row("other", "train", _node("cheap"), 1.2)])
 
-    with pytest.raises(client_module.LiumRentOutcomeUnknownError) as err:
+    with pytest.raises(client_module.LiumRentOutcomeUnknownError, match="ps") as err:
         client.rent(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True,
                     template_id="22222222-2222-4222-8222-222222222222")
-    assert err.value.candidates == ["other"]
-    assert sum(c.request.method == "POST" for c in responses.calls) == 1
+    assert err.value.candidates == []
+    after_post = [c.request for c in responses.calls][
+        [c.request.method for c in responses.calls].index("POST"):]
+    assert [r.method for r in after_post] == ["POST"]
+    assert sleeps == []
+
+
+@responses.activate
+def test_confirmed_rent_answered_without_a_pod_id_never_looks_a_pod_up_by_name(client, monkeypatch):
+    _version(["rent_idempotency"])
+    _template()
+    _fleet()
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    responses.add(responses.GET, f"{BASE}/pods", json=[])
+    responses.add(responses.POST, f"{BASE}/executors/cheap/rent", json={"name": "train"})
+    responses.add(responses.GET, f"{BASE}/pods", json=[_pod_row("other", "train", _node("cheap"), 1.2)])
+
+    with pytest.raises(client_module.LiumRentOutcomeUnknownError, match="ps") as err:
+        client.rent(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True,
+                    template_id="22222222-2222-4222-8222-222222222222")
+    assert err.value.candidates == []
+    methods = [c.request.method for c in responses.calls]
+    assert methods[methods.index("POST"):] == ["POST"]
+    assert sleeps == []
 
 
 @pytest.mark.parametrize("replay", [False, True])

@@ -1566,10 +1566,10 @@ class Lium:
             idempotency_key: The ``Idempotency-Key`` the rent request carries (a new UUID when ``None``).
                 The API keeps a key only for a limited time and per account, so a key sent again later
                 can rent a second pod.
-            confirmed_only: Return only a pod the rent response named. A pod found by its name after a
-                lost answer is then not returned: :class:`LiumRentOutcomeUnknownError` is raised with its
-                id in ``candidates``, since a same-name pod may belong to another client. An unanswered
-                rent is retried only with the same key on servers advertising ``rent_idempotency``.
+            confirmed_only: Return only a pod the rent response named. Pods are never looked up by
+                name, since a same-name pod may belong to another order: an unconfirmed rent raises
+                :class:`LiumRentOutcomeUnknownError`. An unanswered rent is retried only with the same
+                key on servers advertising ``rent_idempotency``.
             before_send: Called with ``{"endpoint", "payload", "idempotency_key"}`` right before the first
                 rent request is sent, e.g. to journal it. If it raises, nothing is sent and the exception
                 propagates.
@@ -1754,15 +1754,7 @@ class Lium:
             # A listing can fail along with the POST. It is never proof of ownership. In confirmed-only mode the
             # same-key replay comes first: it names this rent's pod, so the caller can own (and end) it.
             if confirmed_only and not self.supports(RENT_IDEMPOTENCY):
-                existing = self._find_pod_by_name(
-                    name, executor_info.id, attempts=3, interval=3, exclude=known_pod_ids
-                )
-                if existing:
-                    raise unconfirmed(
-                        f"The rent of pod {name!r} got no answer ({type(first).__name__}: {first}); a new pod with "
-                        f"that name is listed, but the name does not prove it is this rent's",
-                        [_pod_id_of(existing)],
-                    ) from first
+                # A name never proves which order made a pod, so confirmed-only never looks one up.
                 raise unconfirmed("The server did not confirm the rent and does not advertise safe replay", []) from first
             if not confirmed_only:
                 existing = self._find_pod_by_name(
@@ -1841,16 +1833,14 @@ class Lium:
                 pod["backup_notice"] = notice
             return pod
 
+        if confirmed_only:
+            # A name never proves which order made a pod, so confirmed-only never looks one up.
+            raise unconfirmed(f"The rent of pod {name!r} was answered without a pod id", [])
+
         # Fallback: find pod by name after creation
         existing = self._find_pod_by_name(
             name, executor_info.id, attempts=2, interval=3, exclude=known_pod_ids
         )
-        if existing and confirmed_only:
-            raise unconfirmed(
-                f"The rent of pod {name!r} was answered without a pod id; a new pod with that name is listed, "
-                f"but the name does not prove it is this rent's",
-                [_pod_id_of(existing)],
-            )
         if existing:
             return existing
 
