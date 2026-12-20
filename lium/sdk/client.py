@@ -131,6 +131,9 @@ BUILD_CONTEXT = "build_context"
 # Advertised by a backend whose rent, rent-by-spec and cluster rent honour Idempotency-Key, so a rent
 # whose response was lost can be resent with the same key without renting twice.
 RENT_IDEMPOTENCY = "rent_idempotency"
+# A confirmed-only caller gets one same-key resend, so it waits out a rent slower than the 30 s request
+# timeout first: a resend while the first call still runs is only answered idempotency_in_progress.
+RENT_CONFIRMED_RESEND_DELAY_S = 60
 # Node specs report RAM and disk in KiB and GPU memory in MiB.
 _KIB_PER_GB = 1024 * 1024
 _MIB_PER_GB = 1024
@@ -1561,8 +1564,8 @@ class Lium:
                 can rent a second pod.
             confirmed_only: Return only a pod the rent response named. Pods are never looked up by
                 name, since a same-name pod may belong to another order: an unconfirmed rent raises
-                :class:`LiumRentOutcomeUnknownError`. An unanswered rent is retried only with the same
-                key on servers advertising ``rent_idempotency``.
+                :class:`LiumRentOutcomeUnknownError`. An unanswered rent is retried once, after 60 s,
+                only with the same key on servers advertising ``rent_idempotency``.
             before_send: Called with ``{"endpoint", "payload", "idempotency_key"}`` right before the first
                 rent request is sent, e.g. to journal it. If it raises, nothing is sent and the exception
                 propagates.
@@ -1755,7 +1758,7 @@ class Lium:
                 )
                 if existing:
                     return existing
-            time.sleep(1)
+            time.sleep(RENT_CONFIRMED_RESEND_DELAY_S if confirmed_only else 1)
             try:
                 rent_reply = self._request("POST", rent_endpoint, json=payload, headers=rent_headers, retry=False)
                 response = rent_reply.json()
@@ -2380,7 +2383,7 @@ class Lium:
                         code="rent_outcome_unknown",
                     )
                 raise
-            time.sleep(1)
+            time.sleep(RENT_CONFIRMED_RESEND_DELAY_S if require_id else 1)
             try:
                 data = self._request(
                     "POST", "/executors/rent-by-spec", json=payload, headers=rent_headers, retry=False

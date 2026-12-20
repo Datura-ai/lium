@@ -774,7 +774,8 @@ def test_a_confirmed_resend_answered_in_progress_keeps_one_resend_and_the_outcom
     posts = [c.request for c in responses.calls if c.request.method == "POST"]
     assert len(posts) == 2 and len({p.headers["Idempotency-Key"] for p in posts}) == 1
     assert len({p.body for p in posts}) == 1
-    assert sleeps == [1]
+    # lium#519 review: the one resend waits out a rent slower than the 30 s request timeout before asking
+    assert sleeps == [client_module.RENT_CONFIRMED_RESEND_DELAY_S] and client_module.RENT_CONFIRMED_RESEND_DELAY_S >= 60
 
 
 @responses.activate
