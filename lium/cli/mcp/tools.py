@@ -561,10 +561,13 @@ class LiumTools:
             # rent and wait separately: once the rent call returns the pod bills, so a slow start must hand back its id
             # rather than an error the model would answer by renting a second pod. confirmed_only: the SDK never
             # hands back a pod found by name, which may be another client's; it reports the outcome as unknown.
+            # resend=False: an unanswered rent is reported now and replayed from the journal; resent in this call
+            # it would outlast a 60 s host timeout, and the host's cancel would then remove the pod
             try:
                 created = self.client.up(
                     executor_id=executor_id, name=name, template_id=template_id, wait=False,
                     idempotency_key=key, confirmed_only=True, before_send=journal, enable_backups=enable_backups,
+                    resend=False,
                 )
             except LiumRentOutcomeUnknownError as e:
                 # a request went unanswered and nothing proved what became of it: a pod may exist. The journaled

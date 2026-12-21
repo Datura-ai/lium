@@ -156,16 +156,18 @@ def test_rent_hands_back_the_backup_notice(client):
     assert result.backup_notice == "no backup"
 
 
+@pytest.mark.parametrize("confirmed_only", [False, True])
 @responses.activate
-def test_dry_run_rents_nothing_and_registers_no_key(client):
+def test_dry_run_rents_nothing_and_registers_no_key(client, confirmed_only):
     _version(["rent_by_spec"])
     responses.add(
         responses.POST, f"{BASE}/executors/rent-by-spec",
         json={**RENTED, "dry_run": True, "pod_id": None, "attempts": 0},
     )
 
-    result = client.rent(gpu_type="H100", ssh_keys=[KEY], dry_run=True)
+    result = client.rent(gpu_type="H100", ssh_keys=[KEY], dry_run=True, confirmed_only=confirmed_only)
 
+    assert "confirmed_only" not in json.loads(responses.calls[-1].request.body)
     assert json.loads(responses.calls[-1].request.body)["dry_run"] is True
     assert result.dry_run is True and result.pod is None and result.attempts == 0
     assert result.executor.id == "exec-cheap" and result.price_per_hour == 1.2
@@ -241,6 +243,66 @@ def test_a_lost_rent_response_hands_back_the_pod_the_server_created(client, monk
     assert result.pod["id"] == "pod-uuid-7" and result.pod["name"] == "train-1"
     assert result.executor.id == "exec-cheap" and result.price_per_hour == 1.2
     assert result.server_side is True and result.attempts == 1 and result.dry_run is False
+
+
+@pytest.mark.parametrize("listing_fails", [False, True])
+@responses.activate
+def test_confirmed_rent_never_takes_a_namesake_after_a_lost_reply(client, monkeypatch, listing_fails):
+    import requests
+
+    _version(["rent_by_spec"])
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    url = f"{BASE}/executors/rent-by-spec"
+    responses.add(responses.GET, f"{BASE}/pods", status=503 if listing_fails else 200, json=[])
+    responses.add(responses.POST, url, body=requests.Timeout("response lost"))
+    other = _pod_row("other", "train", _node("different-host"), 3.0)
+    responses.add(responses.GET, f"{BASE}/pods", json=[other])
+
+    with pytest.raises(LiumError, match="ps") as err:
+        client.rent(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True)
+    assert err.value.code == "rent_outcome_unknown"
+    assert [c.request.url for c in responses.calls if c.request.method == "POST"] == [url]
+    assert not any(c.request.url == f"{BASE}/pods" for c in responses.calls)
+
+
+@pytest.mark.parametrize("lost", [0, 1, 2], ids=["direct", "replay", "both-lost"])
+@responses.activate
+def test_confirmed_rent_uses_only_a_response_id_and_the_original_key(client, monkeypatch, lost):
+    import requests
+
+    _version(["rent_by_spec", "rent_idempotency"])
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    url = f"{BASE}/executors/rent-by-spec"
+    for _ in range(lost):
+        responses.add(responses.POST, url, body=requests.Timeout("lost reply"))
+    if lost < 2:
+        responses.add(responses.POST, url, json=RENTED)
+    args = dict(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True)
+    if lost == 2:
+        with pytest.raises(LiumError, match="ps") as err:
+            client.rent(**args)
+        assert err.value.code == "rent_outcome_unknown"
+    else:
+        assert client.rent(**args).pod["id"] == RENTED["pod_id"]
+    posts = [c.request for c in responses.calls if c.request.method == "POST"]
+    assert len(posts) == (2 if lost else 1)
+    assert len({p.headers["Idempotency-Key"] for p in posts}) == 1
+    assert all(p.body == posts[0].body and "confirmed_only" not in json.loads(p.body) for p in posts)
+    assert not any(c.request.url == f"{BASE}/pods" for c in responses.calls)
+
+
+@pytest.mark.parametrize("bad", [
+    {"pod_id": None}, {"pod_id": "  "}, {"pod_id": True}, {"selected_executor": None},
+    {"selected_executor": {"id": ""}}, {"success": False}, {"dry_run": True}, {"price_per_hour": "unreadable"},
+])
+@responses.activate
+def test_confirmed_rent_ambiguous_success_does_not_create_another_order(client, bad):
+    _version(["rent_by_spec", "rent_idempotency"])
+    responses.add(responses.POST, f"{BASE}/executors/rent-by-spec", json={**RENTED, **bad})
+    with pytest.raises(LiumError, match="ps") as err:
+        client.rent(gpu_type="H100", ssh_keys=[KEY], confirmed_only=True)
+    assert err.value.code == "rent_outcome_unknown"
+    assert sum(c.request.method == "POST" for c in responses.calls) == 1
 
 
 @responses.activate
@@ -331,6 +393,121 @@ def test_older_backend_lists_filters_picks_the_cheapest_and_rents_by_id(client):
     assert responses.calls[-1].request.url == f"{BASE}/executors/cheap/rent"
     assert json.loads(responses.calls[-1].request.body)["template_id"] == "22222222-2222-4222-8222-222222222222"
     assert json.loads(responses.calls[-1].request.body)["enable_backups"] is True
+
+
+@responses.activate
+def test_confirmed_rent_on_older_backend_never_looks_a_pod_up_by_name(client, monkeypatch):
+    _version(None)
+    _template()
+    _fleet()
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    responses.add(responses.GET, f"{BASE}/pods", json=[])
+    responses.add(responses.POST, f"{BASE}/executors/cheap/rent", status=502)
+    responses.add(responses.GET, f"{BASE}/pods", json=[_pod_row("other", "train", _node("cheap"), 1.2)])
+
+    with pytest.raises(client_module.LiumRentOutcomeUnknownError, match="ps") as err:
+        client.rent(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True,
+                    template_id="22222222-2222-4222-8222-222222222222")
+    assert err.value.candidates == []
+    after_post = [c.request for c in responses.calls][
+        [c.request.method for c in responses.calls].index("POST"):]
+    assert [r.method for r in after_post] == ["POST"]
+    assert sleeps == []
+
+
+@responses.activate
+def test_confirmed_rent_answered_without_a_pod_id_never_looks_a_pod_up_by_name(client, monkeypatch):
+    _version(["rent_idempotency"])
+    _template()
+    _fleet()
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    responses.add(responses.GET, f"{BASE}/pods", json=[])
+    responses.add(responses.POST, f"{BASE}/executors/cheap/rent", json={"name": "train"})
+    responses.add(responses.GET, f"{BASE}/pods", json=[_pod_row("other", "train", _node("cheap"), 1.2)])
+
+    with pytest.raises(client_module.LiumRentOutcomeUnknownError, match="ps") as err:
+        client.rent(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True,
+                    template_id="22222222-2222-4222-8222-222222222222")
+    assert err.value.candidates == []
+    methods = [c.request.method for c in responses.calls]
+    assert methods[methods.index("POST"):] == ["POST"]
+    assert sleeps == []
+
+
+@pytest.mark.parametrize("replay", [False, True])
+@responses.activate
+def test_confirmed_rent_by_id_repeats_only_with_idempotency(client, monkeypatch, replay):
+    _version(["rent_idempotency"] if replay else [])
+    _template()
+    _fleet()
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    responses.add(responses.GET, f"{BASE}/pods", json=[])
+    url = f"{BASE}/executors/cheap/rent"
+    responses.add(responses.POST, url, status=502)
+    responses.add(responses.POST, url, json={"id": "returned", "name": "train"})
+    args = dict(gpu_type="H100", name="train", ssh_keys=[KEY], confirmed_only=True,
+                template_id="22222222-2222-4222-8222-222222222222")
+    if replay:
+        assert client.rent(**args).pod["id"] == "returned"
+    else:
+        with pytest.raises(client_module.LiumRentOutcomeUnknownError, match="ps"):
+            client.rent(**args)
+    posts = [c.request for c in responses.calls if c.request.method == "POST"]
+    assert len(posts) == (2 if replay else 1)
+    assert len({p.headers["Idempotency-Key"] for p in posts}) == 1
+    assert all(p.body == posts[0].body and "confirmed_only" not in json.loads(p.body) for p in posts)
+
+
+@pytest.mark.parametrize("status", [400, 502])
+@responses.activate
+def test_rental_context_never_enters_or_removes_a_concurrent_namesake(client, monkeypatch, status):
+    _template()
+    _fleet()
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    monkeypatch.setattr(client, "wait_ready", lambda *a, **kw: pytest.fail("used another caller's pod"))
+    other = _pod_row("other", "train", _node("cheap"), 1.2)
+
+    def listed(_request):
+        # The other client's pod appears during the POST, on the same node, with the exact name.
+        posted = any(c.request.method == "POST" for c in responses.calls)
+        return 200, {}, json.dumps([other] if posted else [])
+
+    responses.add_callback(responses.GET, f"{BASE}/pods", callback=listed)
+    responses.add(responses.POST, f"{BASE}/executors/cheap/rent", status=status, json={"detail": "failure"})
+    responses.add(responses.DELETE, f"{BASE}/pods/other", status=204)
+    with pytest.raises(LiumError):
+        with client.rental(executor_id="cheap", name="train", ssh_keys=[KEY],
+                           template_id="22222222-2222-4222-8222-222222222222"):
+            pytest.fail("ran on a guessed pod")
+    assert [c.request.method for c in responses.calls if c.request.method != "GET"] == ["POST"]
+
+
+@responses.activate
+def test_rental_replays_a_lost_rent_before_a_namesake_and_removes_its_own_pod(client, monkeypatch):
+    # lium#519 review: a namesake listed after a lost reply must not stop the same-key replay that names our pod
+    _version(["rent_idempotency"])
+    _template()
+    _fleet()
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    monkeypatch.setattr(client, "wait_ready", lambda pod, timeout: pod)
+    other = _pod_row("other", "train", _node("cheap"), 1.2)
+
+    def listed(_request):
+        posted = any(c.request.method == "POST" for c in responses.calls)
+        return 200, {}, json.dumps([other] if posted else [])
+
+    responses.add_callback(responses.GET, f"{BASE}/pods", callback=listed)
+    url = f"{BASE}/executors/cheap/rent"
+    responses.add(responses.POST, url, status=502)
+    responses.add(responses.POST, url, json={"id": "mine", "name": "train"})
+    responses.add(responses.DELETE, f"{BASE}/pods/mine", status=204)
+    with client.rental(executor_id="cheap", name="train", ssh_keys=[KEY],
+                       template_id="22222222-2222-4222-8222-222222222222") as pod:
+        assert pod["id"] == "mine"
+    sent = [(c.request.method, c.request.url) for c in responses.calls if c.request.method != "GET"]
+    assert sent == [("POST", url), ("POST", url), ("DELETE", f"{BASE}/pods/mine")]
 
 
 @responses.activate
@@ -566,6 +743,107 @@ def test_an_unresolved_resend_keeps_the_rent_outcome_unknown(client, monkeypatch
 
     assert raised.value.code == "rent_outcome_unknown" and "may be rented" in str(raised.value)
     assert [c.request.url for c in responses.calls].count(url) == 2  # never a third POST
+
+
+IN_PROGRESS = dict(status=409, json={"error": {"code": "idempotency_in_progress", "message": "pending"}})
+
+
+@pytest.mark.parametrize("route", ["by-spec", "by-id"])
+@responses.activate
+def test_a_confirmed_resend_answered_in_progress_keeps_one_resend_and_the_outcome_unknown(client, monkeypatch, route):
+    # lium#519 QA: confirmed-only keeps the same limit as rent()/up(): one first POST plus one same-key resend
+    import requests
+
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    _version(["rent_by_spec", "rent_idempotency"] if route == "by-spec" else ["rent_idempotency"])
+    if route == "by-spec":
+        url, args = f"{BASE}/executors/rent-by-spec", dict(gpu_type="H100", name="train")
+    else:
+        _template()
+        _fleet()
+        responses.add(responses.GET, f"{BASE}/pods", json=[])
+        url, args = f"{BASE}/executors/cheap/rent", dict(
+            gpu_type="H100", name="train", template_id="22222222-2222-4222-8222-222222222222")
+    responses.add(responses.POST, url, body=requests.Timeout("lost reply"))
+    responses.add(responses.POST, url, headers={"Retry-After": "1"}, **IN_PROGRESS)  # repeats while asked
+
+    with pytest.raises(LiumError, match="ps") as raised:
+        client.rent(ssh_keys=[KEY], confirmed_only=True, **args)
+    assert raised.value.code == "rent_outcome_unknown"
+    posts = [c.request for c in responses.calls if c.request.method == "POST"]
+    assert len(posts) == 2 and len({p.headers["Idempotency-Key"] for p in posts}) == 1
+    assert len({p.body for p in posts}) == 1
+    # lium#519 review: the one resend waits out a rent slower than the 30 s request timeout before asking
+    assert sleeps == [client_module.RENT_CONFIRMED_RESEND_DELAY_S] and client_module.RENT_CONFIRMED_RESEND_DELAY_S >= 60
+
+
+@pytest.mark.parametrize("route", ["by-spec", "by-id"])
+@responses.activate
+def test_a_confirmed_rent_refused_429_is_resent_after_one_second(client, monkeypatch, route):
+    # a 429 leaves no first rent running, so the 60 s wait for one does not apply (lium#519 MCP review)
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    _version(["rent_by_spec", "rent_idempotency"] if route == "by-spec" else ["rent_idempotency"])
+    if route == "by-spec":
+        url, args = f"{BASE}/executors/rent-by-spec", dict(gpu_type="H100", name="train")
+    else:
+        _template()
+        _fleet()
+        responses.add(responses.GET, f"{BASE}/pods", json=[])
+        url, args = f"{BASE}/executors/cheap/rent", dict(
+            gpu_type="H100", name="train", template_id="22222222-2222-4222-8222-222222222222")
+    responses.add(responses.POST, url, status=429, json={"error": {"code": "rate_limited", "message": "slow"}})
+    responses.add(responses.POST, url, headers={"Retry-After": "1"}, **IN_PROGRESS)
+
+    with pytest.raises(LiumError):
+        client.rent(ssh_keys=[KEY], confirmed_only=True, **args)
+    assert sleeps == [1]
+
+
+@responses.activate
+def test_rental_sends_termination_hours_so_an_unconfirmed_pod_still_ends(client, monkeypatch):
+    # lium#519 review: when the rent cannot be confirmed nothing removes the pod, so its timer rides on the rent
+    import requests
+
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    _version(["rent_idempotency"])
+    _template()
+    _fleet()
+    responses.add(responses.GET, f"{BASE}/pods", json=[])
+    url = f"{BASE}/executors/cheap/rent"
+    responses.add(responses.POST, url, body=requests.Timeout("lost reply"))
+    responses.add(responses.POST, url, status=409,
+                  json={"error": {"code": "idempotency_outcome_unknown", "message": "not recorded"}})
+    with pytest.raises(client_module.LiumRentOutcomeUnknownError):
+        with client.rental(executor_id="cheap", name="train", ssh_keys=[KEY], termination_hours=3,
+                           template_id="22222222-2222-4222-8222-222222222222"):
+            pytest.fail("ran on an unconfirmed pod")
+    posts = [json.loads(c.request.body) for c in responses.calls if c.request.method == "POST"]
+    assert len(posts) == 2 and all(p["termination_hours"] == 3 for p in posts)
+
+
+@responses.activate
+def test_a_default_rent_by_id_keeps_its_single_resend_when_the_first_call_is_in_progress(client, monkeypatch):
+    # lium#519 QA: an in-progress answer to the resend is not waited out; rent()/up()/lium up keep two POSTs
+    import requests
+
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    _version(["rent_idempotency"])
+    _template()
+    _fleet()
+    responses.add(responses.GET, f"{BASE}/pods", json=[])
+    url = f"{BASE}/executors/cheap/rent"
+    responses.add(responses.POST, url, body=requests.Timeout("lost reply"))
+    responses.add(responses.POST, url, headers={"Retry-After": "1"}, **IN_PROGRESS)  # repeats while asked
+
+    with pytest.raises(LiumError) as raised:
+        client.rent(gpu_type="H100", name="train", ssh_keys=[KEY],
+                    template_id="22222222-2222-4222-8222-222222222222")
+    assert raised.value.code == "rent_outcome_unknown"
+    assert [c.request.url for c in responses.calls].count(url) == 2
+    assert sleeps == [3, 3, 3, 1]  # the listing looks and the 1 s before the resend; no Retry-After wait
 
 
 @responses.activate

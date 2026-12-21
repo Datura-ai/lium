@@ -1,4 +1,4 @@
-"""`Lium.run_job`: one bounded job that always ends with the pod removed and a terminal status."""
+"""`Lium.run_job`: one bounded job with a terminal status and an explicit cleanup outcome."""
 
 import os
 import subprocess
@@ -84,6 +84,7 @@ def _scheduled_at(lium):
 def test_run_job_sends_a_server_side_removal_with_the_rent(lium, deadline_s, hours):
     lium.run_job(command="true", gpu_type="H100", max_cost_usd=5, deadline_s=deadline_s)
     assert lium.calls["rent"]["termination_hours"] == hours
+    assert lium.calls["rent"]["confirmed_only"] is True
 
 
 def test_rent_by_spec_and_up_send_termination_hours(monkeypatch):
@@ -232,19 +233,28 @@ def test_run_job_failed_command_still_copies_outputs_and_names_the_missing_one(l
     assert result.cleanup == "removed"
 
 
-def test_run_job_rent_failure_removes_a_pod_the_lost_response_created(lium, monkeypatch):
+@pytest.mark.parametrize("error,cleanup", [
+    (requests.ReadTimeout("response lost"), "unknown"),
+    (LiumError("no match"), "not_rented"),
+])
+def test_failed_job_never_deletes_even_an_exact_name_match(lium, monkeypatch, error, cleanup):
     def rent(**kwargs):
         lium.calls["rent"] = kwargs
-        raise LiumError("read timed out")
+        raise error
 
     monkeypatch.setattr(lium, "rent", rent)
-    pods = lambda: [_pod(lium.calls["rent"]["name"]), _pod("someone-elses-pod", id="pod-2")]  # noqa: E731
-    monkeypatch.setattr(lium, "ps", lambda: [p for p in pods() if f"/pods/{p.id}" not in lium.calls["deletes"]])
-
+    monkeypatch.setattr(lium, "ps", lambda: [_pod(lium.calls["rent"]["name"], id="other")]
+                        if not lium.calls["deletes"] else [])
     result = lium.run_job(command="true", gpu_type="H100", max_cost_usd=5, deadline_s=600)
+    assert result.status == "rent_failed" and result.cleanup == cleanup and result.pod_id is None
+    assert not lium.calls["deletes"] and not lium.calls["execs"] and not lium.calls["schedules"]
+    assert ("ps()" in result.error) == (cleanup == "unknown")
 
-    assert result.status == "rent_failed" and "read timed out" in result.error
-    assert lium.calls["deletes"] == ["/pods/pod-1"] and result.cleanup == "removed"
+
+def test_job_cannot_disable_rent_confirmation(lium):
+    with pytest.raises(TypeError, match="confirmed_only"):
+        lium.run_job(command="true", gpu_type="H100", max_cost_usd=5, deadline_s=600, confirmed_only=False)
+    assert not lium.calls.get("rent")
 
 
 def test_run_job_rent_failure_leaves_a_pre_existing_pod_with_the_same_name(lium, monkeypatch):
@@ -555,7 +565,7 @@ def test_run_job_bounds_every_transfer_and_the_captured_output(lium, monkeypatch
     assert r.status == "succeeded" and "cut to their last 1000 bytes" in r.error
 
 
-def test_run_job_interrupted_during_the_rent_removes_the_pod_it_created_and_re_raises(lium, monkeypatch):
+def test_interrupted_rent_re_raises_and_leaves_unconfirmed_ids_to_the_server_timer(lium, monkeypatch):
     def rent(**kwargs):
         lium.calls["rent"] = kwargs
         raise KeyboardInterrupt  # the server created the pod; Ctrl-C landed before the answer
@@ -567,7 +577,8 @@ def test_run_job_interrupted_during_the_rent_removes_the_pod_it_created_and_re_r
     with pytest.raises(KeyboardInterrupt):
         lium.run_job(command="true", gpu_type="H100", max_cost_usd=5, deadline_s=600)
 
-    assert lium.calls["deletes"] == ["/pods/pod-1"]
+    assert lium.calls["rent"]["termination_hours"] == 1
+    assert lium.calls["deletes"] == [] and lium.calls["schedules"] == []
 
 
 def test_run_job_interrupted_after_the_rent_still_removes_the_pod(lium, monkeypatch):

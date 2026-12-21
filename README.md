@@ -130,7 +130,7 @@ from lium.sdk import Lium
 
 lium = Lium()
 # the cheapest available 1×A100 with at least 32 CPUs, chosen and rented in one call
-rented = lium.rent(gpu_type="A100", min_cpus=32, name="demo")
+rented = lium.rent(gpu_type="A100", min_cpus=32, name="demo", confirmed_only=True)
 print(f"{rented.executor.huid} at ${rented.price_per_hour:.2f}/h")
 ready = lium.wait_ready(rented.pod, timeout=600)   # None only if still starting after 600 s
 print(lium.exec(ready, command="nvidia-smi", timeout=60)["stdout"])
@@ -151,10 +151,12 @@ print(pod.to_dict())                                             # JSON-ready
 # later: lium.down(pod)
 ```
 
-For work that must not outlive the code using it, `rental()` rents a named node for a `with` block and removes the pod on the way out, whatever happened inside — so run the work to completion inside the block (a detached job started here would be killed with the pod). `rent()` above is the other way in: it picks the node by spec and hands you a pod you own.
+`rent(confirmed_only=True)` requires a pod ID from the rental response or its replay. Without this option, `rent()` can recover by name after a lost reply. Names can be shared. If a request has an unknown outcome, check `lium.ps()` before renting again. A pod may already be billing.
+
+For work that should end when your code finishes, `rental()` rents a named node for a `with` block. It requires a confirmed ID before entering the block and removes that pod on exit, including when your code raises an error. Run the work to completion inside the block. Pass `termination_hours` so a pod whose rent could not be confirmed still ends on its own.
 
 ```python
-with lium.rental(executor_id=node.id, name="eval") as pod:
+with lium.rental(executor_id=node.id, name="eval", termination_hours=2) as pod:
     result = lium.exec(pod, command="python eval.py", timeout=1800)
     print(result["stdout"])
 ```

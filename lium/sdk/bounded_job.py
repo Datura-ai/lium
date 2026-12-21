@@ -4,11 +4,10 @@ The caller states the job (a command, files in, files out), the hardware (a GPU 
 plus any :meth:`Lium.rent` constraint), an approximate budget in USD and a deadline in seconds.
 Right after the rent the pod's removal is scheduled server-side for the earlier of the two limits;
 once that schedule is acknowledged, removal survives this process exiting. An interruption
-(Ctrl-C) during the rent still looks the pod up by its name and removes it; a hard kill (SIGKILL,
-a lost machine) during the rent or the scheduling call leaves the pod to the removal sent with the
-rent (``termination_hours``): the deadline rounded up to whole hours, at most 720, counted by the
-server from boot. The ``finally`` block
-deletes the pod and waits until it is gone from the pod list. Limits are best effort: the server
+before the server confirms the pod ID leaves any pod to the termination timer sent with the
+rent. The deadline rounds up to whole hours, at most 720, counted by the server from boot.
+With a confirmed ID the ``finally`` block deletes that pod and waits for it to disappear.
+Limits are best effort: the server
 processes scheduled removals periodically, so charges can exceed the budget.
 The result names a terminal status, the exit code, the outputs copied, how the pod was cleaned
 up and what it cost.
@@ -126,7 +125,7 @@ def run_job(
         raise ValueError(f"deadline_s must be positive, got {deadline_s!r}")
     if output_tail_bytes < 0 or max_download_bytes < 0:
         raise ValueError("output_tail_bytes and max_download_bytes must be 0 or more")
-    refused = {"name", "dry_run"} & set(rent_kwargs)
+    refused = {"name", "dry_run", "confirmed_only"} & set(rent_kwargs)
     if refused:
         raise TypeError(f"run_job() does not take {sorted(refused)}")
 
@@ -137,7 +136,7 @@ def run_job(
     deadline_at = rented_at + timedelta(seconds=deadline_s)
     # a caller's own limit goes to the server only, which counts it from pod start (one clock); see the boot step
     termination_hours = rent_kwargs.pop("termination_hours", None)
-    # a per-call suffix even on a caller's name, so only this call's pod can ever match it
+    # A suffix helps a caller find a job in ps(), but a name cannot establish ownership.
     result = JobResult(status=ERROR, name=f"{name or 'job'}-{uuid.uuid4().hex[:8]}")
     stop_at = deadline_at
     server_end = None  # the pod's end on the server, read once it is ready
@@ -147,14 +146,14 @@ def run_job(
             # the exact schedule below is acknowledged still leaves a pod that ends on its own
             hours = min(720, math.ceil(deadline_s / 3600), termination_hours or 720)
             rented = lium.rent(gpu_type=gpu_type, gpu_count=gpu_count, name=result.name,
-                               termination_hours=hours, **rent_kwargs)
+                               termination_hours=hours, confirmed_only=True, **rent_kwargs)
             result.pod_id = rented.pod["id"]
         except BaseException as exc:  # noqa: BLE001 - every rent failure is this job's terminal state
             result.status, result.error = RENT_FAILED, str(exc) or type(exc).__name__
-            # the server may have created the pod before the response was lost, or before a Ctrl-C
-            # cut the wait for it; the name is this call's own
+            # A lost reply can leave a billing pod. Only its server-side timer is safe
+            # without a confirmed ID, even if an exact name match appears in ps().
             interrupted = not isinstance(exc, Exception)
-            result.cleanup = _remove_by_name(lium, result.name, unanswered=interrupted or _rent_may_exist(exc))
+            result.cleanup = "unknown" if interrupted or _rent_may_exist(exc) else "not_rented"
             if result.cleanup == "unknown":
                 result.error += f"; the rent may still have created a pod named {result.name}: check Lium.ps()"
             if interrupted:
@@ -358,18 +357,6 @@ def _remove(lium: "Lium", pod_id: str) -> bool:
             pass
         time.sleep(max(0.0, min(_POLL_S, left())))
     return False
-
-
-def _remove_by_name(lium: "Lium", name: str, *, unanswered: bool) -> str:
-    try:
-        pods = lium.ps()
-    except Exception:  # noqa: BLE001 - cannot tell whether a pod exists
-        return "unknown"
-    removed: List[bool] = [_remove(lium, pod.id) for pod in pods if pod.name == name]
-    if not removed:
-        # an unanswered rent can still create the pod after this listing; only a refusal settles it
-        return "unknown" if unanswered else "not_rented"
-    return "removed" if all(removed) else "unknown"
 
 
 def _billed(lium: "Lium", pod_id: str, rented_at: datetime) -> Optional[float]:

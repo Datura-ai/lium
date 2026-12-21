@@ -109,20 +109,28 @@ def _select_executor(executors: List[ExecutorInfo], spec: str) -> ExecutorInfo:
     return min(matches, key=_rent_price)
 
 
-def _rent_node(sdk: Lium, spec: str, pod_name: str, template_id: Optional[str]):
+def _rent_node(sdk: Lium, spec: str, pod_name: str, template_id: Optional[str], ttl: timedelta):
     """The cheapest node matching ``spec``, rented: ``(executor, $/h billed, pod dict)``.
 
     A backend that advertises ``rent_by_spec`` picks and rents in one call (and falls through
     to the next candidate if the pick is taken meanwhile); an older one gets today's path —
     list the fleet here, choose, rent by id — which costs three fleet listings per cold call.
+
+    ``ttl`` goes with the rent as ``termination_hours`` (whole hours, at most 720): a rent whose
+    pod id never comes back is not scheduled by the caller, so the server's timer is what ends it.
     """
     count, gpu = _parse_machine(spec)
+    hours = min(720, math.ceil(ttl.total_seconds() / 3600))
     # `Lium.rent`/`Lium.supports` land with #184 (DAH-3047); an SDK without them keeps the listing path
     if hasattr(sdk, "rent") and sdk.supports("rent_by_spec"):
-        rented = sdk.rent(gpu_type=gpu, gpu_count=count, name=pod_name, template_id=template_id)
+        rented = sdk.rent(
+            gpu_type=gpu, gpu_count=count, name=pod_name, template_id=template_id, confirmed_only=True,
+            termination_hours=hours,
+        )
         return rented.executor, rented.price_per_hour, rented.pod
     executor = _select_executor(sdk.ls(), spec)
-    pod_dict = sdk.up(executor_id=executor.id, name=pod_name, template_id=template_id)
+    pod_dict = sdk.up(executor_id=executor.id, name=pod_name, template_id=template_id, confirmed_only=True,
+                      termination_hours=hours)
     return executor, _rent_price(executor), pod_dict
 
 
@@ -600,7 +608,7 @@ def machine(
                     # Steps 1-2: rent the cheapest node renting "<count>x<gpu>" (its free GPUs, not the
                     # whole host; a fixed pod name lets the next run of the script find it)
                     pod_name = f"lium-fn-{key}" if keep else f"remote-{func.__name__}-{int(time.time())}"
-                    executor, hourly, pod_dict = _rent_node(sdk, machine, pod_name, template_id)
+                    executor, hourly, pod_dict = _rent_node(sdk, machine, pod_name, template_id, ttl)
                     say(
                         f"rented {_parse_machine(machine)[0]}x{executor.gpu_type} ${hourly:.2f}/h "
                         f"({executor.huid}, {(executor.location or {}).get('country', '?')}), "
