@@ -634,6 +634,16 @@ def up_command(
                     f"{executor.huid} rents whole only. Request all {free} GPUs.",
                     EXIT_CONFIGURATION_ERROR,
                 )
+        # the provider's known minimum per rent, for this rent's mode: a count below it is refused before any
+        # quote or prompt, never raised to it (that would bill more than was asked for). Unknown: left to the API.
+        minimum = getattr(executor, "min_gpu_count" if jupyter else "min_gpu_count_ssh_only", None)
+        if requested_gpu_count and minimum and requested_gpu_count < minimum:
+            raise CliFailure(
+                "invalid_arguments",
+                f"{executor.huid} rents at least {minimum} GPUs{' with Jupyter' if jupyter else ''}. "
+                f"Request {minimum} or more, or pick another node.",
+                EXIT_CONFIGURATION_ERROR,
+            )
         rent_price = executor.price_per_gpu * rent_count if rent_count != executor.gpu_count else price_per_hour
 
     # renters wrote "I didn't even know it was a spot" and "throttled to 410 W, not shown before rental":
