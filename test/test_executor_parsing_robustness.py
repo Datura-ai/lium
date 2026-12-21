@@ -65,3 +65,28 @@ def test_a_gtx_card_is_typed_by_its_model_not_its_last_word(name):
     assert extract_gpu_type(name) == "GTX1660"
     assert gpu_short_matches("1660", extract_gpu_type(name)) and gpu_short_matches("gtx1660", extract_gpu_type(name))
     assert extract_gpu_type("NVIDIA GeForce GTX 1080") == "GTX1080"
+
+
+@pytest.mark.parametrize(
+    "name, want",
+    [
+        ("NVIDIA GB10", "GB10"),
+        ("NVIDIA GB200", "GB200"),
+        ("NVIDIA GB300", "GB300"),
+        ("NVIDIA GH200 480GB", "GH200"),
+        ("NVIDIA B200", "B200"),
+        ("NVIDIA H200", "H200"),
+    ],
+)
+def test_a_grace_card_is_typed_by_its_full_name_not_the_x86_card_inside_it(name, want):
+    from lium.sdk.utils import extract_gpu_type, gpu_short_matches
+
+    assert extract_gpu_type(name) == want
+    assert gpu_short_matches(want.lower(), extract_gpu_type(name))
+
+
+def test_an_x86_card_name_does_not_find_its_grace_relative():
+    from lium.sdk.utils import extract_gpu_type, gpu_short_matches
+
+    assert not gpu_short_matches("b200", extract_gpu_type("NVIDIA GB200"))
+    assert not gpu_short_matches("h200", extract_gpu_type("NVIDIA GH200 480GB"))
