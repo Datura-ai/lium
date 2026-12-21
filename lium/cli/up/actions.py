@@ -97,9 +97,22 @@ class ResolveExecutorAction:
         else:
             executors = lium.ls(gpu_type=gpu, min_cpus=min_cpus)
 
-            if count:
-                # a rent with no count takes the node's free GPUs, not the host total
-                executors = [e for e in executors if rented_gpu_count(e) == count]
+            # The count rides on the rent, one GPU for a model order as on the spec path (DAH-8559): a backend
+            # whose /version could not be read lands here, and a rent with no count takes every free GPU, also
+            # ones freed after this listing. A host qualifies when that many are free and it splits to them: not
+            # whole only, and its provider's minimum per rent is no more than that (a rent below it is refused).
+            # A rent without Jupyter holds one port fewer, so its own minimum applies (DAH-5806).
+            wanted = count or (1 if gpu else None)
+            if wanted:
+                whole, minimum = (
+                    ("whole_host_only", "min_gpu_count") if ctx.get("jupyter")
+                    else ("whole_host_only_ssh_only", "min_gpu_count_ssh_only")
+                )
+                executors = [
+                    e for e in executors
+                    if (getattr(e, minimum, None) or 1) <= wanted
+                    and (rented_gpu_count(e) == wanted or (rented_gpu_count(e) > wanted and not getattr(e, whole, None)))
+                ]
             if country:
                 executors = [
                     e for e in executors
@@ -147,7 +160,10 @@ class ResolveExecutorAction:
             executor = ordered[0]
             return ActionResult(
                 ok=True,
-                data={"executor": executor, "auto_selected": True, "candidates": len(ordered)},
+                data={
+                    "executor": executor, "auto_selected": True, "candidates": len(ordered),
+                    "requested_gpu_count": wanted,
+                },
             )
 
         return ActionResult(ok=True, data={"executor": executor})

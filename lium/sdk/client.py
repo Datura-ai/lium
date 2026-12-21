@@ -1340,6 +1340,12 @@ class Lium:
                 else (executor_dict["min_gpu_count_for_rental"] is None
                       if "min_gpu_count_for_rental" in executor_dict else None)
             ),
+            min_gpu_count=_int_or_none(executor_dict, "min_gpu_count_for_rental"),
+            min_gpu_count_ssh_only=_int_or_none(
+                executor_dict,
+                "min_gpu_count_for_ssh_only_rental"
+                if "min_gpu_count_for_ssh_only_rental" in executor_dict else "min_gpu_count_for_rental",
+            ),
             interconnect=interconnect,
             nvlink=nvlink,
             gpu_power_limited=gpu_power_limited,

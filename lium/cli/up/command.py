@@ -160,7 +160,7 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
 @click.option("--volume", "-v", help="Volume spec: 'id:<HUID>' or 'new:name=<NAME>[,desc=<DESC>]'")
 @click.option("--yes", "-y", is_flag=True, help="Skip confirmation prompt")
 @click.option("--gpu", help="Filter nodes by GPU type (e.g., H200, A6000)", shell_complete=get_gpu_completions)
-@click.option("--count", "-c", type=int, help="Number of GPUs per pod (with NODE_ID: rent that many of the node's GPUs, if the provider allows splitting)")
+@click.option("--count", "-c", type=int, help="Number of GPUs per pod (1 by default with --gpu; with NODE_ID: rent that many of the node's GPUs, if the provider allows splitting)")
 @click.option("--country", help="Filter nodes by ISO country code (e.g., US, FR)")
 @click.option("--min-cpus", "min_cpus", type=int, help="Minimum CPU thread count (the CPUs column of 'lium ls')")
 @click.option("--ports", "-p", type=int, help="Minimum number of available ports required")
@@ -460,6 +460,7 @@ def up_command(
                 "ports": ports,
                 "template_id": template_id,
                 "dockerfile_content": dockerfile_content,
+                "jupyter": jupyter,
             })
         )
     except LiumError as exc:
@@ -479,10 +480,11 @@ def up_command(
     # What the rental bills: the server's figure when it picked (a split of a larger node
     # costs price_per_gpu × count, not the node's total), else the node's total $/h.
     server_price_per_hour = result.data.get("price_per_hour")
-    price_per_hour = server_price_per_hour or executor.price_per_hour
+    listed_count = result.data.get("requested_gpu_count")  # a listing pick's count (DAH-8559)
+    price_per_hour = server_price_per_hour or rental_price_per_hour(executor, listed_count)
     # The GPUs the rental gets, next to what they cost: on the spec path the server may rent a
     # split of a larger node, so the node's own count would overstate it.
-    gpu_count = result.data.get("gpu_count") or executor.gpu_count
+    gpu_count = result.data.get("gpu_count") or listed_count or executor.gpu_count
     spec = result.data.get("spec")
     if result.data.get("auto_selected"):
         # Name the pick and its total $/h before anything is billed: with -y the
@@ -576,7 +578,7 @@ def up_command(
         # price and refuse a valid budget.
         if server_price_per_hour is None:
             price_per_hour = rental_price_per_hour(
-                executor, count if count is not None else rented_gpu_count(executor)
+                executor, count if count is not None else (listed_count or rented_gpu_count(executor))
             )
         hours = budget_hours(budget_usd, price_per_hour)
         if hours is None:
@@ -597,8 +599,9 @@ def up_command(
     # included: the API refuses a count the node cannot serve right now before anything is billed,
     # and the provider's splitting policy decides whether N is allowed. Without -c the rent takes
     # the node's free GPUs, so the prompt names that count and its price. On the spec path the
-    # server already picked the split and priced it (gpu_count / price_per_hour above).
-    requested_gpu_count = count if executor_id and count else None
+    # server already picked the split and priced it (gpu_count / price_per_hour above). A node picked
+    # from the listing carries the count it was picked for (one for a model order, DAH-8559).
+    requested_gpu_count = count if executor_id and count else listed_count
     if spec:
         rent_count, rent_price = gpu_count, price_per_hour
     else:
@@ -986,7 +989,9 @@ def up_command(
     verify_ctx = {
         "lium": lium,
         "pod": pod,
-        "expected_count": count if count is not None else (rented_gpus if spec else rented_gpu_count(executor)),
+        "expected_count": count if count is not None else (
+            rented_gpus if spec else requested_gpu_count or rented_gpu_count(executor)
+        ),
         "executor_id": executor.id,
         "verify_via_ssh": verify_gpus,
     }

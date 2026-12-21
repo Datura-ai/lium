@@ -90,6 +90,9 @@ class _FakeLium:
     def ls(self, **kwargs):
         return [_executor(self.node_gpus, free=self.node_free)]
 
+    def unknown_gpu_type(self, gpu):
+        return None  # H200 is a known type: an empty pick is "No nodes available"
+
     def default_docker_template(self, executor_id):
         return SimpleNamespace(id="tpl-1", name="pytorch")
 
@@ -119,7 +122,8 @@ class _FakeLium:
         _FakeLium.removed.append(pod.huid)
 
 
-def _run_up(monkeypatch, *args, node_gpus=8, free=WHOLE_HOST, billed=8, visible=8, exec_error=None, by_node=False, yes=True):
+def _run_up(monkeypatch, *args, node_gpus=8, free=WHOLE_HOST, billed=8, visible=8, exec_error=None, by_node=False, yes=True,
+            by_gpu=False):
     """Run `up`. A `-c` selects by --gpu filter (the count as a filter) unless `by_node`, where it is
     the number of the named node's GPUs to rent (DAH-3074). `yes=False` leaves the confirm prompt in."""
     _FakeLium.node_gpus = node_gpus
@@ -133,8 +137,63 @@ def _run_up(monkeypatch, *args, node_gpus=8, free=WHOLE_HOST, billed=8, visible=
     monkeypatch.setattr(up_module, "Lium", _FakeLium)
     monkeypatch.setattr(up_module, "ensure_config", lambda: None)
     monkeypatch.setattr("lium.cli.ls.command.ls_store_executor", lambda **kwargs: [])
-    target = ["some-node-id"] if by_node or "-c" not in args else ["--gpu", "H200"]
+    target = ["--gpu", "H200"] if by_gpu or (not by_node and "-c" in args) else ["some-node-id"]
     return CliRunner().invoke(cli, ["up", *target, *(["-y"] if yes else []), "--no-ssh", *args])
+
+
+def test_up_gpu_without_count_rents_one_gpu_when_the_server_advertises_no_rent_by_spec(monkeypatch):
+    """DAH-8559: an unreadable or older /version must not turn the published one-GPU order into the whole host."""
+    result = _run_up(monkeypatch, node_gpus=8, billed=1, visible=1, by_gpu=True)
+
+    assert result.exit_code == 0, result.output
+    assert _FakeLium.up_kwargs.get("gpu_count") == 1
+    assert "(1×H200" in result.output and "$8.00/h" in result.output  # the pick names one card and its price
+
+
+def test_up_gpu_with_count_one_takes_a_host_with_more_free_and_sends_the_count(monkeypatch):
+    """DAH-8559: -c 1 kept only hosts with exactly one free and then sent no count (more could free up)."""
+    result = _run_up(monkeypatch, "-c", "1", node_gpus=8, billed=1, visible=1)
+
+    assert result.exit_code == 0, result.output
+    assert _FakeLium.up_kwargs.get("gpu_count") == 1
+
+
+def test_up_gpu_without_count_skips_a_whole_host_only_node(monkeypatch):
+    """DAH-8559: a node that rents whole only cannot serve one GPU, so nothing is rented on it."""
+    plain = _executor
+
+    def whole_host_only(*args, **kwargs):
+        executor = plain(*args, **kwargs)
+        executor.whole_host_only = executor.whole_host_only_ssh_only = True
+        return executor
+
+    monkeypatch.setitem(globals(), "_executor", whole_host_only)
+    result = _run_up(monkeypatch, node_gpus=8, by_gpu=True)
+
+    assert result.exit_code != 0
+    assert "No nodes available" in result.output
+    assert _FakeLium.up_kwargs == {}
+
+
+@pytest.mark.parametrize("gpu, count, jupyter", [("H200", None, False), ("H200", 2, False), ("H200", 2, True),
+                                                 (None, 1, False)])
+def test_the_listing_pick_skips_a_node_whose_minimum_is_above_the_count(gpu, count, jupyter):
+    """lium#520 review: a cheaper node with a four-GPU minimum was picked for one or two GPUs; the API refused."""
+    from lium.cli.up.actions import ResolveExecutorAction
+
+    cheap, fitting = _executor(8), _executor(8)
+    cheap.id, cheap.price_per_gpu, fitting.id, fitting.price_per_gpu = "cheap", 0.30, "fitting", 0.50
+    for node, minimum in ((cheap, 4), (fitting, 1)):
+        node.whole_host_only = node.whole_host_only_ssh_only = False
+        node.min_gpu_count = node.min_gpu_count_ssh_only = minimum
+    if jupyter:
+        cheap.min_gpu_count_ssh_only = 1  # only the Jupyter rent's own minimum applies to a Jupyter rent
+    lium = SimpleNamespace(supports=lambda feature: False, ls=lambda **kwargs: [cheap, fitting])
+
+    result = ResolveExecutorAction().execute({"lium": lium, "gpu": gpu, "count": count, "jupyter": jupyter})
+
+    assert result.ok and result.data["executor"].id == "fitting"
+    assert result.data["requested_gpu_count"] == (count or 1)
 
 
 def test_up_fails_on_a_silent_gpu_downgrade(monkeypatch):
