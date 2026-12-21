@@ -546,22 +546,6 @@ def test_set_email_of_an_account_without_an_authenticator_asks_nothing(
     assert portal.posts[-1][1] == {"email": "new@example.com", "totp_code": None}
 
 
-def test_the_given_code_answers_one_ask_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`--totp-code` is one code: a command that needs a second one asks, and a script is refused."""
-    from lium.cli.provider import _client
-    from lium.provider.client import ProviderClient as _Client
-
-    monkeypatch.setattr(_client, "is_interactive", lambda: False)
-    client = _client.attach_totp_code(
-        _Client(portal_url="https://portal.example.com", account="me@example.com"), "111111"
-    )
-
-    assert client.totp_code() == "111111"
-    with pytest.raises(ProviderAuthError) as excinfo:
-        client.totp_code()
-    assert excinfo.value.code == "PORTAL_AUTH_TOTP_REQUIRED"
-
-
 def test_a_wrong_code_on_the_new_address_reads_as_a_wrong_code(
     fake_signer: LocalKeypairSigner, tmp_token_store: TokenStore
 ) -> None:

@@ -81,7 +81,7 @@ def stop_if_dry_run(ctx: click.Context) -> None:
     params = {
         k: v
         for k, v in ctx.params.items()
-        if not k.startswith("_override") and "password" not in k and k != "totp_code"
+        if not k.startswith("_override") and "password" not in k
     }
     if opts.get("json"):
         render(ctx, {"dry_run": True, "command": ctx.command_path, "params": params})
@@ -91,13 +91,14 @@ def stop_if_dry_run(ctx: click.Context) -> None:
     ctx.exit(0)
 
 
-def require_persona_ack(ctx: click.Context) -> None:
+def require_persona_ack(ctx: click.Context, *, stdin_reserved: bool = False) -> None:
     """Run the persona gate before any spend-affecting subcommand.
 
     Mirrors :func:`lium.cli.provider.command.enforce_persona_gate` but lives
     here to avoid a circular import (the subgroup modules in turn import
     ``command.py`` only via the umbrella). Every write passes here first, so
-    ``--dry-run`` stops here too.
+    ``--dry-run`` stops here too. When ``stdin_reserved`` is true, require
+    explicit or cached acknowledgment without reading stdin.
     """
     stop_if_dry_run(ctx)
     opts = (ctx.obj or {}).get("provider_opts") or {}
@@ -106,6 +107,8 @@ def require_persona_ack(ctx: click.Context) -> None:
         coldkey=opts.get("coldkey"),
         hotkey=opts.get("hotkey"),
         yes_flag=bool(opts.get("yes")),
+        # A pending code must never be read as consent.
+        input_func=(lambda: "n") if stdin_reserved else None,
     )
     if ok:
         return
