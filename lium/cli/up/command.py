@@ -486,6 +486,54 @@ def up_command(
     # split of a larger node, so the node's own count would overstate it.
     gpu_count = result.data.get("gpu_count") or listed_count or executor.gpu_count
     spec = result.data.get("spec")
+    # `lium up <node> -c N` rents N of the node's GPUs. The count is always sent, the host total
+    # included: the API refuses a count the node cannot serve right now before anything is billed,
+    # and the provider's splitting policy decides whether N is allowed. Without -c the rent takes
+    # the node's free GPUs, so the prompt names that count and its price. On the spec path the
+    # server already picked the split and priced it (gpu_count / price_per_hour above). A node picked
+    # from the listing carries the count it was picked for (one for a model order, DAH-8559).
+    # Every count refusal below runs here, before any price, estimate, budget line or prompt is shown.
+    requested_gpu_count = count if executor_id and count else listed_count
+    if not spec:
+        rent_count = requested_gpu_count or rented_gpu_count(executor)
+        # What the API would refuse anyway is refused here, before a prompt that would read
+        # "0×H200 of 4 at $0.00/h" or "5×H200 of 2". A count within the host but above the
+        # free GPUs is left to the API: the provider's splitting policy decides that one.
+        if rent_count < 1:
+            raise CliFailure(
+                "no_free_gpus",
+                f"No GPU of {executor.huid} is free right now ({executor.gpu_count} on the node, all rented).",
+                EXIT_GENERAL_ERROR,
+            )
+        if rent_count > executor.gpu_count:
+            raise CliFailure(
+                "invalid_arguments",
+                f"-c {rent_count}: {executor.huid} has {executor.gpu_count} GPU(s).",
+                EXIT_CONFIGURATION_ERROR,
+            )
+        # without --jupyter the rent is SSH-only and holds one port fewer, so its own minimum applies
+        if getattr(executor, "whole_host_only" if jupyter else "whole_host_only_ssh_only", None):
+            # The backend counts the GPU rows and is the authority on "whole"; the listed
+            # gpu_count can differ from them. Refuse only a count clearly below what the listing
+            # says is free. Any other explicit -c is sent as given (the API refuses it if it is
+            # not the whole host); never drop it, that would bill more than was asked for.
+            free = executor.available_gpu_count or executor.gpu_count
+            if requested_gpu_count and requested_gpu_count < free:
+                raise CliFailure(
+                    "invalid_arguments",
+                    f"{executor.huid} rents whole only. Request all {free} GPUs.",
+                    EXIT_CONFIGURATION_ERROR,
+                )
+        # the provider's known minimum per rent, for this rent's mode: a count below it is refused, never
+        # raised to it (that would bill more than was asked for). Unknown: left to the API.
+        minimum = getattr(executor, "min_gpu_count" if jupyter else "min_gpu_count_ssh_only", None)
+        if requested_gpu_count and minimum and requested_gpu_count < minimum:
+            raise CliFailure(
+                "invalid_arguments",
+                f"{executor.huid} rents at least {minimum} GPUs{' with Jupyter' if jupyter else ''}. "
+                f"Request {minimum} or more, or pick another node.",
+                EXIT_CONFIGURATION_ERROR,
+            )
     if result.data.get("auto_selected"):
         # Name the pick and its total $/h before anything is billed: with -y the
         # confirmation below is skipped and the price would first appear in `ps`.
@@ -595,55 +643,9 @@ def up_command(
                 EXIT_CONFIGURATION_ERROR,
             )
         ui.dim(f"Budget ${budget_usd:.2f} at ${price_per_hour:.2f}/h ≈ {hours:.1f}h of runtime")
-    # `lium up <node> -c N` rents N of the node's GPUs. The count is always sent, the host total
-    # included: the API refuses a count the node cannot serve right now before anything is billed,
-    # and the provider's splitting policy decides whether N is allowed. Without -c the rent takes
-    # the node's free GPUs, so the prompt names that count and its price. On the spec path the
-    # server already picked the split and priced it (gpu_count / price_per_hour above). A node picked
-    # from the listing carries the count it was picked for (one for a model order, DAH-8559).
-    requested_gpu_count = count if executor_id and count else listed_count
     if spec:
         rent_count, rent_price = gpu_count, price_per_hour
     else:
-        rent_count = requested_gpu_count or rented_gpu_count(executor)
-        # What the API would refuse anyway is refused here, before a prompt that would read
-        # "0×H200 of 4 at $0.00/h" or "5×H200 of 2". A count within the host but above the
-        # free GPUs is left to the API: the provider's splitting policy decides that one.
-        if rent_count < 1:
-            raise CliFailure(
-                "no_free_gpus",
-                f"No GPU of {executor.huid} is free right now ({executor.gpu_count} on the node, all rented).",
-                EXIT_GENERAL_ERROR,
-            )
-        if rent_count > executor.gpu_count:
-            raise CliFailure(
-                "invalid_arguments",
-                f"-c {rent_count}: {executor.huid} has {executor.gpu_count} GPU(s).",
-                EXIT_CONFIGURATION_ERROR,
-            )
-        # without --jupyter the rent is SSH-only and holds one port fewer, so its own minimum applies
-        if getattr(executor, "whole_host_only" if jupyter else "whole_host_only_ssh_only", None):
-            # The backend counts the GPU rows and is the authority on "whole"; the listed
-            # gpu_count can differ from them. Refuse only a count clearly below what the listing
-            # says is free. Any other explicit -c is sent as given (the API refuses it if it is
-            # not the whole host); never drop it, that would bill more than was asked for.
-            free = executor.available_gpu_count or executor.gpu_count
-            if requested_gpu_count and requested_gpu_count < free:
-                raise CliFailure(
-                    "invalid_arguments",
-                    f"{executor.huid} rents whole only. Request all {free} GPUs.",
-                    EXIT_CONFIGURATION_ERROR,
-                )
-        # the provider's known minimum per rent, for this rent's mode: a count below it is refused before any
-        # quote or prompt, never raised to it (that would bill more than was asked for). Unknown: left to the API.
-        minimum = getattr(executor, "min_gpu_count" if jupyter else "min_gpu_count_ssh_only", None)
-        if requested_gpu_count and minimum and requested_gpu_count < minimum:
-            raise CliFailure(
-                "invalid_arguments",
-                f"{executor.huid} rents at least {minimum} GPUs{' with Jupyter' if jupyter else ''}. "
-                f"Request {minimum} or more, or pick another node.",
-                EXIT_CONFIGURATION_ERROR,
-            )
         rent_price = executor.price_per_gpu * rent_count if rent_count != executor.gpu_count else price_per_hour
 
     # renters wrote "I didn't even know it was a spot" and "throttled to 410 W, not shown before rental":

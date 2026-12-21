@@ -161,6 +161,8 @@ def test_up_gpu_with_count_one_takes_a_host_with_more_free_and_sends_the_count(m
 @pytest.mark.parametrize("args, ssh_min, jupyter_min, refused", [
     (["-c", "1"], 4, 4, True),                 # below the known minimum: refused before the prompt
     (["-c", "1", "--jupyter"], 1, 4, True),    # a Jupyter rent takes the Jupyter minimum, not the SSH-only one
+    (["-c", "1", "--jupyter", "--budget", "50"], 1, 4, True),  # lium#524 review: refused before the budget line
+    (["-c", "1", "--budget", "50"], 1, 4, False),              # the SSH-only control still rents one
     (["-c", "1"], 1, 4, False),                # SSH-only allows one
     (["-c", "4"], 4, 4, False),                # at the minimum: sent as asked
     (["-c", "1"], None, None, False),          # unknown minimum: left to the API, as before
@@ -181,6 +183,7 @@ def test_up_node_refuses_a_count_below_its_known_minimum(monkeypatch, args, ssh_
 
     if refused:
         assert result.exit_code != 0 and "at least 4" in result.output, result.output
+        assert "$" not in result.output and "Est. deploy" not in result.output, result.output  # no price or quote first
         assert _FakeLium.up_kwargs == {}  # nothing rented, never raised to the minimum
     else:
         assert _FakeLium.up_kwargs.get("gpu_count") == count, result.output
