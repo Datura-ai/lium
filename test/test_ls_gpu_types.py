@@ -14,7 +14,9 @@ def _node(node_id: str, gpu: str, price: float):
     return node
 
 
-FLEET = [_node("h200-dear", "H200", 3.0), _node("h100", "H100", 2.5), _node("h200-cheap", "H200", 2.0)]
+FLEET = [
+    _node("h200-dear", "H200", 3.0), _node("h100", "H100", 2.5), _node("h200-cheap", "H200", 2.0), _node("h200-mid", "H200", 2.2),
+]
 
 
 def _ls(monkeypatch, *args):
@@ -38,14 +40,14 @@ def _stored_rows(monkeypatch, *args):
 def test_plain_ls_has_one_row_per_type_and_up_rents_its_cheapest_node(monkeypatch):
     output = _ls(monkeypatch).output
 
-    rows = [line.split() for line in output.splitlines() if line.strip()[:2] in ("1 ", "2 ")]
-    assert [(row[1], row[3], row[4]) for row in rows] == [("H200", "2", "2.00"), ("H100", "1", "2.50")]
-    assert _stored_rows(monkeypatch) == ["h200-cheap", "h100"]
+    rows = [line.split() for line in output.splitlines() if line.strip()[:2] in ("1 ", "3 ")]
+    assert [(row[0], row[1], row[3], row[4]) for row in rows] == [("1", "H200", "3", "2.00"), ("3", "H100", "1", "2.50")]
 
 
-@pytest.mark.parametrize("args", [("--sort", "price_gpu"), ("--limit", "9"), ("--format", "json")])
-def test_any_option_lists_every_node(monkeypatch, args):
-    assert _stored_rows(monkeypatch, *args) == ["h200-cheap", "h100", "h200-dear"]
+@pytest.mark.parametrize("args", [(), ("--sort", "price_gpu"), ("--limit", "9"), ("--format", "json")])
+def test_every_listing_gives_a_node_the_same_number(monkeypatch, args):
+    # `ls`, then `ls --format json` in another shell, then `up 3`: still the H100 the first table showed
+    assert _stored_rows(monkeypatch, *args) == ["h200-cheap", "h200-mid", "h100", "h200-dear"]
 
 
 @pytest.mark.parametrize("args", [(), ("--format", "json"), ("--max-price", "9")])

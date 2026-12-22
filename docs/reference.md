@@ -143,7 +143,7 @@ Full reference with every flag and runnable examples: <https://docs.lium.io/deve
 ### Command Examples
 
 ```bash
-# One row per GPU type; `lium up <row>` rents that type's cheapest node
+# One row per GPU type; `lium up <index>` rents that type's cheapest node
 lium ls
 
 # Filter nodes; any filter, --sort or --limit lists the nodes themselves

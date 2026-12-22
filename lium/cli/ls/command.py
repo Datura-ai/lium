@@ -100,7 +100,8 @@ def ls_command(
     """List available GPU nodes.
 
     With no filter, sort or limit the table has one row per GPU type, and
-    `lium up <row>` rents that type's cheapest node. Any filter, --sort or --limit
+    `lium up <index>` rents that type's cheapest node (# is its index among all nodes,
+    as in --format json). Any filter, --sort or --limit
     lists the nodes themselves; --format json always does.
 
     Rows are cheapest $/GPU·h first; nodes without a price come last. ★ marks

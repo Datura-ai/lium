@@ -43,7 +43,7 @@ On a machine with no browser, create a key at https://lium.io/api-keys and run `
 ```bash
 lium ls                               # one row per GPU type: nodes, lowest price
 lium ls --gpu H100                    # every H100 node
-lium up 1 --name demo --ttl 6h        # rent row 1 of the last list
+lium up 1 --name demo --ttl 6h        # rent number 1 of the last list
 lium up --gpu A100 --name demo --ttl 6h   # or the cheapest A100 node
 ```
 
@@ -51,7 +51,7 @@ lium up --gpu A100 --name demo --ttl 6h   # or the cheapest A100 node
 after six hours, so a forgotten one stops billing. `lium ls` also filters by `--count`, `--country`, `--max-price` and
 `--tier`; see `lium ls --help`.
 
-A row number points at the last list you printed. In scripts use the node's name from the Id column.
+The number in front of a row points at the last list you printed. In scripts use the node's name from the Id column.
 
 ## 4. Run something
 
