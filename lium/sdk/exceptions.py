@@ -12,8 +12,9 @@ class LiumError(Exception):
 
     ``code``, ``hint`` and ``request_id`` come from the API's error envelope
     (``error: {code, message, hint, request_id}``) and the ``X-Request-Id``
-    header; all three are ``None`` when the server did not send them. ``data`` is the error body's structured
-    fields on a plain API error, such as validation details, or ``{}`` when none were sent.
+    header; all three are ``None`` when the server did not send them. On a plain API
+    error ``data`` is the first dictionary found at ``error.data``, ``message`` or ``detail`` of the error body, or
+    ``{}`` when there is none.
     """
 
     def __init__(self, message: str = "", *, code: str | None = None, hint: str | None = None,

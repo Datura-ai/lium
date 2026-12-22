@@ -287,8 +287,8 @@ class ApiKeysClient:
         """Mint a key (``POST /keys``); the secret is in the returned ``key`` this once.
 
         If the server asks for a second factor, this raises :class:`LiumSecondFactorRequired` (the server's words);
-        call again with ``totp_code``, an authenticator or recovery code. Do not pass it before the server asks: a
-        server without that check refuses the field (422).
+        call again with ``totp_code``, an authenticator or recovery code. Do not pass ``totp_code`` before the
+        server asks: a server without that check refuses the field (422).
 
         ``scopes`` defaults to :data:`DEFAULT_SCOPES` (``read``, ``rent``, ``manage``) and is always sent, so
         ``billing`` — the money routes — is on a key only when named, alone or next to the other scopes.
