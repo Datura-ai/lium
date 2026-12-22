@@ -1,10 +1,9 @@
 """Configuration management for Lium CLI."""
 
 import os
-import json
 from configparser import ConfigParser
 from pathlib import Path
-from typing import Any, Optional, Dict, List
+from typing import Optional, Dict
 from rich.prompt import Prompt
 
 from lium.cli.interactive import is_interactive, noninteractive_reason
@@ -273,34 +272,7 @@ class ConfigManager:
             return None
         
         return api_key
-    
-    def get_or_ask(self, key: str, prompt_text: str, password: bool = False, default: Optional[str] = None) -> str:
-        """Get config value or ask user if not set.
-
-        Without a terminal the question is skipped: ``default`` is used when
-        given, otherwise the caller must supply the value another way.
-        """
-        value = self.get(key)
-        if not value:
-            if not is_interactive():
-                if default is None:
-                    self._require_terminal_for(key)
-                return default
-            value = Prompt.ask(prompt_text, password=password, default=default)
-            if value:
-                self.set(key, value)
-        return value
 
 
 # Global config instance
 config = ConfigManager()
-
-
-def get_config_value(key: str) -> Optional[str]:
-    """Get configuration value (backward compatibility)."""
-    return config.get(key)
-
-
-def get_config_path() -> Path:
-    """Get configuration file path (backward compatibility)."""
-    return config.get_config_path()

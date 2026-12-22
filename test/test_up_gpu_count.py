@@ -136,7 +136,6 @@ def _run_up(monkeypatch, *args, node_gpus=8, free=WHOLE_HOST, billed=8, visible=
     _FakeLium.up_kwargs = {}
     monkeypatch.setattr(up_module, "Lium", _FakeLium)
     monkeypatch.setattr(up_module, "ensure_config", lambda: None)
-    monkeypatch.setattr("lium.cli.ls.command.ls_store_executor", lambda **kwargs: [])
     target = ["--gpu", "H200"] if by_gpu or (not by_node and "-c" in args) else ["some-node-id"]
     return CliRunner().invoke(cli, ["up", *target, *(["-y"] if yes else []), "--no-ssh", *args])
 

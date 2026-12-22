@@ -1,4 +1,4 @@
-import base64, hashlib, os, secrets, sys, time, requests, webbrowser
+import base64, hashlib, os, secrets, time, requests, webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlsplit

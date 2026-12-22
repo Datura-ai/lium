@@ -25,8 +25,6 @@ from __future__ import annotations
 
 import click
 
-from lium.cli.provider._persona import confirm_persona
-from lium.cli.provider._render import emit_error, fatal
 from lium.cli.provider.config import config_command
 from lium.cli.provider.node import node_command
 from lium.cli.provider.portal import portal_command
@@ -38,7 +36,6 @@ from lium.cli.provider.queries import (
 from lium.cli.provider.status import status_command
 from lium.cli.provider.sync import sync_command
 from lium.cli.utils import json_output_requested
-from lium.provider.errors import ProviderError
 
 
 @click.group("provider")
@@ -124,13 +121,6 @@ def provider_command(
     # Click could short-circuit on the help flag.
 
 
-@provider_command.result_callback()
-@click.pass_context
-def _provider_result(ctx: click.Context, result, **_kwargs) -> None:
-    """No-op result hook reserved for future post-command bookkeeping."""
-    del ctx, result
-
-
 provider_command.add_command(portal_command, name="portal")
 provider_command.add_command(status_command, name="status")
 provider_command.add_command(node_command, name="node")
@@ -141,35 +131,4 @@ provider_command.add_command(machine_request_command, name="machine-request")
 provider_command.add_command(machine_command, name="machine")
 
 
-# Re-exported for symmetry with other CLI subgroups.
-def handle_provider_error(ctx: click.Context, err: ProviderError) -> int:
-    """Map a ProviderError to its exit code; used by subcommand try/except."""
-    return emit_error(ctx, err)
-
-
-def enforce_persona_gate(ctx: click.Context) -> None:
-    """Run the persona gate for spend-affecting subcommands.
-
-    Called as the first action of any subcommand that takes a spend-affecting
-    or otherwise-irreversible action (register, node mutations,
-    install). If the user declines, exits with ``ARG_INVALID`` exit code.
-    """
-    opts = (ctx.obj or {}).get("provider_opts") or {}
-    ok = confirm_persona(
-        ctx,
-        coldkey=opts.get("coldkey"),
-        hotkey=opts.get("hotkey"),
-        yes_flag=bool(opts.get("yes")),
-    )
-    if not ok:
-        fatal(
-            ctx,
-            ProviderError(
-                "persona confirmation declined; aborting spend-affecting command",
-                code="ARG_INVALID",
-                hint="Re-run with --yes or set LIUM_PROVIDER_ACK=1.",
-            ),
-        )
-
-
-__all__ = ["enforce_persona_gate", "handle_provider_error", "provider_command"]
+__all__ = ["provider_command"]

@@ -15,7 +15,6 @@ hiddenimports = [
     "requests",
     "dotenv",
     "pydantic",
-    "loguru",
     "yaml",
     "click",
     "rich",
@@ -23,12 +22,10 @@ hiddenimports = [
     "Levenshtein",
     "netaddr",
     "aiohttp",
-    "docker",
     "git",
     "jinja2",
     "plotly",
     "plotille",
-    "backoff",
     "importlib.metadata",
 ]
 

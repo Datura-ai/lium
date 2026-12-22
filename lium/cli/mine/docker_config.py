@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable
 
 from .models import CommandResult, DockerState, VerificationCheck, VerificationResult
 from .storage import has_project_quota_option, load_mount_info

@@ -6,7 +6,7 @@ import platform
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, Any
+from typing import Dict
 from rich.console import Console as RichConsole
 
 from lium.cli.settings import config

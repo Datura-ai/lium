@@ -38,7 +38,6 @@ from . import telemetry
 from .themed_console import ThemedConsole
 from dataclasses import dataclass
 from rich.markup import escape
-from rich.prompt import Prompt
 
 T = TypeVar("T")
 
@@ -148,36 +147,6 @@ def format_date(timestamp: str) -> str:
         return dt.strftime("%Y-%m-%d")
 
 
-def _prompt_value(
-    prompt_text: str,
-    default_value: T,
-    value: T,
-    cast: Callable[[str], T],
-    validate: Callable[[T], bool],
-) -> T:
-    """Loop: Enter -> default, invalid -> reprompt until valid.
-
-    Without a terminal there is no loop: the default is the answer.
-    """
-    default_str = str(default_value)
-    if value != default_value or not is_interactive():
-        return value
-    while True:
-        raw = Prompt.ask(prompt_text, default=default_str)
-        # Empty/Enter -> use default
-        if raw.strip() == "":
-            return default_value
-        try:
-            value = cast(raw)
-        except Exception:
-            console.error("Invalid value, please try again")
-            continue
-        if not validate(value):
-            console.error("Invalid value, please try again")
-            continue
-        return value
-
-
 @dataclass
 class BackupParams:
     """Backup configuration parameters."""
@@ -199,16 +168,6 @@ class BackupParams:
         
         if self.retention <= 0:
             raise ValueError(f"Backup retention must be positive, got: {self.retention}")
-    
-    def display_info(self) -> str:
-        """Return formatted display info for backup configuration."""
-        if not self.enabled:
-            return "Backup: disabled"
-        
-        freq_display = f"{self.frequency}h" if self.frequency != 24 else "daily"
-        ret_display = f"{self.retention} days" if self.retention != 7 else "1 week"
-        
-        return f"Backup: {self.path} every {freq_display}, retained for {ret_display}"
 
 
 @contextmanager
@@ -1364,11 +1323,6 @@ def wait_for_pod_ready(
     return lium_client.wait_ready(pod_id, timeout=timeout, poll_interval=None, on_poll=on_poll)
 
 
-# The old name, kept only until the open PRs that still import it (lium#141, #155, #172) land;
-# then it goes.
-wait_ready_no_timeout = wait_for_pod_ready
-
-
 def get_pytorch_template_id() -> Optional[str]:
     """Get the template ID for the newest PyTorch template."""
     
@@ -1438,63 +1392,6 @@ def ensure_config():
             raise CliFailure("ssh_key_setup_failed", result.error, EXIT_CONFIGURATION_ERROR)
 
 
-def ensure_backup_params(
-    enabled: bool = True, 
-    path: str = config.default_backup_path, 
-    frequency: int = config.default_backup_frequency, 
-    retention: int = config.default_backup_retention, 
-    skip_prompts: bool = False
-) -> BackupParams:
-    """Create and validate backup parameters, prompt if needed.
-    
-    - If prompts run: Enter -> default, invalid -> ask again (uniform for all fields).
-    - If prompts are skipped: uses passed values as-is.
-    """
-    if not enabled:
-        return BackupParams(enabled=False)
-
-    final_path, final_frequency, final_retention = path, frequency, retention
-
-    # Keep original behavior: only prompt when using the built-in defaults and prompts not skipped
-    default_tuple = (config.default_backup_path, config.default_backup_frequency, config.default_backup_retention)
-    if not skip_prompts and (path, frequency, retention) == default_tuple:
-        console.info("Configuring automated backups...")
-
-        final_path = _prompt_value(
-            "[cyan]Backup path[/cyan]",
-            default_value=config.default_backup_path,
-            value=path,
-            cast=str,
-            validate=lambda p: isinstance(p, str) and p.startswith("/"),
-        )
-
-        final_frequency = _prompt_value(
-            "[cyan]Backup frequency in hours[/cyan] (e.g., 6, 12, 24)",
-            default_value=config.default_backup_frequency,
-            value=frequency,
-            cast=int,
-            validate=lambda x: isinstance(x, int) and x > 0,
-        )
-
-        final_retention = _prompt_value(
-            "[cyan]Backup retention in days[/cyan] (e.g., 7, 14, 30)",
-            default_value=config.default_backup_retention,
-            value=retention,
-            cast=int,
-            validate=lambda x: isinstance(x, int) and x > 0,
-        )
-
-    params = BackupParams(
-        enabled=True,
-        path=final_path,
-        frequency=final_frequency,
-        retention=final_retention,
-    )
-    # Let validate() raise with a clear message if something is wrong
-    params.validate()
-    return params
-
-
 def setup_backup(lium, pod: PodInfo, backup_params: BackupParams, replace_existing: bool = True) -> None:
     """Setup backup for a pod using lium SDK.
     
@@ -1505,8 +1402,6 @@ def setup_backup(lium, pod: PodInfo, backup_params: BackupParams, replace_existi
     """
     if not backup_params.enabled:
         return
-    
-    pod_name = pod.name or pod.huid
     
     try:
         lium.backup_create(

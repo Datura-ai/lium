@@ -1,11 +1,11 @@
 """List (ls) command implementation."""
 
 import json
-from typing import Optional, List
+from typing import Optional
 import click
 from rich.markup import escape
 
-from lium.sdk import Lium, ExecutorInfo
+from lium.sdk import Lium
 from lium.cli import ui
 from lium.cli.utils import (
     SIGNUP_NUDGE,
@@ -21,13 +21,6 @@ from lium.cli.completion import get_gpu_completions
 from lium.cli.workspaces.context import show_workspace
 from . import validation, display, filters as node_filters
 from .actions import GetExecutorsAction
-
-
-def ls_store_executor(gpu_type: Optional[str] = None) -> List[ExecutorInfo]:
-    """Load and store nodes without displaying them, in the order `lium ls` prints them."""
-    sorted_executors, _ = display.sort_executors(Lium().ls(gpu_type=gpu_type))
-    store_executor_selection(sorted_executors)
-    return sorted_executors
 
 
 @click.command("ls", epilog="Use --format json for machine-readable output.")
