@@ -320,4 +320,4 @@ A reason whose `requires` lists `reboot` (or a fix that needs `sudo` on a host y
 ## See also
 
 - "First hour on a Lium pod" in `docs/getting-started.rst`
-- README – full command list and SDK quick start
+- `docs/reference.md` – full command list, settings and SDK guide

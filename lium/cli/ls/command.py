@@ -3,7 +3,6 @@
 import json
 from typing import Optional, List
 import click
-from rich.markup import escape
 
 from lium.sdk import Lium, ExecutorInfo
 from lium.cli import ui
@@ -100,6 +99,10 @@ def ls_command(
 ):
     """List available GPU nodes.
 
+    With no filter, sort or limit the table has one row per GPU type, and
+    `lium up <row>` rents that type's cheapest node. Any filter, --sort or --limit
+    lists the nodes themselves; --format json always does.
+
     Rows are cheapest $/GPU·h first; nodes without a price come last. ★ marks
     nodes no other node beats: a node more than 10% faster to download wins
     outright; at a similar download speed a node wins by being no worse, and
@@ -124,6 +127,7 @@ def ls_command(
 
     \b
     Examples:
+      lium ls
       lium ls --gpu H100 --count 8
       lium ls --gpu H100 --country US,NL --max-price 2.50
       lium ls --min-vram 80 --min-cuda 12.8 --tier secure
@@ -172,18 +176,21 @@ def ls_command(
 
     # Check if empty
     if not executors:
+        known = lium.unknown_gpu_type(gpu_type) if gpu_type and not result.data["executors"] else None
+        if known is not None:
+            raise CliFailure(
+                "unknown_gpu_type",
+                f"No GPU type matches '{gpu_type}'. Types on the marketplace: {', '.join(known)}",
+                EXIT_CONFIGURATION_ERROR,
+                data={"known_gpu_types": known},
+                hint="Pass one of those types, e.g. lium ls --gpu RTX4090 (or just 4090)",
+            )
         if output_format == "json":
             click.echo("[]")
             return
         if filters.active and result.data["executors"]:
             ui.error(f"No nodes match {node_filters.describe(filters)}")
             ui.info(f"Tip: loosen a filter, or {ui.styled('lium ls --gpu ' + gpu_type if gpu_type else 'lium ls', 'success')} to see everything")
-            return
-        known = lium.unknown_gpu_type(gpu_type) if gpu_type else None
-        if known is not None:
-            ui.error(f"No GPU type matches '{escape(gpu_type)}'")
-            ui.info(f"Types on the marketplace: {', '.join(known)}")
-            ui.info(f"Tip: {ui.styled('lium ls --gpu RTX4090', 'success')} {ui.styled('# or just 4090', 'dim')}")
             return
         if nvlink or min_download_mbps is not None:
             wanted = [w for w in (
@@ -238,18 +245,23 @@ def ls_command(
         store_executor_selection(sorted_executors)
         return
 
-    # Build table
-    table, sorted_executors, header, tip = display.build_executors_table(
-        executors,
-        sort_by=sort_by,
-        limit=limit,
-        width=console.width,
-    )
+    # Build table: with no filter, sort or limit the listing opens with one row per GPU type
+    options = click.get_current_context().params
+    if any(value for name, value in options.items() if name not in ("output_format", "json_output")):
+        table, sorted_executors, header, tip = display.build_executors_table(
+            executors,
+            sort_by=sort_by,
+            limit=limit,
+            width=console.width,
+        )
+        _, hidden = display.fit_columns(console.width)
+    else:
+        table, sorted_executors, header, tip = display.build_gpu_types_table(executors)
+        hidden = []
 
     # Display
     ui.info(header)
     ui.print(table)
-    _, hidden = display.fit_columns(console.width)
     if hidden:
         ui.dim(display.format_hidden_columns(hidden))
     ui.print("")

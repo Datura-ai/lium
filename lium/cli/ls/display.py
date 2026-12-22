@@ -1,5 +1,6 @@
 """Display formatting logic for ls command."""
 
+from collections import Counter
 from typing import Any, Callable, Dict, List, Optional
 
 from rich.table import Table
@@ -496,3 +497,35 @@ def build_executors_table(
     tip = format_tip(power_limited_rows=any(power_limited(exe) for exe in sorted_executors), intro_lines=intro_lines)
 
     return table, sorted_executors, header, tip
+
+
+def build_gpu_types_table(executors: List[ExecutorInfo]) -> tuple[Table, List[ExecutorInfo], str, str]:
+    """One row per GPU type, cheapest first. Returns (table, each row's cheapest node, header, tip), so
+    `lium up <row>` rents the node whose price the row shows."""
+    ordered, _ = sort_executors(executors, show_pareto=False)
+    nodes = Counter(exe.gpu_type for exe in ordered)
+    cheapest: Dict[str, ExecutorInfo] = {}
+    for exe in ordered:
+        cheapest.setdefault(exe.gpu_type, exe)
+
+    table = Table(show_header=True, header_style="dim", box=None, pad_edge=False, padding=(0, 1))
+    table.add_column("", justify="right", style="dim")
+    for name, justify in (("GPU", "left"), ("VRAM (Gb)", "right"), ("Nodes", "right"), ("From $/GPU·h", "right"),
+                          ("Cheapest node", "left"), ("Tier", "left")):
+        table.add_column(name, justify=justify, no_wrap=True)
+    for idx, exe in enumerate(cheapest.values(), 1):
+        table.add_row(
+            str(idx), console.get_styled(exe.gpu_type, "id"), _specs_row(exe)["VRAM"], str(nodes[exe.gpu_type]),
+            console.get_styled(_money(exe.price_per_gpu), "success"), _table_cfg(exe), _tier_display(exe),
+        )
+
+    first = next(iter(cheapest))
+    tip = "\n".join(
+        f"{console.get_styled(command, 'success')}  {console.get_styled('# ' + what, 'dim')}"
+        for command, what in (
+            (f"lium ls --gpu {first}", f"every {first} node"),
+            ("lium up <index>", "rent that row's cheapest node, e.g. lium up 1"),
+            ("lium ls --sort price_gpu", "every node of every type"),
+        )
+    )
+    return table, list(cheapest.values()), f"GPU types  ({len(cheapest)}, {len(ordered)} nodes)", tip
