@@ -46,10 +46,9 @@ class LiumTwoFactorRequired(LiumSessionError):
 
 
 class LiumSecondFactorRequired(LiumError):
-    """The server asks for a second factor to confirm the call: minting an API key on an account with two-factor
-    on (lium-platform DAH-8086). Send the same call again with ``totp_code``, an authenticator or recovery code;
-    a passkey-only account confirms on lium.io instead. The message is the server's. ``code_sent`` tells a
-    refused code from a missing one."""
+    """Raised only when the server answers a call by asking for a second factor. Send the same call again with
+    ``totp_code``, an authenticator or recovery code; a passkey-only account confirms on lium.io instead. The
+    message is the server's. ``code_sent`` tells a refused code from a missing one."""
 
     def __init__(self, message: str, *, code_sent: bool = False, **context) -> None:
         super().__init__(message, **context)
