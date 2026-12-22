@@ -342,6 +342,12 @@ def compact_executor(exe: ExecutorInfo, is_pareto: bool, index: int) -> Dict[str
         "gpu_count": exe.gpu_count,
         # GPUs free right now; on a partly rented node `up -c <gpu_count>` is refused
         "available_gpu_count": getattr(exe, "available_gpu_count", None),
+        # the fewest GPUs one rent may take (with Jupyter / SSH-only), and whether the node rents whole only;
+        # null = the API did not say, which is not the same as whole only
+        "min_gpu_count": getattr(exe, "min_gpu_count", None),
+        "min_gpu_count_ssh_only": getattr(exe, "min_gpu_count_ssh_only", None),
+        "whole_host_only": getattr(exe, "whole_host_only", None),
+        "whole_host_only_ssh_only": getattr(exe, "whole_host_only_ssh_only", None),
         "price_per_gpu_hour": exe.price_per_gpu,
         "price_per_hour": exe.price_per_hour,
         "country": _country_name(exe.location),

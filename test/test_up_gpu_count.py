@@ -158,6 +158,53 @@ def test_up_gpu_with_count_one_takes_a_host_with_more_free_and_sends_the_count(m
     assert _FakeLium.up_kwargs.get("gpu_count") == 1
 
 
+@pytest.mark.parametrize("args, ssh_min, jupyter_min, refused", [
+    (["-c", "1"], 4, 4, True),                 # below the known minimum: refused before the prompt
+    (["-c", "1", "--jupyter"], 1, 4, True),    # a Jupyter rent takes the Jupyter minimum, not the SSH-only one
+    (["-c", "1", "--jupyter", "--budget", "50"], 1, 4, True),  # lium#524 review: refused before the budget line
+    (["-c", "1", "--budget", "50"], 1, 4, False),              # the SSH-only control still rents one
+    (["-c", "1"], 1, 4, False),                # SSH-only allows one
+    (["-c", "4"], 4, 4, False),                # at the minimum: sent as asked
+    (["-c", "1"], None, None, False),          # unknown minimum: left to the API, as before
+])
+def test_up_node_refuses_a_count_below_its_known_minimum(monkeypatch, args, ssh_min, jupyter_min, refused):
+    """Growth 21 Dec: `lium up <node> -c 1` showed a one-card confirmation on a node that rents at least four."""
+    plain = _executor
+
+    def with_minimum(*a, **kw):
+        executor = plain(*a, **kw)
+        executor.whole_host_only = executor.whole_host_only_ssh_only = False
+        executor.min_gpu_count, executor.min_gpu_count_ssh_only = jupyter_min, ssh_min
+        return executor
+
+    monkeypatch.setitem(globals(), "_executor", with_minimum)
+    count = int(args[1])
+    result = _run_up(monkeypatch, *args, node_gpus=8, billed=count, visible=count, by_node=True)
+
+    if refused:
+        assert result.exit_code != 0 and "at least 4" in result.output, result.output
+        assert "$" not in result.output and "Est. deploy" not in result.output, result.output  # no price or quote first
+        assert _FakeLium.up_kwargs == {}  # nothing rented, never raised to the minimum
+    else:
+        assert _FakeLium.up_kwargs.get("gpu_count") == count, result.output
+
+
+def test_listing_json_carries_the_minimum_and_whole_host_policy():
+    """Growth 21 Dec: five different rent policies gave identical `ls --format json` rows."""
+    from lium.cli.ls.display import compact_executor
+
+    node = _executor(8)
+    node.link = node.nvlink = node.p2p = node.interconnect = None
+    node.whole_host_only, node.whole_host_only_ssh_only = False, False
+    node.min_gpu_count, node.min_gpu_count_ssh_only = 4, 1
+    row = compact_executor(node, False, 1)
+    assert (row["min_gpu_count"], row["min_gpu_count_ssh_only"]) == (4, 1)
+    assert (row["whole_host_only"], row["whole_host_only_ssh_only"]) == (False, False)
+    unknown = _executor(8)
+    unknown.link = unknown.nvlink = unknown.p2p = unknown.interconnect = None
+    assert compact_executor(unknown, False, 1)["whole_host_only"] is None  # unknown stays unknown, not "whole"
+
+
 def test_up_gpu_without_count_skips_a_whole_host_only_node(monkeypatch):
     """DAH-8559: a node that rents whole only cannot serve one GPU, so nothing is rented on it."""
     plain = _executor
