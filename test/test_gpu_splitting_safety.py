@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import click
@@ -10,7 +11,7 @@ from click.testing import CliRunner
 
 from lium.cli.cli import cli
 from lium.cli.mine import gpu_splitting
-from lium.cli.mine.models import BlockDevice, CommandResult, TargetPlan, VerificationCheck, VerificationResult
+from lium.cli.mine.models import BlockDevice, CommandResult, TargetPlan
 
 from test_gpu_splitting_storage import _execution_plan, _no_spinner, _sample_plan, _sample_preflight
 
@@ -54,17 +55,39 @@ def test_setup_yes_without_device_refuses_before_any_change(monkeypatch):
     assert executed == []
 
 
-@pytest.mark.parametrize("command", [["check"], ["setup", "--yes"]])
-def test_finished_docker_storage_is_left_alone(monkeypatch, command):
-    done = VerificationResult(checks=[VerificationCheck(name="Backing filesystem", passed=True, actual="xfs", expected="xfs")])
+@pytest.mark.parametrize("command", [["check"], ["setup", "--yes"], ["verify"]])
+@pytest.mark.parametrize(
+    "root, options, done",
+    [("/var/lib/docker", "rw,prjquota", True), ("/data/docker", "rw,prjquota", True), ("/data/docker", "rw", False)],
+)
+def test_finished_docker_storage_is_left_alone(monkeypatch, command, root, options, done):
+    """The table reads Docker's own data-root: a quota mount left on /var/lib/docker says nothing about another one."""
+    info = {
+        "DockerRootDir": root, "Driver": "overlay2",
+        "DriverStatus": [["Backing Filesystem", "xfs"], ["Supports d_type", "true"]],
+    }
+
+    def host(args, check=True, capture=True):
+        if args[:2] == ["docker", "info"]:
+            return CommandResult(args, json.dumps(info), "", 0)
+        assert args[0] == "findmnt"
+        mount = {"target": args[-1], "source": "/dev/nvme1n1", "fstype": "xfs"}
+        mount["options"] = options if args[-1] == root else "rw,prjquota"
+        return CommandResult(args, json.dumps({"filesystems": [mount]}), "", 0)
+
+    def plan(*_):
+        raise RuntimeError("planned a new disk")
+
     monkeypatch.setattr(gpu_splitting, "timed_step_status", _no_spinner)
     monkeypatch.setattr(gpu_splitting, "_preflight", _sample_preflight)
-    monkeypatch.setattr(gpu_splitting, "build_verification_result", lambda runner: done)
-    monkeypatch.setattr(gpu_splitting, "_build_setup_plan", lambda *_: pytest.fail("planned a new disk"))
+    monkeypatch.setattr(gpu_splitting, "run_command", host)
+    monkeypatch.setattr(gpu_splitting, "_build_setup_plan", plan)
 
     result = CliRunner().invoke(cli, ["gpu-splitting", *command])
 
-    assert result.exit_code == 0 and "already set up" in result.output
+    assert result.exit_code == (0 if done else 1), result.output
+    if command != ["verify"]:
+        assert ("already set up" if done else "planned a new disk") in result.output
 
 
 def test_confirm_needs_a_terminal(monkeypatch):
