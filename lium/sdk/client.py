@@ -1574,7 +1574,9 @@ class Lium:
                 propagates.
             resend: ``False`` with ``confirmed_only``: a first rent request that got no answer raises
                 :class:`LiumRentOutcomeUnknownError` at once instead of being resent here, for a caller that
-                journals the request and replays its key itself.
+                journals the request and replays its key itself. A replay answered with a :class:`LiumError` whose
+                code is ``idempotency_in_progress`` or ``idempotency_outcome_unknown`` is still unresolved: the pod
+                may exist and be billed, so do not rent again with a new key.
             termination_hours: Sent with the rent (1 to 720): the server removes the pod this
                 many hours after it starts, even if this process never gets to schedule it.
             enable_backups: Lium backs up a new pod's volume automatically by default when the
@@ -2058,7 +2060,8 @@ class Lium:
         interruption and boot failure. If the ID is unknown, the block does not
         run and no pod is removed by name. Check :meth:`ps` before trying again
         because the original request may have started a billing pod; pass
-        ``termination_hours`` so such a pod still ends on its own.
+        ``termination_hours`` so such a pod still ends on its own (the hours
+        count from when the pod is running, not from the request).
 
         Args:
             executor_id: Target node ID.
