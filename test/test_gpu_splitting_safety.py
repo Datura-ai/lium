@@ -10,7 +10,7 @@ from click.testing import CliRunner
 
 from lium.cli.cli import cli
 from lium.cli.mine import gpu_splitting
-from lium.cli.mine.models import BlockDevice, CommandResult, TargetPlan
+from lium.cli.mine.models import BlockDevice, CommandResult, TargetPlan, VerificationCheck, VerificationResult
 
 from test_gpu_splitting_storage import _execution_plan, _no_spinner, _sample_plan, _sample_preflight
 
@@ -43,6 +43,7 @@ def _wipefs(monkeypatch, stdout=""):
 def test_setup_yes_without_device_refuses_before_any_change(monkeypatch):
     monkeypatch.setattr(gpu_splitting, "timed_step_status", _no_spinner)
     monkeypatch.setattr(gpu_splitting, "_preflight", _sample_preflight)
+    monkeypatch.setattr(gpu_splitting, "_storage_already_set_up", lambda: False)
     monkeypatch.setattr(gpu_splitting, "_build_setup_plan", lambda preflight, device, *_: _sample_plan())
     executed = []
     monkeypatch.setattr(gpu_splitting, "_execute_setup", executed.append)
@@ -51,6 +52,19 @@ def test_setup_yes_without_device_refuses_before_any_change(monkeypatch):
 
     assert result.exit_code == 1 and "needs --device" in result.output
     assert executed == []
+
+
+@pytest.mark.parametrize("command", [["check"], ["setup", "--yes"]])
+def test_finished_docker_storage_is_left_alone(monkeypatch, command):
+    done = VerificationResult(checks=[VerificationCheck(name="Backing filesystem", passed=True, actual="xfs", expected="xfs")])
+    monkeypatch.setattr(gpu_splitting, "timed_step_status", _no_spinner)
+    monkeypatch.setattr(gpu_splitting, "_preflight", _sample_preflight)
+    monkeypatch.setattr(gpu_splitting, "build_verification_result", lambda runner: done)
+    monkeypatch.setattr(gpu_splitting, "_build_setup_plan", lambda *_: pytest.fail("planned a new disk"))
+
+    result = CliRunner().invoke(cli, ["gpu-splitting", *command])
+
+    assert result.exit_code == 0 and "already set up" in result.output
 
 
 def test_confirm_needs_a_terminal(monkeypatch):
