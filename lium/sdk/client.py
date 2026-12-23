@@ -1574,7 +1574,7 @@ class Lium:
                 propagates.
             resend: ``False`` with ``confirmed_only``: a first rent request that got no answer raises
                 :class:`LiumRentOutcomeUnknownError` at once instead of being resent here, for a caller that
-                journals the request and replays its key itself (the MCP server, whose host may time out first).
+                journals the request and replays its key itself.
             termination_hours: Sent with the rent (1 to 720): the server removes the pod this
                 many hours after it starts, even if this process never gets to schedule it.
             enable_backups: Lium backs up a new pod's volume automatically by default when the
@@ -2150,8 +2150,8 @@ class Lium:
             **rent_kwargs: Jobs require ``confirmed_only=True`` and set it internally; neither it nor
                 ``dry_run`` can be passed. Other :meth:`rent`
                 constraints (``max_price_per_gpu_hour``, ``template_id``, ``min_vram_gb``, ``country``, ...)
-                pass through. The ``termination_hours`` value is sent
-                with the rent and counted by the server from pod start, as for :meth:`rent`; once the
+                pass through. The timer sent with the rent is the smallest of ``termination_hours``, the
+                deadline rounded up to whole hours, and 720; the server counts it from pod start. Once the
                 pod runs, the job stops at the earlier of that end and the budget/deadline cutoff. If
                 the pod never became ready and its deletion fails, the cleanup only retries the
                 removal sent right after the rent (when the budget/deadline cutoff is the earlier end);
