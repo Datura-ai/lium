@@ -5,7 +5,8 @@ plus any :meth:`Lium.rent` constraint), an approximate budget in USD and a deadl
 Right after the rent the pod's removal is scheduled server-side for the earlier of the two limits;
 once that schedule is acknowledged, removal survives this process exiting. An interruption
 before the server confirms the pod ID leaves any pod to the termination timer sent with the
-rent. The deadline rounds up to whole hours, at most 720, counted by the server from boot.
+rent: the deadline rounded up to whole hours, at most 720, or the caller's ``termination_hours``
+if smaller, counted by the server from boot.
 With a confirmed ID the ``finally`` block deletes that pod and waits for it to disappear.
 Limits are best effort: the server
 processes scheduled removals periodically, so charges can exceed the budget.
