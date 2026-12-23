@@ -263,7 +263,7 @@ def _format_link(gpu: dict) -> str:
     if gpu.get("p2p") is True:
         parts.append("P2P ok")
     elif gpu.get("p2p") is False:
-        parts.append("no P2P (NCCL needs NCCL_P2P_DISABLE=1)")
+        parts.append("P2P not on all pairs")
     return ", ".join(parts)
 
 

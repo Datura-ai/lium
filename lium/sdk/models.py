@@ -139,7 +139,7 @@ class ExecutorInfo(_Serializable):
 
     @property
     def p2p(self) -> Optional[bool]:
-        """Every GPU pair can read each other's memory (NCCL works without NCCL_P2P_DISABLE=1); None when unknown."""
+        """Every GPU pair can read each other's memory directly (`nvidia-smi topo -p2p r` all OK); False when some pair cannot, where NCCL can use another transport such as shared memory; None when unknown."""
         value = (self.interconnect or {}).get("p2p")
         return value if isinstance(value, bool) else None
 
