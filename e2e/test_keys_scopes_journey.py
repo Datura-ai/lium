@@ -1,7 +1,7 @@
 """API-key scopes, per-key pod and charge filters, through the CLI against the live API, with the e2e account's
 API key only: `lium keys scopes` needs no credential, `lium ps --key <id>` and `lium billing history --key <id>` take
-an id without a session. The session-only commands (`keys create/list/show/budget`), which need `lium workspaces login`, which
-the e2e account does not have — are not covered.
+an id without a session. The session-only commands (`keys create/list/show/budget`) need `lium workspaces login`, which
+the e2e account does not have: test/test_keys_budgets_cli.py drives them on recorded bodies.
 
 On a server without per-key budgets the scopes route is `not_found` and the per-key filter is ignored: those cases
 skip and say so, so the suite is green on main today and proves the feature the day the server ships it.

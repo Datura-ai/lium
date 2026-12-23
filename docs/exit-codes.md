@@ -3,7 +3,7 @@
 Every `lium` command exits non-zero on failure, and each failure has a stable
 exit code, a stable error `code` string, a message, and a hint (what to run
 next). The table in `lium/cli/utils.py` is the source of truth; this page
-mirrors it and a unit test keeps the two in step.
+mirrors it: change both.
 
 ## Exit codes
 
