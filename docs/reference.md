@@ -513,22 +513,22 @@ pip install -e .
 ```
 
 The repository is a `uv` project (`uv.lock`); CI installs with `uv sync --frozen --extra dev --extra provider`
-and runs the unit tests on Python 3.10 and 3.12:
+and runs the money and login tests on Python 3.10:
 
 ```bash
 uv sync --frozen --extra dev --extra provider
 uv run pytest test/ -q
 ```
 
-`.github/workflows/ci.yml` (`CI - Build Verification`) runs on every PR: the unit tests, the packaging-inputs
-check, an sdist/wheel build and the binary-target matrix check (`test/test_release_binary_targets.py`). The binary
+`.github/workflows/ci.yml` (`CI - Build Verification`) runs on every PR: the money and login tests, the
+packaging-inputs check and an sdist/wheel build. The binary
 builds (Linux amd64/arm64 in Docker, macOS arm64) run only when a packaging input changes (`pyproject.toml`,
 `uv.lock`, `lium.spec`, `lium_entry.py`, `Dockerfile.build`, `scripts/install.sh`, `scripts/linux_bundle_report.py`,
 `ci.yml`, `release.yml`); macOS Intel never builds on a PR. A manual dispatch (`gh workflow run ci.yml --ref <branch>`)
 builds all five targets and runs the live e2e (`./e2e/run.sh`, see `e2e/README.md`), which otherwise runs once a day
 on a schedule and never on a PR. `release.yml` calls it on the release tag (pytest and the live e2e; the release
-builds the artifacts itself) and publishes only when it is green. `ci-ok` (the aggregate of the test, packaging,
-wheel and target-matrix jobs) and `e2e-live` are the two status checks the `main` ruleset requires.
+builds the artifacts itself) and publishes only when it is green. `ci-ok` (the aggregate of the test, packaging
+and wheel jobs) and `e2e-live` are the two status checks the `main` ruleset requires.
 
 ## First hour on a pod
 
