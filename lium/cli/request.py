@@ -14,7 +14,7 @@ UTC_TIME = click.DateTime(formats=["%Y-%m-%d", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M
 @click.command("request")
 @click.argument("gpu")
 @click.option("--count", "-n", type=int, default=None, help="GPUs wanted on one node.")
-@click.option("--auto-rent", is_flag=True, help="Rent the cheapest matching node as soon as one lists.")
+@click.option("--auto-rent", is_flag=True, help="Rent a matching node as soon as one lists, cheapest first.")
 @click.option("--max-price", type=float, default=None, help="Auto-rent: highest USD per GPU-hour.")
 @click.option("--hours", type=click.IntRange(1, 720), default=None, help="Auto-rent: how long the pod runs.")
 @click.option("--template", "-t", "template", default=None, help="Auto-rent: template ID, HUID or name (default: one that fits the node).")
@@ -30,6 +30,7 @@ def request_command(gpu: str, count, auto_rent, max_price, hours, template, star
 
     With --auto-rent, Lium rents the cheapest node that matches within the
     window at or below --max-price, for --hours, with your configured SSH keys.
+    A node where your rental failed to start in the last 24 hours comes last.
     It needs --count, --max-price, --hours and a paid top-up. Without -t, Lium
     picks a template that fits the node's GPU and driver.
 

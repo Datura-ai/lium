@@ -269,7 +269,8 @@ For your own automation, call `client.rent(gpu_type="H100", confirmed_only=True)
 from the rental response or its replay. New rentals from `@lium.machine` also use this check.
 
 If you interrupt a job before it receives a pod ID, check `lium ps`. The job sends a termination timer
-with the rent request. The server counts from boot and rounds the deadline up to whole hours, at most 720.
+with the rent request: the deadline rounded up to whole hours, at most 720, or your `termination_hours` if
+smaller. The server counts it from boot.
 Once the server acknowledges a more precise schedule, that schedule survives caller exit.
 
 Captured stdout and stderr keep their last `output_tail_bytes` (16 MiB) each, and an output
