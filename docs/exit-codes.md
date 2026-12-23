@@ -140,6 +140,8 @@ Codes raised by the shared error handler (any command can produce them) when the
 | `unexpected_error` | 1 | Anything not classified above. | `LIUM_DEBUG=1` prints the traceback on stderr; report the issue. |
 
 Commands add their own codes for the failures only they can have — for example
+`ls` raises `unknown_gpu_type` (2: `--gpu` names nothing on the marketplace; `data.known_gpu_types` lists what is there;
+a known type with no free node is still an empty list and exit 0);
 `up` raises `node_selection_failed`, `template_failed`, `jupyter_install_failed`,
 `unreadable_dockerfile`; `exec` raises `unreadable_script`; `rm` raises
 `removal_failed`; `fund` raises `transfer_failed`, `netuid_not_accepted` (2: `--netuid` names a subnet whose alpha

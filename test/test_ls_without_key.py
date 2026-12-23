@@ -42,7 +42,7 @@ def test_ls_without_key_lists_nodes_and_says_how_to_rent(monkeypatch, error, env
     result = CliRunner().invoke(cli, ["ls"], env={"COLUMNS": "400", **env})
 
     assert result.exit_code == 0, result.output
-    assert "keyless-node" in result.output and SIGNUP_NUDGE in result.output
+    assert "1×H100" in result.output and SIGNUP_NUDGE in result.output
     assert [c.api_key for c in configs] == [""]
 
 
