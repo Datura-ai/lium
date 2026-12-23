@@ -2128,8 +2128,7 @@ class Lium:
 
         An interruption before the rental response can leave a billing pod. Check :meth:`ps`.
         The job never deletes by name. With no confirmed ID, the timer sent with the rent
-        (``termination_hours``) still applies if the pod starts. It rounds the deadline up to
-        whole hours, at most 720, counted from boot. The limits are best
+        (``termination_hours``) still applies if the pod starts. The limits are best
         effort: scheduled removal is processed periodically, so charges can exceed the budget.
 
         Args:
