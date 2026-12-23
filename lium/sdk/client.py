@@ -237,10 +237,6 @@ def _has_rent_id(value: Any) -> bool:
     return isinstance(value, str) and bool(value) and value == value.strip()
 
 
-def _pod_id_of(pod: Union[PodInfo, Dict[str, Any]]) -> str:
-    return str(pod.get("id") if isinstance(pod, dict) else pod.id)
-
-
 def forget_host_key(pod: Union[PodInfo, str]) -> None:
     """Drop the pinned host key of a pod (its container, and so its key, is being replaced)."""
     try:

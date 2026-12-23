@@ -650,25 +650,6 @@ def _known_gpu_types() -> list[str]:
         return []
 
 
-def find_node_id(
-    http: PortalHTTP,
-    *,
-    miner_hotkey: str,
-    ip_address: str,
-    port: int,
-    max_pages: int = 10,
-) -> str | None:
-    """The id of ``find_node``'s row, or None."""
-    row = find_node(
-        http,
-        miner_hotkey=miner_hotkey,
-        ip_address=ip_address,
-        port=port,
-        max_pages=max_pages,
-    )
-    return str(row.get("id")) if row is not None else None
-
-
 def find_node(
     http: PortalHTTP,
     *,
@@ -881,7 +862,6 @@ __all__: list[str] = [
     "RegisterToken",
     "build_http",
     "executor_port",
-    "find_node_id",
     "find_node_id_after_add",
     "opt_in_fix",
     "parse_nvidia_smi",

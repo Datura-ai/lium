@@ -5,9 +5,8 @@ Two gates that every spend-affecting subcommand needs:
 - ``require_hotkey`` -- ensures a hotkey is resolvable from
   ``--hotkey`` / ``LIUM_PROVIDER_HOTKEY`` / ``provider.hotkey`` config.
   Read-only commands also use this so they fail fast with a clear hint.
-- ``require_persona_ack`` -- forwards to ``enforce_persona_gate`` from
-  ``command.py`` so a fresh shell prompts once for confirmation before any
-  irreversible portal mutation. ``--yes`` / ``LIUM_PROVIDER_ACK=1`` /
+- ``require_persona_ack`` -- prompts once per fresh shell for confirmation
+  before any irreversible portal mutation. ``--yes`` / ``LIUM_PROVIDER_ACK=1`` /
   per-shell ack short-circuit silently.
 
 Centralising these here removes the same 5-line guard repeated across
@@ -94,10 +93,7 @@ def stop_if_dry_run(ctx: click.Context) -> None:
 def require_persona_ack(ctx: click.Context, *, stdin_reserved: bool = False) -> None:
     """Run the persona gate before any spend-affecting subcommand.
 
-    Mirrors :func:`lium.cli.provider.command.enforce_persona_gate` but lives
-    here to avoid a circular import (the subgroup modules in turn import
-    ``command.py`` only via the umbrella). Every write passes here first, so
-    ``--dry-run`` stops here too. When ``stdin_reserved`` is true, require
+    Every write passes here first, so ``--dry-run`` stops here too. When ``stdin_reserved`` is true, require
     explicit or cached acknowledgment without reading stdin.
     """
     stop_if_dry_run(ctx)

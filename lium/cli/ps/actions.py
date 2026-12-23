@@ -1,4 +1,3 @@
-from typing import List
 
 from lium.cli.actions import ActionResult
 

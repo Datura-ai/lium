@@ -1,5 +1,4 @@
 import time
-from typing import Any
 
 from lium.cli.actions import ActionResult
 from .validation import subtensor_class, wallet_class
@@ -232,47 +231,6 @@ class ExecuteTransferAction:
             return ActionResult(ok=True, data={})
         except Exception as e:
             return ActionResult(ok=False, data={}, error=str(e))
-
-
-class WaitForBalanceUpdateAction:
-    """Wait for balance update after transfer."""
-
-    TIMEOUT = 300  # 5 minutes
-
-    def execute(self, ctx: dict) -> ActionResult:
-        """Wait for balance to update.
-
-        Context:
-            lium: Lium SDK instance
-            current_balance: float
-        """
-        lium = ctx["lium"]
-        current_balance = ctx["current_balance"]
-
-        start_time = time.time()
-
-        while time.time() - start_time < self.TIMEOUT:
-            try:
-                new_balance = lium.balance()
-                if new_balance > current_balance:
-                    funded_amount = new_balance - current_balance
-                    return ActionResult(
-                        ok=True,
-                        data={
-                            "new_balance": new_balance,
-                            "funded_amount": funded_amount
-                        }
-                    )
-            except Exception:
-                pass  # Ignore temporary API errors
-
-            time.sleep(5)
-
-        return ActionResult(
-            ok=False,
-            data={},
-            error=f"Balance not updated after {self.TIMEOUT}s timeout"
-        )
 
 
 class CheckFreeAlphaAction:

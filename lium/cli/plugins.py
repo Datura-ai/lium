@@ -1,7 +1,6 @@
 """Plugin loading system for Lium CLI."""
 import importlib.metadata
 import click
-from typing import Optional
 
 
 def load_plugins(cli_group: click.Group) -> None:
@@ -38,19 +37,3 @@ def load_plugins(cli_group: click.Group) -> None:
     except Exception:
         # If entry_points discovery fails, continue without plugins
         pass
-
-
-def check_plugin_installed(plugin_name: str) -> bool:
-    """Check if a specific plugin is installed.
-    
-    Args:
-        plugin_name: Name of the plugin package to check
-        
-    Returns:
-        True if plugin is installed, False otherwise
-    """
-    try:
-        importlib.import_module(plugin_name)
-        return True
-    except ImportError:
-        return False

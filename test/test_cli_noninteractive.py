@@ -336,15 +336,3 @@ def test_fund_confirmation_is_refused_not_skipped_when_piped(monkeypatch):
 
     assert result.exit_code == EXIT_CONFIGURATION_ERROR, result.output
     assert "--yes" in result.output
-
-
-def test_backup_param_prompts_fall_back_to_defaults_when_piped(monkeypatch):
-    from lium.cli import utils
-
-    _terminal(monkeypatch, attached=False)
-    monkeypatch.setattr(utils.Prompt, "ask", lambda *a, **k: pytest.fail("prompt was shown"))
-
-    params = utils.ensure_backup_params(enabled=True)
-
-    assert params.path == utils.config.default_backup_path
-    assert params.frequency == utils.config.default_backup_frequency
