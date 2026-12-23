@@ -2063,8 +2063,10 @@ class Lium:
         Args:
             executor_id: Target node ID.
             timeout: Seconds to wait for the pod to become ready.
-            **up_kwargs: Any other keyword argument :meth:`up` accepts
-                (``name``, ``template_id``, ``ports``, ``termination_hours`` ...).
+            **up_kwargs: These :meth:`up` arguments: ``name``, ``template_id``, ``image``, ``dockerfile_content``,
+                ``volume_id``, ``ports``, ``ssh_keys``, ``ssh_name``, ``enable_volume_encryption``, ``backup_id``,
+                ``restore_path``, ``gpu_count``, ``enable_backups``, ``termination_hours``. Any other name raises
+                ``TypeError`` before anything is rented.
 
         Yields:
             The ready :class:`PodInfo`.
@@ -2145,7 +2147,8 @@ class Lium:
                 ``0`` keeps none). The timeout check does not depend on it.
             max_download_bytes: Refuse an output file past this size (10 GiB); it is reported
                 in ``missing_outputs``.
-            **rent_kwargs: Jobs require ``confirmed_only=True`` and set it internally. Other :meth:`rent`
+            **rent_kwargs: Jobs require ``confirmed_only=True`` and set it internally; neither it nor
+                ``dry_run`` can be passed. Other :meth:`rent`
                 constraints (``max_price_per_gpu_hour``, ``template_id``, ``min_vram_gb``, ``country``, ...)
                 pass through. The ``termination_hours`` value is sent
                 with the rent and counted by the server from pod start, as for :meth:`rent`; once the
