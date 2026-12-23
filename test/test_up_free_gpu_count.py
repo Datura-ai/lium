@@ -34,7 +34,7 @@ def test_count_matches_the_free_gpus_a_rent_gets_not_the_host_total(monkeypatch,
 
 def test_auto_select_keeps_the_row_numbers_of_the_last_ls(monkeypatch):
     # `lium up 3` reads the rows `lium ls` stored; picking a node must not overwrite them
-    monkeypatch.setattr("lium.cli.ls.command.ls_store_executor", lambda **kwargs: pytest.fail("rewrote the ls rows"))
+    monkeypatch.setattr("lium.cli.utils.store_executor_selection", lambda *a: pytest.fail("rewrote the ls rows"))
 
     assert _resolve(monkeypatch, NODES, count=2).ok
 

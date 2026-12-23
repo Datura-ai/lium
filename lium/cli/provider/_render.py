@@ -279,15 +279,6 @@ def _code_token(reason: Mapping[str, Any]) -> str:
     return f"{slug}_{hashlib.sha256(code.encode()).hexdigest()[:8]}"
 
 
-def emit_warning(ctx: click.Context, code: str, message: str) -> None:
-    """Surface a non-fatal warning code + message on stderr."""
-    if _json_mode(ctx):
-        # The status command surfaces warnings via ProviderStatus.warnings;
-        # for one-shot warnings we deliberately keep stdout clean.
-        return
-    _emit_structured_warnings([{"code": code, "message": message}])
-
-
 def discord_incentive_warnings(
     discord_connected: bool | None,
 ) -> list[dict[str, str]]:
@@ -339,15 +330,6 @@ def _normalise_warnings(
     return normalised
 
 
-def _emit_structured_warnings(warnings: Iterable[Mapping[str, str]]) -> None:
-    for warning in warnings:
-        click.echo(
-            click.style(f"[{warning['code']}]", fg="yellow", bold=True)
-            + f" {warning['message']}",
-            err=True,
-        )
-
-
 def fatal(ctx: click.Context, err: ProviderError) -> None:
     """Convenience: emit the error and exit with the mapped status code."""
     code = emit_error(ctx, err)
@@ -390,17 +372,6 @@ def _bool_icon(value: Any, *, true_label: str = "yes", false_label: str = "no") 
     if bool(value):
         return console.get_styled(f"✓ {true_label}", "success")
     return console.get_styled(f"✗ {false_label}", "error")
-
-
-def _money(value: Any, *, decimals: int = 2) -> str:
-    if value is None:
-        return console.get_styled("—", "dim")
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return _text(value)
-    text = f"${v:.{decimals}f}"
-    return text
 
 
 def _truncate_id(value: Any, width: int = 14) -> str:
@@ -1023,7 +994,6 @@ __all__ = [
     "discord_incentive_warnings",
     "emit_error",
     "emit_node_blocked",
-    "emit_warning",
     "error_code_for",
     "exit_code_for",
     "fatal",

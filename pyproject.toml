@@ -34,24 +34,15 @@ classifiers = [
 ]
 dependencies = [
     "click>=8.4.2",
-    "typer>=0.12",
     "rich>=13.7",
-    "pycryptodome>=3.0.0,<4.0.0",
-    "PyYAML~=6.0.1",
-    "aiohttp>=3.13.4,<4",
-    "backoff~=2.2.1",
-    "async-property==0.2.2",
     "paramiko>=3.5.1",
-    "docker>=7.1.0",
     # SDK dependencies (now embedded)
     "pydantic>=2.0.0",
     "requests>=2.31.0",
-    "loguru>=0.7.0",
     "python-dotenv>=1.1.1",
     # opt-in crash reporting (lium/cli/telemetry.py); imported only after the user turns it on
     "sentry-sdk>=2.0",
     # Provider subcommand dependencies (`lium provider ...` and ProviderClient SDK)
-    "asyncssh>=2.14",
     "PyJWT~=2.8",
 ]
 
@@ -71,6 +62,7 @@ provider = [
 ]
 dev = [
     "pytest",
+    "PyYAML~=6.0.1",
     "pytest-asyncio>=0.23",
     "pytest-mock>=3.12",
     "responses>=0.25",

@@ -96,7 +96,7 @@ def parse_time_spec(time_spec: str) -> tuple[datetime | None, str | None]:
             # Convert to UTC by subtracting local offset
             return target.replace(tzinfo=timezone.utc) - utc_offset, None
 
-    except (ValueError, IndexError) as e:
+    except (ValueError, IndexError):
         return None, f"Invalid time format: '{time_spec}'. Use 'today HH:MM', 'tomorrow HH:MM', or 'YYYY-MM-DD HH:MM'"
 
     return None, f"Invalid time format: '{time_spec}'. Use 'today HH:MM', 'tomorrow HH:MM', or 'YYYY-MM-DD HH:MM'"

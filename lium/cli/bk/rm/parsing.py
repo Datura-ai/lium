@@ -2,7 +2,7 @@
 
 from typing import List
 
-from lium.sdk import Lium, PodInfo
+from lium.sdk import PodInfo
 from lium.cli.utils import parse_targets
 
 

@@ -2,7 +2,6 @@ import time
 
 from lium.cli.actions import ActionResult
 from lium.sdk import Lium, PodInfo
-from lium.cli import ui
 
 
 class InstallJupyterAction:

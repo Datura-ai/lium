@@ -1,23 +1,6 @@
 from lium.cli.actions import ActionResult
 
 
-class GetThemeAction:
-
-    def execute(self, ctx: dict) -> ActionResult:
-        console = ctx["console"]
-
-        current = console.get_current_theme_name()
-        resolved = console.get_resolved_theme_name()
-
-        return ActionResult(
-            ok=True,
-            data={
-                "current": current,
-                "resolved": resolved
-            }
-        )
-
-
 class SwitchThemeAction:
 
     def execute(self, ctx: dict) -> ActionResult:
