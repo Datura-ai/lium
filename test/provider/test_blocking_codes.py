@@ -10,6 +10,11 @@ def test_8x_capability_code_title():
     assert reason["title"] == "Idle 8× H200 / B200 / B300 / GB300 node offers no NCU profiling, GPU splitting or confidential computing"
 
 
+def test_security_block_fallback_title():
+    (reason,) = fallback_reasons({}, [{"code": "banned_network_abuse"}])
+    assert reason["title"] == "Blocked by the Lium security team"
+
+
 def test_the_driver_reason_names_the_version_the_validator_required():
     code = "nvidia_driver_below_minimum"
     context = {"nvidia_driver_version": "580.95.05", "required_nvidia_driver_version": "580.178.04"}
