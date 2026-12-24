@@ -311,7 +311,7 @@ _OTHER_NODE = "pick a node in 'lium ls' other than the one this pod is on and re
 # "was not started again while the GPU reset still runs" (a hung reset: a second one would run beside it)
 _NOT_STARTED = ("If it says the container is not running, did not start or was not started, contact support with "
                 "the pod name if 'lium reboot <pod>' does not start it either (a reboot loses files outside the "
-                "pod's volume). If it says the GPU reset still runs, do not retry or reboot while it runs. ")
+                "pod's volume). If it says the GPU reset still runs, do not retry while it runs, and do not reboot. ")
 _RESET_UNFINISHED = ("The reset did not finish, for the reason above; a retry helps only if that reason was "
                      "temporary. " + _NOT_STARTED + "If a GPU stays stuck, " + _OTHER_NODE + _KEEPS_BILLING)
 _HINTS_BY_CODE: Dict[str, str] = {
