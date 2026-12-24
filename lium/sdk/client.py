@@ -2700,8 +2700,8 @@ class Lium:
             include_split: With ``gpu_count``, also list nodes with more GPUs free that rent ``gpu_count`` of
                 them (without Jupyter: :attr:`ExecutorInfo.min_gpu_count_ssh_only`). Pass the same ``gpu_count``
                 to :meth:`up`: without it the rent takes, and bills, every free GPU of the node.
-            include_unreliable: Also list the Secure nodes the API leaves out by default because they were down often in
-                recent weeks. They can be rented like any other node.
+            include_unreliable: Ask the API to also list any Secure node it leaves out of the default listing for
+                recent downtime. Such a node can be rented like any other. An API that leaves none out ignores this.
             view: ``"summary"`` (default) asks the API for the fields a listing reads — price, GPU/CPU/RAM/disk
                 headline specs, location, tier, network; an API that does not know the parameter returns the
                 full row. ``"full"`` asks for the whole public node-check scrape in :attr:`ExecutorInfo.specs` (verified
@@ -3578,8 +3578,8 @@ class Lium:
 
 
     def get_executor(self, executor: str) -> Optional[ExecutorInfo]:
-        """Resolve a node by UUID or HUID against the full listing: also a node :meth:`ls` hides by default
-        (``include_unreliable``), since it can be rented by its id.
+        """Resolve a node by UUID or HUID against the listing, with ``include_unreliable``: also a node the
+        API may leave out of the default :meth:`ls`, since it can be rented by its id.
 
         Args:
             executor: Node UUID, or the HUID ``lium ls`` prints for it (``cosmic-hawk-f2``).
@@ -3672,7 +3672,7 @@ class Lium:
         ids = ", ".join(f"{e.id} ({e.gpu_count}×{e.gpu_type})" for e in matches)
         return (
             f"Node id '{executor}' matches {len(matches)} listed nodes: {ids}. "
-            "Use the UUID ('lium ls --format json' shows both) so the right node is rented."
+            "Use one of these UUIDs so the right node is rented."
         )
 
     @staticmethod
