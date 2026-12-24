@@ -24,7 +24,7 @@ from .actions import GetExecutorsAction
 
 @click.command("ls", epilog="Use --format json for machine-readable output.")
 @click.option("--gpu", "gpu_type", shell_complete=get_gpu_completions, help="Filter by GPU type, e.g. A100")
-@click.option("--count", "gpu_count", type=int, help="Exact GPU count to match (e.g., 1, 8)")
+@click.option("--count", "gpu_count", type=int, help="Nodes with exactly this many GPUs free (e.g., 1, 8); if there are none, prints the commands that rent this many on a larger node")
 @click.option("--min-cuda", "min_cuda_version", type=float, help="Minimum CUDA version, e.g. 12.4 (NVIDIA drivers are backward compatible)")
 @click.option("--country", "countries", multiple=True, metavar="CODE|NAME", help="Only nodes in these countries (ISO code or name; repeatable or comma-separated)")
 @click.option("--min-vram", "min_vram_gb", type=float, metavar="GB", help="Minimum memory per GPU in GB, e.g. 80")
@@ -181,6 +181,13 @@ def ls_command(
             )
         if output_format == "json":
             click.echo("[]")
+        # Only as commands with -c: a node id or row number alone would rent, and bill, every free GPU
+        if gpu_count:
+            split = node_filters.apply(action.execute({**ctx, "include_split": True}).data["executors"], filters)
+            if split:
+                click.echo(display.split_rent_lines(split, gpu_count, sort_by, limit), err=output_format == "json")
+                return
+        if output_format == "json":
             return
         if filters.active and result.data["executors"]:
             ui.error(f"No nodes match {node_filters.describe(filters)}")
