@@ -2671,6 +2671,7 @@ class Lium:
         min_download_mbps: Optional[float] = None,
         reliable: Optional[bool] = None,
         include_split: bool = False,
+        include_unreliable: bool = False,
         view: str = "summary",
     ) -> List[ExecutorInfo]:
         """List available nodes.
@@ -2699,6 +2700,8 @@ class Lium:
             include_split: With ``gpu_count``, also list nodes with more GPUs free that rent ``gpu_count`` of
                 them (without Jupyter: :attr:`ExecutorInfo.min_gpu_count_ssh_only`). Pass the same ``gpu_count``
                 to :meth:`up`: without it the rent takes, and bills, every free GPU of the node.
+            include_unreliable: Also list the Secure nodes the API leaves out by default because they were down often in
+                recent weeks. They can be rented like any other node.
             view: ``"summary"`` (default) asks the API for the fields a listing reads — price, GPU/CPU/RAM/disk
                 headline specs, location, tier, network; an API that does not know the parameter returns the
                 full row. ``"full"`` asks for the whole public node-check scrape in :attr:`ExecutorInfo.specs` (verified
@@ -2720,6 +2723,8 @@ class Lium:
             params["min_download_mbps"] = min_download_mbps
         if reliable:
             params["reliable_only"] = "true"
+        if include_unreliable:
+            params["include_unreliable"] = "true"
         if gpu_type:
             # Try to map short GPU name to full machine name
             machine_name = self._resolve_machine_name(gpu_type)
@@ -3573,7 +3578,8 @@ class Lium:
 
 
     def get_executor(self, executor: str) -> Optional[ExecutorInfo]:
-        """Resolve a node by UUID or HUID against the same listing :meth:`ls` returns.
+        """Resolve a node by UUID or HUID against the full listing: also a node :meth:`ls` hides by default
+        (``include_unreliable``), since it can be rented by its id.
 
         Args:
             executor: Node UUID, or the HUID ``lium ls`` prints for it (``cosmic-hawk-f2``).
@@ -3588,7 +3594,7 @@ class Lium:
                 first in API order would rent a different node than the one
                 ``lium ls`` showed, so the caller is asked for the UUID instead.
         """
-        matches = [e for e in self.ls() if executor in (e.id, e.huid)]
+        matches = [e for e in self.ls(include_unreliable=True) if executor in (e.id, e.huid)]
         if len(matches) > 1:
             exact = [e for e in matches if e.id == executor]
             if len(exact) == 1:
