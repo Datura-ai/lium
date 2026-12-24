@@ -412,6 +412,21 @@ def sort_executors(
     return [e for e, _ in pairs], [p for _, p in pairs]
 
 
+def split_rent_lines(executors: List[ExecutorInfo], count: int, sort_by: Optional[str], limit: Optional[int]) -> str:
+    """One `lium up <id> -c <count>` line per larger node that rents `count` of its free GPUs."""
+    shown, _ = sort_executors(executors, sort_by=sort_by, limit=limit or 10, show_pareto=False)
+    lines = [f"No match with exactly {count} GPU{'s' if count != 1 else ''} free. These larger nodes rent {count}:"]
+    lines += [
+        f"  lium up {exe.huid} -c {count}  # {_table_cfg(exe)}, ${(exe.price_per_gpu or 0) * count:.2f}/h, "
+        f"{exe.tier or '—'}, {_country_name(exe.location)}"
+        for exe in shown
+    ]
+    if len(shown) < len(executors):
+        lines.append(f"  {len(executors) - len(shown)} more: --limit {len(executors)}")
+    lines.append(f"Keep -c {count}: without it the rent takes every free GPU of the node.")
+    return "\n".join(lines)
+
+
 def build_executors_table(
     executors: List[ExecutorInfo],
     sort_by: Optional[str] = None,

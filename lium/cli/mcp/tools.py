@@ -1146,7 +1146,7 @@ def tool_functions(tools: LiumTools) -> List[Callable[..., Awaitable[Dict[str, A
         takes, tier ("secure"; "flex": may move to other GPUs of the same model and count; or "spot": cheaper,
         may be reclaimed), reliability_score (0-100) and rent_price_per_hour_usd (what rent_pod bills per hour for
         the node's free GPUs).
-        gpu_type filters by model ("H100", "RTX 4090", "B200"); gpu_count by GPUs on the node."""
+        gpu_type filters by model ("H100", "RTX 4090", "B200"); gpu_count keeps nodes with exactly that many GPUs free."""
         return await asyncio.to_thread(tools.list_gpus, gpu_type, gpu_count, limit)
 
     async def rent_pod(
