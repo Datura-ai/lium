@@ -1,8 +1,9 @@
-"""`Lium.run_job`: the budget and the auto-stop reach the server."""
+"""`Lium.run_job`: the budget and the auto-stop reach the server, and a failed rent removes no other pod."""
 from datetime import datetime, timezone
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from lium.sdk import Config, Lium, LiumError, RentResult
 from lium.sdk import bounded_job
@@ -117,3 +118,31 @@ def _exec_raises(exc):
         raise exc
 
     return exec_
+
+
+@pytest.mark.parametrize("error,cleanup", [
+    (requests.ReadTimeout("response lost"), "unknown"),
+    (LiumError("no match"), "not_rented"),
+])
+def test_failed_job_never_deletes_even_an_exact_name_match(lium, monkeypatch, error, cleanup):
+    def rent(**kwargs):
+        lium.calls["rent"] = kwargs
+        raise error
+
+    monkeypatch.setattr(lium, "rent", rent)
+    monkeypatch.setattr(lium, "ps", lambda: [_pod(lium.calls["rent"]["name"], id="other")]
+                        if not lium.calls["deletes"] else [])
+    result = lium.run_job(command="true", gpu_type="H100", max_cost_usd=5, deadline_s=600)
+    assert result.status == "rent_failed" and result.cleanup == cleanup and result.pod_id is None
+    assert not lium.calls["deletes"] and not lium.calls["execs"] and not lium.calls["schedules"]
+    assert ("ps()" in result.error) == (cleanup == "unknown")
+
+
+def test_run_job_rent_failure_leaves_a_pre_existing_pod_with_the_same_name(lium, monkeypatch):
+    monkeypatch.setattr(lium, "rent", Mock(side_effect=LiumError("no node matches")))
+    monkeypatch.setattr(lium, "ps", lambda: [_pod("train")])
+
+    result = lium.run_job(command="true", gpu_type="H100", max_cost_usd=5, deadline_s=600, name="train")
+
+    assert lium.calls["deletes"] == [] and result.cleanup == "not_rented"
+    assert result.name.startswith("train-") and result.name != "train"

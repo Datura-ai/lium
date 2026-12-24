@@ -1,14 +1,17 @@
-"""Cluster rent (lium#328): an unanswered order is resent once, with the same Idempotency-Key."""
+"""Cluster rent (lium#328): an unanswered order is resent once, with the same Idempotency-Key, and stays uncertain."""
 
+import json
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from lium.sdk import (
-    Config, Lium,
+    Config, Lium, LiumError,
 )
 from lium.sdk.exceptions import LiumServerError
+
+FABRIC = "hot:infiniband:0x3:0x7fff:NVIDIA H100 80GB HBM3:8"
 
 
 def _node(i: int, price: float = 2.0, gpu_count: int = 8, name: str = "NVIDIA H100 80GB HBM3") -> dict:
@@ -16,6 +19,13 @@ def _node(i: int, price: float = 2.0, gpu_count: int = 8, name: str = "NVIDIA H1
         "id": f"exec-{i}", "machine_name": name, "price_per_gpu": price,
         "specs": {"gpu": {"count": gpu_count, "details": [{"name": name}]}},
         "location": {"country": "US"}, "executor_ip_address": f"10.0.0.{i}", "status": "active", "tier": "secure",
+    }
+
+
+def _offer_payload(free: int = 3, total: int = 4) -> dict:
+    return {
+        "fabric_id": FABRIC, "fabric_type": "infiniband", "link_rate": "400 Gb/sec (4X NDR)", "fabric_measured": True,
+        "node_count": total, "nodes": [_node(i, price=2.0 + i) for i in range(free)],
     }
 
 
@@ -111,3 +121,55 @@ def test_up_cluster_resends_once_with_the_same_key_when_the_backend_honours_it(m
     assert len(posts) == 2 and posts[0][2] == posts[1][2]
     post_keys = [k for k in sent_keys if k is not None]
     assert len(post_keys) == 2 and post_keys[0] == post_keys[1]
+
+
+_TIMEOUT = object()   # the resend times out as well
+
+
+@pytest.mark.parametrize("resend", [_TIMEOUT, "idempotency_in_progress", "idempotency_outcome_unknown"])
+@pytest.mark.parametrize("listing", ["empty", "partial", "failed", "complete"])
+def test_up_cluster_unanswered_order_stays_uncertain_through_the_cli(monkeypatch, tmp_path, resend, listing):
+    """The first order times out and the resend cannot replay it. Only a whole new cluster settles the outcome; an
+    empty, partial or failed listing must stay uncertain (the order may still land), so the CLI must report
+    cluster_rent_uncertain and never 'Retry', which would rent a second cluster (lium#328 r4285299647)."""
+    from click.testing import CliRunner
+
+    from lium.cli.cli import cli
+    from lium.cli.clusters import command as clusters_command
+
+    answers = iter([
+        LiumServerError("Server error: 504"),
+        LiumServerError("Server error: 504") if resend is _TIMEOUT else LiumError("conflict", code=resend),
+    ])
+
+    def order():
+        raise next(answers)
+
+    after = {
+        "empty": [], "partial": _pods([_pod_payload(0)]), "failed": LiumServerError("Server error: 503"),
+        "complete": _pods([_pod_payload(0), _pod_payload(1)]),
+    }[listing]
+    client = _Client(
+        routes={
+            ("GET", "/version"): {"features": ["rent_idempotency"]},
+            ("GET", "/executors/infiniband-clusters"): [_offer_payload()],
+            ("POST", "/executors/cluster/rent"): order,
+        },
+        ps_sequence=[[], after],
+    )
+    monkeypatch.setattr(client, "cluster_template", lambda: SimpleNamespace(id="tpl-c"))
+    monkeypatch.setattr(clusters_command, "Lium", lambda *a, **k: client)
+    monkeypatch.setattr(clusters_command, "ensure_config", lambda: None)
+
+    result = CliRunner().invoke(
+        cli, ["clusters", "up", FABRIC, "--nodes", "2", "-n", "job", "-y", "--format", "json"], catch_exceptions=False,
+    )
+
+    assert len([c for c in client.calls if c[0] == "POST"]) == 2
+    if listing == "complete":
+        assert result.exit_code == 0, result.output
+        return
+    assert result.exit_code == 3, result.output
+    payload = json.loads(result.output)
+    assert payload["error"]["code"] == "cluster_rent_uncertain"
+    assert "Retry" not in result.output and "may be rented" in result.output
