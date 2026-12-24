@@ -642,6 +642,15 @@ def _verification_table(result: VerificationResult, title: str = "Verification")
     return table
 
 
+def _storage_already_set_up() -> bool:
+    """Print the verification and return True when Docker's storage already meets every requirement."""
+    verification = build_verification_result(run_command)
+    if verification.passed:
+        console.print(_verification_table(verification))
+        console.success("Docker storage is already set up for GPU splitting: nothing to do")
+    return verification.passed
+
+
 def _print_gpu_splitting_requirements():
     console.print(
         Panel(
@@ -1514,6 +1523,8 @@ def gpu_splitting_check_command(
     _print_gpu_splitting_requirements()
     with timed_step_status(1, 2, "Running preflight inspection"):
         preflight = _preflight()
+    if not (device or image_file or image_size_gib) and _storage_already_set_up():
+        return
     with timed_step_status(2, 2, "Resolving target") as show:
         plan = _build_setup_plan(
             preflight,
@@ -1571,6 +1582,8 @@ def gpu_splitting_setup_command(
     _print_gpu_splitting_requirements()
     with timed_step_status(1, 2, "Running preflight inspection"):
         preflight = _preflight()
+    if not (device or image_file or image_size_gib) and _storage_already_set_up():
+        return
     with timed_step_status(2, 2, "Resolving target") as show:
         plan = _build_setup_plan(
             preflight,

@@ -111,8 +111,8 @@ def merge_overlay2(existing: dict, disable_containerd_snapshotter: bool = False)
     return merged, changed
 
 
-def build_verification_result(runner: Runner, docker_root_dir: str = "/var/lib/docker") -> VerificationResult:
-    """Build the final host verification table.
+def build_verification_result(runner: Runner, docker_root_dir: str | None = None) -> VerificationResult:
+    """Build the final host verification table, for the data-root Docker reports unless one is given.
 
     Commands delegated through helpers:
 
@@ -123,6 +123,7 @@ def build_verification_result(runner: Runner, docker_root_dir: str = "/var/lib/d
     `gpu-splitting setup`.
     """
     docker_state = inspect_docker_state(runner)
+    docker_root_dir = docker_root_dir or docker_state.docker_root_dir
     docker_mount = load_mount_info(runner, docker_root_dir)
 
     checks = [
