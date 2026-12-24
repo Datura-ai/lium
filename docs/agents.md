@@ -100,10 +100,10 @@ fi
 ### Pick a node
 
 ```bash
-lium ls --gpu H100 --count 1 --format json | jq -r '.[0].huid'
+lium ls --gpu H100 --count 1 --format json | jq -r '.[0].id'
 ```
 
-`ls` output is sorted cheapest $/GPU·h first, unpriced nodes last (the same order as the table; `--sort` picks another key), so `.[0]` is the cheapest matching node and `is_pareto: true` marks the nodes the table stars; each entry carries `huid`, `gpu_type`, `gpu_count`, `price_per_hour`, `vram_gb`, `disk_gb`, `max_cuda_version`, `country`. Index numbers (`1`, `2`) refer to the *last* `lium ls` run in this shell's config directory; a fresh agent should use the `huid`. `--count N` lists only nodes with exactly N GPUs free: when there are none, stdout is `[]` and stderr carries a ready `lium up <huid> -c N` line for each larger node that rents N. `lium up --gpu H100 -c 1` picks from both kinds itself.
+`ls` output is sorted cheapest $/GPU·h first, unpriced nodes last (the same order as the table; `--sort` picks another key), so `.[0]` is the cheapest matching node and `is_pareto: true` marks the nodes the table stars; each entry carries `id`, `huid`, `gpu_type`, `gpu_count`, `price_per_hour`, `vram_gb`, `disk_gb`, `max_cuda_version`, `country`. Index numbers (`1`, `2`) refer to the *last* `lium ls` run in this shell's config directory; a fresh agent should use the `id` (two nodes can share a `huid`). `--count N` lists only nodes with exactly N GPUs free: when there are none, stdout is `[]` and stderr carries a ready `lium up <id> -c N` line for each larger node that rents N. `lium up --gpu H100 -c 1` picks from both kinds itself.
 
 ### Rent it
 
@@ -231,7 +231,7 @@ From Python: `Lium().down(pod, rating=2, feedback="...")`. Over the API: send th
 #!/usr/bin/env bash
 set -euo pipefail
 
-NODE=$(lium ls --gpu H100 --count 1 --format json | jq -r '.[0].huid')
+NODE=$(lium ls --gpu H100 --count 1 --format json | jq -r '.[0].id')
 POD=$(lium up "$NODE" -c 1 --ttl 4h --yes --json | jq -r '.pod.huid')
 trap 'lium rm "$POD" --yes >/dev/null 2>&1 || true' EXIT
 

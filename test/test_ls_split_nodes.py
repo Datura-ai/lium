@@ -60,7 +60,7 @@ def test_table_prints_the_rent_command_with_the_count(monkeypatch):
     result = CliRunner().invoke(cli, ["ls", "--count", "1"])
 
     assert result.exit_code == 0, result.output
-    assert f"lium up {split.huid} -c 1  # 7/8×H100, $2.00/h, secure, United States" in result.output
+    assert f"lium up {SPLITS} -c 1  # {split.huid}, 7/8×H100, $2.00/h, secure, United States" in result.output
     assert result.output.count("lium up ") == 1
 
 
