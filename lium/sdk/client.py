@@ -2670,13 +2670,15 @@ class Lium:
         nvlink: Optional[bool] = None,
         min_download_mbps: Optional[float] = None,
         reliable: Optional[bool] = None,
+        include_split: bool = False,
         view: str = "summary",
     ) -> List[ExecutorInfo]:
         """List available nodes.
 
         Args:
             gpu_type: Optional GPU filter such as ``"A100"`` or ``"H200"``.
-            gpu_count: Exact GPU count to match (default ``None``: any count).
+            gpu_count: Only nodes with exactly this many GPUs free (default ``None``: any count). A larger
+                node that would rent this many of its free GPUs is left out unless ``include_split`` is set.
             lat: Optional latitude for geospatial filtering. Must be used together with ``lon`` and ``max_distance_miles``.
             lon: Optional longitude for geospatial filtering. Must be used together with ``lat`` and ``max_distance_miles``.
             max_distance_miles: Optional radius (in miles) for geospatial filtering. Must be used together with ``lat`` and ``lon``.
@@ -2694,6 +2696,9 @@ class Lium:
             reliable: ``True`` hides nodes whose rents often fail to start: 2 or more failed starts in the
                 last 7 days, at least 30% of the node's rents (:attr:`ExecutorInfo.frequent_rent_failures`).
                 ``False``/``None`` do not filter.
+            include_split: With ``gpu_count``, also list nodes with more GPUs free that rent ``gpu_count`` of
+                them (without Jupyter: :attr:`ExecutorInfo.min_gpu_count_ssh_only`). Pass the same ``gpu_count``
+                to :meth:`up`: without it the rent takes, and bills, every free GPU of the node.
             view: ``"summary"`` (default) asks the API for the fields a listing reads — price, GPU/CPU/RAM/disk
                 headline specs, location, tier, network; an API that does not know the parameter returns the
                 full row. ``"full"`` asks for the whole public node-check scrape in :attr:`ExecutorInfo.specs` (verified
@@ -2725,7 +2730,8 @@ class Lium:
                 params["machine_names"] = gpu_type
         if gpu_count:
             params["gpu_count_gte"] = gpu_count
-            params["gpu_count_lte"] = gpu_count
+            if not include_split:
+                params["gpu_count_lte"] = gpu_count
         if lat is not None and lon is not None:
             params["lat"] = lat
             params["lon"] = lon
@@ -2755,6 +2761,12 @@ class Lium:
 
         if min_cpus is not None:
             executors = [e for e in executors if e.cpu_count is not None and e.cpu_count >= min_cpus]
+        if gpu_count and include_split:
+            executors = [
+                e for e in executors
+                if (e.available_gpu_count if e.available_gpu_count is not None else e.gpu_count) == gpu_count
+                or (not e.whole_host_only_ssh_only and (e.min_gpu_count_ssh_only or 1) <= gpu_count)
+            ]
 
         return executors
 
