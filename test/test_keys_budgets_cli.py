@@ -12,52 +12,20 @@ from pathlib import Path
 
 import pytest
 import responses
-from click.testing import CliRunner
 
-from lium.cli.cli import cli
 from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, EXIT_PERMISSION_DENIED, _classify_sdk_error
 from lium.sdk import Config, Lium, LiumBudgetExceededError, LiumError, LiumPermissionError, LiumScopeError
 from lium.sdk.api_keys import DEFAULT_SCOPES
 from lium.sdk.client import permission_error
 from lium.sdk.exceptions import LiumNotFoundError
 
+from test_workspaces_cli import API, RESEARCH, home, me, run  # noqa: F401 - the `home` fixture, as test_up_eta imports its helpers
+
 FIXTURES = Path(__file__).parent / "fixtures" / "api_keys"
 WORKSPACE_FIXTURES = Path(__file__).parent / "fixtures" / "workspaces"
 AGENT_ID = "5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
 OPS_KEY = "c0ffee00-1111-4222-8333-444455556666"
 SESSION = "eyJ.fixture.session"
-API = "https://lium.io/api"
-RESEARCH = "9d8c7b6a-5f4e-4d3c-8b2a-190807060504"
-
-
-@pytest.fixture
-def home(tmp_path, monkeypatch):
-    """An empty ~/.lium with one API key and an ssh key path, so ensure_config() never prompts."""
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.delenv("LIUM_API_KEY", raising=False)
-    monkeypatch.delenv("LIUM_API_API_KEY", raising=False)  # read before LIUM_API_KEY since lium#136
-    # the root option exports LIUM_WORKSPACE for the process and CliRunner does not undo that: pin it to
-    # "" (click and Config.load read the empty string as unset) so monkeypatch restores it after each test
-    monkeypatch.setenv("LIUM_WORKSPACE", "")
-    monkeypatch.delenv("LIUM_SESSION_TOKEN", raising=False)
-    (tmp_path / ".lium").mkdir()
-    (tmp_path / ".lium" / "config.ini").write_text("[api]\napi_key = sk_test_default\n[ssh]\nkey_path = /dev/null\n")
-    # the CLI's settings singleton read the real file at import; point it at this one
-    from lium.cli import settings
-
-    monkeypatch.setattr(settings.config, "config_dir", tmp_path / ".lium")
-    monkeypatch.setattr(settings.config, "config_file", tmp_path / ".lium" / "config.ini")
-    monkeypatch.setattr(settings.config, "_config", settings.config._load_config())
-    return tmp_path
-
-
-def me(name="users_me_research"):
-    responses.add(responses.GET, f"{API}/users/me", json=ws_fixture(name))
-
-
-def run(*args, **kwargs):
-    return CliRunner().invoke(cli, list(args), **kwargs)
 
 
 @pytest.fixture(autouse=True)

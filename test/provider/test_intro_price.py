@@ -1,11 +1,13 @@
-"""DAH-7294: a half-set or out-of-range intro price never reaches the portal."""
+"""DAH-7294: ``lium provider node intro-price`` sets or clears a node's intro price on the portal."""
 
 from __future__ import annotations
 
 from typing import Any
 
 import pytest
+from click.testing import CliRunner
 
+from lium.cli.provider.command import provider_command
 from lium.provider.client import ProviderClient
 from lium.provider.errors import ProviderError
 
@@ -49,3 +51,30 @@ def test_a_half_or_out_of_range_intro_is_refused_before_any_request(
     assert "intro_hours 24 to 720" in refused.value.hint
     assert "gpu_count" not in refused.value.hint
 
+
+@pytest.mark.parametrize(
+    "extra", [[], ["--clear", "--price", "1"], ["--price", "1"], ["--hours", "48"]]
+)
+def test_the_command_needs_price_and_hours_or_clear(extra) -> None:
+    result = CliRunner().invoke(provider_command, ["--hotkey", "hk1", "node", "intro-price", "node-1", *extra])
+
+    assert result.exit_code == 2
+    assert "give --price and --hours, or --clear" in result.output
+
+
+def test_the_command_sends_the_intro(monkeypatch) -> None:
+    calls: list[Any] = []
+
+    class _Client:
+        def set_node_intro_price(self, *args):
+            calls.append(args)
+            return {"success": True}
+
+    monkeypatch.setattr("lium.cli.provider.node.build_client", lambda *_: _Client())
+    result = CliRunner().invoke(
+        provider_command,
+        ["-y", "--hotkey", "hk1", "node", "intro-price", "node-1", "--price", "1.5", "--hours", "168"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls == [("node-1", 1.5, 168)]

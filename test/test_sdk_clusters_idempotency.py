@@ -1,15 +1,18 @@
-"""Cluster rent (lium#328): an unanswered order is resent once, with the same Idempotency-Key, and stays uncertain."""
+"""Cluster rent idempotency (lium#328), kept from test_sdk_clusters.py by DAH-4027: one Idempotency-Key per order, one
+resend where the backend honours it, and an unanswered order stays an uncertain rent instead of a second one.
+"""
 
 import json
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
 
 from lium.sdk import (
-    Config, Lium, LiumError,
+    Config, Lium, LiumError, LiumPermissionError, Template,
 )
-from lium.sdk.exceptions import LiumServerError
+from lium.sdk.exceptions import LiumAuthError, LiumServerError
 
 FABRIC = "hot:infiniband:0x3:0x7fff:NVIDIA H100 80GB HBM3:8"
 
@@ -92,6 +95,97 @@ def _no_sleep(monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda s: None)
 
 
+# --- parsing --------------------------------------------------------------------------------------
+
+def _template(tag: str, image: str = "daturaai/lium-cluster") -> Template:
+    return Template(id=f"tpl-{tag}", name="Multi-node cluster", huid="h", docker_image=image, docker_image_tag=tag,
+                    category="PYTORCH", status="VERIFY_SUCCESS")
+
+
+class _HttpResponse:
+    text = ""
+
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.ok = 200 <= status_code < 300
+        self.headers = {}
+        self._body = body
+
+    def json(self):
+        return self._body
+
+
+def _member_row(i: int, success: bool = True, message: str = "Pod deletion started") -> dict:
+    return {"pod_id": f"pod-{i}", "pod_name": "job", "cluster_node_index": i, "success": success, "message": message}
+
+
+def _error_body(status: int, message: str) -> dict:
+    """The platform's error envelope (DAH-3056): `message` is the route's detail."""
+    return {"success": False, "error": {"code": "x", "message": message, "hint": None, "request_id": "r-1"},
+            "message": message, "status_code": status}
+
+
+def _http_client(monkeypatch, tmp_path, response):
+    """A client whose one HTTP call answers `response`; `calls` records (method, url). HOME is `tmp_path`, so the
+    pinned host keys the call may drop live there."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    calls: list = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url))
+        return response
+
+    monkeypatch.setattr("lium.sdk.client.requests.request", fake_request)
+    client = Lium(_Config(api_key="test"))
+    client.calls = calls
+    return client
+
+
+def test_up_cluster_sends_an_idempotency_key(monkeypatch):
+    client = _Client(
+        routes={("POST", "/executors/cluster/rent"): {"success": True, "pod_ids": ["pod-0", "pod-1"]}},
+        ps_sequence=[_pods([_pod_payload(0), _pod_payload(1)])],
+    )
+    monkeypatch.setattr(client, "cluster_template", lambda: _template("0.0.7"))
+    sent = []
+    record = client._request
+    monkeypatch.setattr(client, "_request", lambda method, endpoint, **kw: sent.append(kw) or record(method, endpoint, **kw))
+
+    client.up_cluster(["exec-0", "exec-1"], name="job")
+
+    [order] = [kw for kw in sent if kw.get("headers") is not None]
+    uuid.UUID(order["headers"]["Idempotency-Key"])
+    assert order["headers"]["X-API-KEY"] == "test"
+    # said, so no member holds a Jupyter port (DAH-3698)
+    assert order["json"]["enable_jupyter"] is False
+
+
+def test_up_cluster_hands_back_the_backup_notice(monkeypatch):
+    """DAH-5023: the cluster rented without the backup the account cannot fund yet; the answer says so."""
+    client = _Client(
+        routes={("POST", "/executors/cluster/rent"): {"success": True, "pod_ids": ["pod-0", "pod-1"], "backup_notice": "no backup"}},
+        ps_sequence=[_pods([_pod_payload(0), _pod_payload(1)])],
+    )
+    monkeypatch.setattr(client, "cluster_template", lambda: _template("0.0.7"))
+
+    assert client.up_cluster(["exec-0", "exec-1"], name="job").backup_notice == "no backup"
+
+
+def test_up_cluster_confirmed_but_not_listed_keeps_the_backup_notice(monkeypatch):
+    """DAH-5023: the members are rented and billing although no listing shows them, so the notice rides on the error."""
+    from lium.sdk.exceptions import ClusterNotListedError
+
+    client = _Client(
+        routes={("POST", "/executors/cluster/rent"): {"success": True, "pod_ids": ["pod-0", "pod-1"], "backup_notice": "no backup"}},
+        ps_sequence=[[]],
+    )
+    monkeypatch.setattr(client, "cluster_template", lambda: _template("0.0.7"))
+
+    with pytest.raises(ClusterNotListedError) as caught:
+        client.up_cluster(["exec-0", "exec-1"], name="job")
+    assert caught.value.confirmed and caught.value.backup_notice == "no backup"
+
+
 def test_up_cluster_resends_once_with_the_same_key_when_the_backend_honours_it(monkeypatch):
     answers = iter([LiumServerError("Server error: 504"), {"success": True, "pod_ids": ["pod-0", "pod-1"]}])
 
@@ -121,6 +215,33 @@ def test_up_cluster_resends_once_with_the_same_key_when_the_backend_honours_it(m
     assert len(posts) == 2 and posts[0][2] == posts[1][2]
     post_keys = [k for k in sent_keys if k is not None]
     assert len(post_keys) == 2 and post_keys[0] == post_keys[1]
+
+
+@pytest.mark.parametrize(
+    "resend_error",
+    [
+        LiumError("conflict", code="idempotency_in_progress"),
+        LiumError("conflict", code="idempotency_outcome_unknown"),
+        # lium#328 r4285561625: an auth or balance refusal refuses the resend only
+        LiumAuthError("Invalid API key"),
+        LiumPermissionError("Insufficient balance"),
+    ],
+)
+def test_up_cluster_looks_up_by_name_when_the_resend_cannot_replay(resend_error):
+    answers = iter([LiumServerError("Server error: 504"), resend_error])
+
+    def order():
+        raise next(answers)
+
+    client = _Client(
+        routes={("GET", "/version"): {"features": ["rent_idempotency"]}, ("POST", "/executors/cluster/rent"): order},
+        ps_sequence=[[], _pods([_pod_payload(0), _pod_payload(1)])],
+    )
+
+    cluster = client.up_cluster(["exec-0", "exec-1"], name="job", template_id="tpl-x")
+
+    assert cluster.id == "c-1"
+    assert len([c for c in client.calls if c[0] == "POST"]) == 2
 
 
 _TIMEOUT = object()   # the resend times out as well
@@ -173,3 +294,29 @@ def test_up_cluster_unanswered_order_stays_uncertain_through_the_cli(monkeypatch
     payload = json.loads(result.output)
     assert payload["error"]["code"] == "cluster_rent_uncertain"
     assert "Retry" not in result.output and "may be rented" in result.output
+
+
+
+@pytest.mark.parametrize("body, removed", [
+    ({"cluster_id": "c-1", "success": True, "message": "No member pod is left; the cluster is DELETING", "pods": []}, True),
+    ({"cluster_id": "c-1", "success": False, "pods": []}, False),
+    ({"cluster_id": "c-1", "success": True}, False),
+])
+def test_rm_cluster_of_a_provisioning_cluster_with_no_member_yet_is_done(body, removed):
+    """DAH-5486: deleting a cluster with no member yet answers 200, success true, no rows; anything else without rows raises."""
+    from lium.sdk.models import Cluster
+    client = _Client(routes={("DELETE", "/clusters/c-1"): body})
+    if removed:
+        assert client.rm_cluster(Cluster(id="c-1", pods=[])) == []
+    else:
+        with pytest.raises(LiumError, match="without per-member results"):
+            client.rm_cluster(Cluster(id="c-1", pods=[]))
+
+
+def test_rm_cluster_repeated_delete_keeps_the_404_as_not_found():
+    """DAH-5486: a repeated delete of a cluster already gone stays a 404, raised as LiumNotFoundError ("already gone")."""
+    from lium.sdk.exceptions import LiumNotFoundError
+    from lium.sdk.models import Cluster
+    client = _Client(routes={("DELETE", "/clusters/c-1"): LiumNotFoundError("Resource not found: Cluster not found")})
+    with pytest.raises(LiumNotFoundError, match="Cluster not found"):
+        client.rm_cluster(Cluster(id="c-1", pods=[]))

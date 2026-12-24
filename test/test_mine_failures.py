@@ -1,0 +1,1114 @@
+"""`lium mine` on a fresh Ubuntu 24.04 box, as run by the persona test on 7 Sep 2026 (personas/provider.sh):
+
+* step 2 (`install_executor_on_ubuntu.sh`) died with `apt-get: …/_internal/libstdc++.so.6: version GLIBCXX_3.4.32 not
+  found` — the PyInstaller bundle's LD_LIBRARY_PATH leaked into the child;
+* the failure panel showed the FIRST 4000 chars of the tool's output (pull progress), not the error at the end (B-83);
+* after `❌ Command failed (1)` the command exited 0;
+* a blank "Public SSH port" left the template's `SSH_PUBLIC_PORT=2200` beside `SSH_PORT=30311` (B-82) — the executor
+  advertises `SSH_PUBLIC_PORT or SSH_PORT`, so validators were sent to a port nothing listens on.
+"""
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+
+from lium.cli.commands import mine
+
+
+def test_frozen_binary_gives_children_the_hosts_ld_library_path(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/root/.lium/versions/0.0.33/lium/_internal")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/opt/host/lib")
+    env = mine._subprocess_env()
+    assert env["LD_LIBRARY_PATH"] == "/opt/host/lib"
+    assert "LD_LIBRARY_PATH_ORIG" not in env
+
+
+def test_frozen_binary_drops_bundle_ld_library_path_when_host_had_none(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/root/.lium/versions/0.0.33/lium/_internal")
+    monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+    assert "LD_LIBRARY_PATH" not in mine._subprocess_env()
+
+
+def test_unfrozen_install_leaves_the_environment_alone(monkeypatch):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/my/libs")
+    assert mine._subprocess_env()["LD_LIBRARY_PATH"] == "/my/libs"
+
+
+def test_failed_step_shows_the_tail_of_the_output(monkeypatch):
+    noise = "\n".join(f"Pulling fs layer {i}" for i in range(400))   # > 4000 chars of progress
+    real = "Error response from daemon: error mounting /root/.bittensor/wallets: no such file or directory"
+
+    def fake_run(*a, **k):
+        return subprocess.CompletedProcess(a, 1, stdout="", stderr=noise + "\n" + real)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError) as exc:
+        mine._run("docker compose up -d")
+    assert real in str(exc.value)
+    assert "Pulling fs layer 0\n" not in str(exc.value)
+
+
+def test_blank_public_ssh_port_follows_ssh_port(tmp_path: Path):
+    env = tmp_path / ".env"
+    env.write_text("INTERNAL_PORT=8001\nEXTERNAL_PORT=8001\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200 # Optional\n")
+    mine._apply_env_overrides(tmp_path, internal="30310", external="30310", ssh="30311", ssh_pub="", rng="")
+    lines = env.read_text().splitlines()
+    assert "SSH_PORT=30311" in lines
+    assert "SSH_PUBLIC_PORT=30311" in lines
+
+
+def test_explicit_public_ssh_port_is_kept(tmp_path: Path):
+    env = tmp_path / ".env"
+    env.write_text("SSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n")
+    mine._apply_env_overrides(tmp_path, internal="8080", external="8080", ssh="2200", ssh_pub="40022", rng="")
+    assert "SSH_PUBLIC_PORT=40022" in env.read_text().splitlines()
+
+
+def test_a_failed_step_exits_non_zero(monkeypatch):
+    monkeypatch.setattr(mine, "_gather_inputs", lambda hotkey, auto, *ports: {
+        "hotkey": "5F" + "x" * 46, "internal_port": "8080", "external_port": "8080", "ssh_port": "2200",
+        "ssh_public_port": "", "port_range": ""})
+
+    def boom(*a, **k):
+        raise RuntimeError("Command failed (1): bash install_executor_on_ubuntu.sh\n--- stderr (tail) ---\napt update failed after 5 attempts")
+
+    monkeypatch.setattr(mine, "_clone_or_update_repo", boom)
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", "5F" + "x" * 46])
+    assert result.exit_code == 1, result.output
+    assert "apt update failed" in result.output
+
+
+def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
+    """The failure text carries tool output verbatim (compose `ps -a`, log tails): a `[type=…]` token from a
+    pydantic error or a `[/x]` is Rich markup and used to be eaten — or to raise MarkupError in place of the diagnosis."""
+    monkeypatch.setattr(mine, "_gather_inputs", lambda hotkey, auto, *ports: {
+        "hotkey": "5F" + "x" * 46, "internal_port": "8080", "external_port": "8080", "ssh_port": "2200",
+        "ssh_public_port": "", "port_range": ""})
+
+    def boom(*a, **k):
+        raise RuntimeError("Command failed (1): docker compose up\n--- docker compose logs ---\n"
+                           "validation error for Settings\nPORT\n  Input should be a valid integer "
+                           "[type=int_parsing, input_value='', input_type=str] and [/x]")
+
+    monkeypatch.setattr(mine, "_clone_or_update_repo", boom)
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", "5F" + "x" * 46])
+    assert result.exit_code == 1, result.output
+    flat = " ".join(result.output.split())   # Rich wraps the panel at 80 columns
+    assert "[type=int_parsing, input_value='', input_type=str]" in flat and "[/x]" in flat, result.output
+
+
+def _prereq_host(monkeypatch, runtimes: str):
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (runtimes if "Runtimes" in cmd else "", ""))
+
+
+@pytest.mark.parametrize(
+    "runtimes",
+    [
+        '{"runc":{"path":"runc"}}',
+        '{"custom-sysbox-runc":{"path":"/usr/bin/sysbox-runc"}}',
+        "not json",
+        '["sysbox-runc"]',
+    ],
+)
+def test_prereqs_fail_without_a_sysbox_runc_runtime_and_print_the_official_installer(monkeypatch, runtimes):
+    _prereq_host(monkeypatch, runtimes)
+    with pytest.raises(Exception) as err:
+        mine._check_prereqs()
+    assert mine._SYSBOX_SETUP_COMMAND in str(err.value)
+
+
+def _sysbox_install_host(monkeypatch, tmp_path, *, install_ok: bool, registers_before_failing: bool = False,
+                         toolkit_present: bool = True):
+    script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("")
+    ran = []
+    installed = {"done": False}
+
+    def run(cmd, **kw):
+        ran.append(cmd)
+        if "sysbox_setup" in cmd:
+            installed["done"] = install_ok or registers_before_failing
+            if not install_ok:
+                raise RuntimeError("Command failed (1): kernel too old")
+        if "Runtimes" in cmd:
+            return ('{"sysbox-runc":{}}' if installed["done"] else '{"runc":{}}'), ""
+        return "", ""
+
+    # without a toolkit up front, only the installer puts it there
+    monkeypatch.setattr(mine, "_exists", lambda cmd: cmd != "nvidia-container-cli" or toolkit_present or installed["done"])
+    monkeypatch.setattr(mine, "_run", run)
+    return script, ran
+
+
+def test_prereqs_install_sysbox_from_the_checkout_without_asking(monkeypatch, tmp_path):
+    script, ran = _sysbox_install_host(monkeypatch, tmp_path, install_ok=True, toolkit_present=False)
+
+    mine._check_prereqs(tmp_path)
+
+    install = [cmd for cmd in ran if "sysbox_setup" in cmd]
+    assert len(install) == 1 and str(script) in install[0] and install[0].endswith("< /dev/null")
+
+
+def test_a_failed_sysbox_install_stops_with_the_manual_command_and_the_cause(monkeypatch, tmp_path):
+    _sysbox_install_host(monkeypatch, tmp_path, install_ok=False)
+
+    with pytest.raises(Exception) as err:
+        mine._check_prereqs(tmp_path)
+
+    assert mine._SYSBOX_SETUP_COMMAND in str(err.value) and "kernel too old" in str(err.value)
+
+
+def test_a_late_sysbox_installer_failure_with_the_runtime_present_is_printed_as_a_warning(monkeypatch, tmp_path):
+    _sysbox_install_host(monkeypatch, tmp_path, install_ok=False, registers_before_failing=True)
+    warnings = []
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+
+    mine._check_prereqs(tmp_path)
+
+    assert len(warnings) == 1 and "kernel too old" in warnings[0]
+
+
+_DENIED = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
+
+
+def _docker_group_host(monkeypatch, members):
+    monkeypatch.delenv("LIUM_MINE_DOCKER_GROUP_RERUN", raising=False)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: ("", _DENIED))
+    monkeypatch.setattr("getpass.getuser", lambda: "provider")
+    monkeypatch.setattr("grp.getgrnam", lambda name: SimpleNamespace(gr_mem=members))
+    execs = []
+
+    def execvpe(file, args, env):
+        execs.append((file, args, env))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(mine.os, "execvpe", execvpe)
+    monkeypatch.setattr(mine.console, "warning", lambda text: None)
+    return execs
+
+
+def test_a_session_without_the_new_docker_group_reruns_the_same_command_under_it(monkeypatch):
+    # the installer just added the user to the group; `sg docker` gives it to the re-run, no re-login by hand
+    execs = _docker_group_host(monkeypatch, ["provider"])
+    monkeypatch.setattr("sys.argv", ["/home/provider/.local/bin/lium", "mine", "--register", "tok en"])
+    with pytest.raises(SystemExit):
+        mine._check_prereqs(Path("/tmp/compute"))
+    (file, args, env), = execs
+    assert args == ["sg", "docker", "-c", "/home/provider/.local/bin/lium mine --register 'tok en'"]
+    assert env["LIUM_MINE_DOCKER_GROUP_RERUN"] == "1"
+    # the binary's re-run must redo its library setup: setuid sg drops LD_LIBRARY_PATH but keeps _PYI_*
+    assert env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+
+
+@pytest.mark.parametrize("members, rerun", [([], ""), (["provider"], "1")])
+def test_prereqs_name_newgrp_when_a_rerun_cannot_help(monkeypatch, members, rerun):
+    # not in the group, or already re-run once: say what to do instead of looping
+    execs = _docker_group_host(monkeypatch, members)
+    if rerun:
+        monkeypatch.setenv("LIUM_MINE_DOCKER_GROUP_RERUN", rerun)
+    with pytest.raises(Exception, match="newgrp docker"):
+        mine._check_prereqs(Path("/tmp/compute"))
+    assert execs == []
+
+
+def test_prereqs_name_newgrp_when_the_session_lacks_the_docker_group(monkeypatch):
+    # install_executor_on_ubuntu.sh just added the user to the group; this process does not have it yet
+    monkeypatch.setenv("LIUM_MINE_DOCKER_GROUP_RERUN", "1")
+    denied = _DENIED
+    ran = []
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: ran.append(cmd) or ("", denied))
+    with pytest.raises(Exception, match="newgrp docker"):
+        mine._check_prereqs(Path("/tmp/compute"))
+    assert not any("sysbox" in c.lower() for c in ran)  # the sysbox installer never ran
+
+
+def test_a_config_file_permission_warning_does_not_stop_a_working_docker(monkeypatch):
+    warning = "WARNING: Error loading config file: /home/u/.docker/config.json: open /home/u/.docker/config.json: permission denied"
+    sysbox = '{"runc":{"path":"runc"},"sysbox-runc":{"path":"/usr/bin/sysbox-runc"}}'
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (sysbox if "Runtimes" in cmd else "", warning))
+    mine._check_prereqs()
+
+
+def test_prereqs_pass_with_sysbox(monkeypatch):
+    _prereq_host(monkeypatch, '{"runc":{"path":"runc"},"sysbox-runc":{"path":"/usr/bin/sysbox-runc"}}')
+    mine._check_prereqs()
+
+
+def _storage_host(monkeypatch, *, root: bool = True, tty: bool = True, typed: str = "",
+                  plan_error: Exception | None = None, execute_error: Exception | None = None, spare_disk: bool = True):
+    import lium.cli.mine.gpu_splitting as gs
+    import lium.cli.mine.storage as st
+    from rich.prompt import Prompt
+
+    from lium.cli.mine.models import BlockDevice, CandidateEvaluation
+
+    def disk(path, model):
+        return BlockDevice(path=path, name=path[5:], kernel_name=path[5:], type="disk", size_bytes=3576 * 1024**3,
+                           fstype=None, mountpoints=[], parent_kernel_name=None, model=model, serial="S6UK")
+
+    calls = []
+    preflight = SimpleNamespace(
+        block_devices=[disk("/dev/nvme1n1", "Samsung PM9A3"), disk("/dev/sdb", "WDC WD40EFRX"),
+                       disk("/dev/nvme0n1", "Micron 7450")],
+        root_mount=None, docker_mount=None, docker_state=SimpleNamespace(docker_root_dir="/var/lib/docker"),
+    )
+    candidates = [
+        CandidateEvaluation("/dev/nvme1n1", "disk", "blank_whole_disk", spare_disk, "blank whole disk"),
+        CandidateEvaluation("/dev/sdb", "disk", "blank_whole_disk", spare_disk, "blank whole disk"),
+        CandidateEvaluation("/dev/nvme0n1", "disk", "protected_root_or_docker", False, "protected root"),
+    ]
+    image_file_plan = SimpleNamespace(target=SimpleNamespace(
+        classification="loop_file", resolved_target="/var/lib/lium-docker.xfs", loop_file_mountpoint="/",
+        loop_file_size_bytes=180 * 1024**3, loop_file_reserve_bytes=25 * 1024**3,
+    ), destructive_actions=["stop Docker services for /var/lib/docker", "move Docker data aside (same filesystem, no copy)"])
+    monkeypatch.setattr("os.geteuid", lambda: 0 if root else 1000)
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: tty))
+    monkeypatch.setattr(Prompt, "ask", lambda *a, **k: calls.append("asked") or typed)
+
+    def plan(pf, device, mine_dir=None, force_image_file=False, progress=None):
+        assert progress is not None  # lium mine names each planning step, as gpu-splitting setup does
+        calls.append(("plan", "image-file" if force_image_file else device))
+        if plan_error:
+            raise plan_error
+        return "plan" if device else image_file_plan
+
+    def execute(p):
+        calls.append(("execute", p))
+        if execute_error:
+            raise execute_error
+
+    monkeypatch.setattr(gs, "_container_kind", lambda: None)
+    monkeypatch.setattr(gs, "_preflight", lambda: preflight)
+    monkeypatch.setattr(st, "evaluate_candidates", lambda *a: candidates)
+    monkeypatch.setattr(gs, "_build_setup_plan", plan)
+    monkeypatch.setattr(gs, "_execute_setup", execute)
+    return calls
+
+
+def test_storage_setup_never_formats_without_a_terminal_whatever_the_flags(monkeypatch, capsys):
+    # --auto and --register run without a person at the keyboard: no prompt, no plan, no format
+    calls = _storage_host(monkeypatch, tty=False)
+    mine._setup_docker_storage()
+    assert calls == []
+    assert "lium gpu-splitting setup --device" in capsys.readouterr().out
+
+
+def test_storage_setup_in_a_container_stops_and_says_vm_or_bare_metal(monkeypatch, capsys):
+    calls = _storage_host(monkeypatch)
+    monkeypatch.setattr("lium.cli.mine.gpu_splitting._container_kind", lambda: "container-other")
+    mine._setup_docker_storage()
+    out = " ".join(capsys.readouterr().out.split())
+    assert calls == []
+    assert "full VM or bare metal" in out and "gpu-splitting setup --device" not in out
+
+
+def test_storage_setup_without_root_prints_the_sudo_command(monkeypatch, capsys):
+    calls = _storage_host(monkeypatch, root=False)
+    mine._setup_docker_storage()
+    assert calls == []
+    assert "sudo lium mine" in capsys.readouterr().out
+
+
+def test_storage_setup_lists_every_disk_and_enter_skips(monkeypatch, capsys):
+    calls = _storage_host(monkeypatch, typed="")
+    mine._setup_docker_storage()
+    out = capsys.readouterr().out
+    assert calls == ["asked"]
+    assert "Samsung PM9A3" in out and "WDC WD40EFRX" in out and "3576 GiB" in out
+    assert "Not offered" in out and "/dev/nvme0n1" in out and "Micron 7450" in out
+    assert "lium gpu-splitting setup --device" in out
+
+
+def test_storage_setup_formats_only_the_typed_listed_disk_with_no_second_prompt(monkeypatch):
+    calls = _storage_host(monkeypatch, typed="/dev/sdb")
+    mine._setup_docker_storage()
+    assert calls == ["asked", ("plan", "/dev/sdb"), ("execute", "plan")]
+
+
+@pytest.mark.parametrize("typed", ["/dev/nvme0n1", "yes", "/dev/sdz"])
+def test_storage_setup_anything_but_a_listed_disk_changes_nothing(monkeypatch, typed):
+    calls = _storage_host(monkeypatch, typed=typed)
+    mine._setup_docker_storage()
+    assert calls == ["asked"]
+
+
+def test_storage_setup_refusal_before_docker_stops_does_not_abort_the_install(monkeypatch, capsys):
+    calls = _storage_host(monkeypatch, typed="/dev/sdb", execute_error=RuntimeError("Containers are running on this host"))
+    mine._setup_docker_storage()
+    out = capsys.readouterr().out
+    assert calls == ["asked", ("plan", "/dev/sdb"), ("execute", "plan")]
+    assert "Containers are running" in out and "lium gpu-splitting setup --device" in out
+
+
+def test_storage_setup_target_check_refusal_names_the_manual_command(monkeypatch, capsys):
+    calls = _storage_host(monkeypatch, typed="/dev/sdb", plan_error=RuntimeError("Refusing /dev/sdb: it is a removable disk"))
+    mine._setup_docker_storage()
+    out = capsys.readouterr().out
+    assert calls == ["asked", ("plan", "/dev/sdb")]
+    assert "removable" in out and "lium gpu-splitting setup --device" in out
+
+
+def test_storage_setup_offers_the_image_file_when_no_disk_is_spare_and_enter_skips(monkeypatch, capsys):
+    calls = _storage_host(monkeypatch, spare_disk=False, typed="")
+    mine._setup_docker_storage()
+    out = capsys.readouterr().out
+    assert calls == [("plan", None), "asked"]
+    assert "/var/lib/lium-docker.xfs" in out and "180 GiB" in out and "25 GiB stay free" in out
+    assert "Skipped" in out and "lium gpu-splitting setup --device" in out
+
+
+def test_storage_setup_creates_the_image_file_only_when_file_is_typed(monkeypatch):
+    calls = _storage_host(monkeypatch, spare_disk=False, typed="file")
+    mine._setup_docker_storage()
+    assert calls[-1][0] == "execute" and calls[-1][1].target.classification == "loop_file"
+
+
+@pytest.mark.parametrize("typed", ["yes", "/dev/nvme0n1", "File"])
+def test_storage_setup_anything_but_file_leaves_the_single_disk_host_alone(monkeypatch, typed):
+    calls = _storage_host(monkeypatch, spare_disk=False, typed=typed)
+    mine._setup_docker_storage()
+    assert calls == [("plan", None), "asked"]
+
+
+def test_storage_setup_too_little_free_space_names_the_numbers_and_the_manual_command(monkeypatch, capsys):
+    calls = _storage_host(
+        monkeypatch, spare_disk=False, plan_error=RuntimeError("An XFS image file on / would get 61 GiB (86 GiB free")
+    )
+    mine._setup_docker_storage()
+    out = capsys.readouterr().out
+    assert calls == [("plan", None)]
+    assert "61 GiB" in out and "Not offered" in out and "lium gpu-splitting setup --device" in out
+
+
+_HK = "5F" + "x" * 46
+
+
+def _capture_answers(monkeypatch) -> dict:
+    """Run `lium mine` up to the first step; return the answers it would write into .env."""
+    seen = {}
+    real = mine._gather_inputs
+
+    def gather(*a):
+        seen.update(real(*a))
+        return seen
+
+    def stop(*a, **k):
+        raise RuntimeError("stop after gathering inputs")
+
+    monkeypatch.setattr(mine, "_gather_inputs", gather)
+    monkeypatch.setattr(mine, "_clone_or_update_repo", stop)
+    return seen
+
+
+def test_ssh_port_and_renting_port_range_reach_the_env(monkeypatch, tmp_path: Path):
+    """A second node behind one public IP: its own SSH port and renting range go into .env, no hand edit."""
+    answers = _capture_answers(monkeypatch)
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--external-port", "8081",
+                                                   "--ssh-port", "2201", "--renting-port-range", "41000-41100"])
+    assert "stop after gathering inputs" in result.output
+    env = tmp_path / ".env"
+    env.write_text("SSH_PORT=2200\nSSH_PUBLIC_PORT=2200\nRENTING_PORT_RANGE=\n")
+    mine._apply_env_overrides(tmp_path, internal=answers["internal_port"], external=answers["external_port"],
+                              ssh=answers["ssh_port"], ssh_pub=answers["ssh_public_port"], rng=answers["port_range"])
+    lines = env.read_text().splitlines()
+    assert {"EXTERNAL_PORT=8081", "SSH_PORT=2201", "SSH_PUBLIC_PORT=2201", "RENTING_PORT_RANGE=41000-41100"} <= set(lines)
+
+
+def test_defaults_without_the_new_flags(monkeypatch):
+    answers = _capture_answers(monkeypatch)
+    CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK])
+    assert answers["ssh_port"] == "2200" and answers["port_range"] == ""
+
+
+@pytest.mark.parametrize("value", ["41000-", "41100-41000", "40000-70000", "a-b", "41000,,41001", "0-10", "41000", "41000,41001", "41000-41001"])
+def test_bad_renting_port_range_is_a_usage_error(value):
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--renting-port-range", value])
+    assert result.exit_code == 2, result.output
+    assert "--renting-port-range" in result.output
+
+
+def test_comma_list_renting_ports_are_accepted(monkeypatch):
+    answers = _capture_answers(monkeypatch)
+    CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--renting-port-range", "41000, 41001, 41002"])
+    assert answers["port_range"] == "41000,41001,41002"
+
+
+@pytest.mark.parametrize("flags", [["--ssh-port", "41050"], ["--internal-port", "41000"], ["--external-port", "41100"]])
+def test_renting_range_overlapping_another_port_is_refused(monkeypatch, flags):
+    _capture_answers(monkeypatch)
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--renting-port-range", "41000-41100", *flags])
+    assert result.exit_code == 2, result.output
+    assert "pick a range without it" in result.output
+
+
+@pytest.mark.parametrize("flags, prompted, ok", [
+    (["--ssh-port", "2201"], "2200-2202", False),               # prompt answer overlapping the SSH flag
+    (["--renting-port-range", "41000-41100"], "41000, 41001, 41002", True),  # spaced prompt answer over a flag default
+    ([], "41000-41100", True),
+    ([], "41000,41001", False),
+    ([], "41000-x", False),
+])
+def test_prompted_renting_range_gets_the_flag_checks(monkeypatch, flags, prompted, ok):
+    """Interactive answers are normalized and refused exactly like the flag."""
+    answers = _capture_answers(monkeypatch)
+    monkeypatch.setattr(mine.Prompt, "ask", lambda text, default="", **k: prompted if "Renting" in text else default)
+    result = CliRunner().invoke(mine.mine_command, ["-k", _HK, *flags])
+    assert (result.exit_code != 2) == ok, result.output
+    if ok:
+        assert answers["port_range"] == prompted.replace(" ", "")
+    else:
+        assert "--renting-port-range" in result.output
+
+
+@pytest.mark.parametrize("running, rentals, up, rerun_without_flags, env_format", [
+    (None, False, "docker compose up -d", False, "plain"),                                    # first installation
+    ({"SSH_PORT": "2201"}, False, "docker compose up -d", False, "plain"),                    # unchanged rerun
+    ({"SSH_PORT": "2200"}, False, "docker compose up -d --force-recreate", False, "plain"),   # changed SSH port
+    ({"RENTING_PORT_RANGE": ""}, False, "docker compose up -d --force-recreate", False, "plain"),  # changed renting range
+    ({"SSH_PORT": "2200"}, True, "docker compose up -d --no-recreate", False, "plain"),       # changed, but rentals running
+    ({"SSH_PORT": "2201"}, False, "docker compose up -d", True, "plain"),                     # rerun without port flags keeps .env
+    ({"SSH_PORT": "2201"}, False, "docker compose up -d", True, "commented"),  # saved values with inline comments
+    ({"SSH_PORT": "2201"}, False, "docker compose up -d", True, "quoted"),     # quoted saved port values
+    ({"SSH_PORT": "2201"}, False, "docker compose up -d", True, "quoted_range"),  # quoted saved renting range
+])
+def test_rerun_with_changed_ports_recreates_the_executor(
+    monkeypatch, tmp_path: Path, running, rentals, up, rerun_without_flags, env_format
+):
+    env = {"MINER_HOTKEY_SS58_ADDRESS": _HK, "MINER_ACCOUNT_CLAIM": "", "INTERNAL_PORT": "8080", "EXTERNAL_PORT": "8081",
+           "SSH_PORT": "2201", "SSH_PUBLIC_PORT": "2201", "RENTING_PORT_RANGE": "41000-41100"}
+    (tmp_path / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()))
+    container = None if running is None else "\n".join(f"{k}={v}" for k, v in {**env, **running}.items())
+    calls, ids = [], iter(["old", "new"])
+
+    def fake_run(cmd, check=True, capture=True, cwd=None):
+        calls.append(cmd)
+        if cmd.startswith("docker ps --filter"):
+            return ("pod_abc\n" if rentals else ""), ""
+        if "ps -aq executor" in cmd:
+            return ("cid" if container else ""), ""
+        if ".Config.Env" in cmd:
+            return container, ""
+        if "ps -q executor" in cmd:
+            return next(ids, "new"), ""
+        if cmd.startswith("docker inspect"):
+            return "healthy", ""
+        return "", ""
+
+    monkeypatch.setattr(mine, "_run", fake_run)
+    monkeypatch.setattr(mine.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mine.console, "warning", lambda *a: None)
+    if rerun_without_flags:
+        target = tmp_path / "repo"
+        node = target / "neurons" / "executor"
+        node.mkdir(parents=True)
+        numeric = {"INTERNAL_PORT", "EXTERNAL_PORT", "SSH_PORT", "SSH_PUBLIC_PORT"}
+        lines = []
+        for key, value in env.items():
+            if env_format == "commented" and key in numeric:
+                value += " # configured node port"
+            elif env_format == "quoted" and key in numeric or env_format == "quoted_range" and key == "RENTING_PORT_RANGE":
+                value = f'"{value}"'
+            lines.append(f"{key}={value}\n")
+        (node / ".env").write_text("".join(lines))
+        (node / ".env.template").write_text(
+            "MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8080\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n"
+        )
+        for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+                     "_check_ports_free"):
+            monkeypatch.setattr(mine, name, lambda *a, **k: None)
+        monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
+        monkeypatch.setattr(mine, "_start_preflight_pull", lambda: SimpleNamespace(poll=lambda: 0))
+
+        def stop_after_start(*a):
+            raise SystemExit(99)
+
+        monkeypatch.setattr(mine, "_finish_preflight_pull", stop_after_start)
+        result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(target)])
+        assert result.exit_code == 99, result.output
+        assert {key: mine._env_value(node / ".env", key) for key in env} == env
+    else:
+        mine._start_executor(tmp_path, wait_secs=5, recreate=mine._executor_env_stale(tmp_path))
+    assert [c for c in calls if c.startswith("docker compose up")] == [up]
+
+
+@pytest.mark.parametrize("ssh_port, running, rentals, ok", [
+    ("2201", True, False, True),     # unchanged: the running executor's own listener
+    ("2201", True, True, True),
+    ("2202", True, False, True),     # free replacement port
+    ("2202", True, True, True),
+    ("22", True, False, False),      # replacement port held by the host's sshd
+    ("22", True, True, False),
+    ("22", False, False, False),     # nothing of ours running: every port is checked
+])
+def test_a_rerun_refuses_an_occupied_replacement_port(monkeypatch, tmp_path: Path, ssh_port, running, rentals, ok):
+    """Only the ports the running executor publishes are exempt from the free-port check."""
+    container = "EXTERNAL_PORT=8081\nSSH_PORT=2201\n"
+
+    def fake_run(cmd, check=True, capture=True, cwd=None):
+        if "--status running executor" in cmd:
+            return ("cid" if running else ""), ""
+        if "ps -aq executor" in cmd:
+            return ("cid" if running else ""), ""
+        if ".Config.Env" in cmd:
+            return container, ""
+        if cmd.startswith("docker ps --filter"):
+            return ("pod_abc\n" if rentals else ""), ""
+        return "", ""
+
+    monkeypatch.setattr(mine, "_run", fake_run)
+    monkeypatch.setattr(mine, "_port_in_use", lambda port, host="0.0.0.0": port == 22 or running and port in {8081, 2201})
+    monkeypatch.setattr(mine, "_listening_process", lambda port: "sshd pid 1" if port == 22 else "docker-proxy pid 2")
+    ports = mine._host_ports_from_answers({"external_port": "8081", "ssh_port": ssh_port})
+    if ok:
+        mine._check_ports_free(ports, tmp_path)
+    else:
+        with pytest.raises(Exception, match=f"Port {ssh_port} \\(SSH port\\) is already in use"):
+            mine._check_ports_free(ports, tmp_path)
+
+
+def test_an_occupied_port_stops_the_rerun_before_env_changes(monkeypatch, tmp_path: Path):
+    """The free-port check runs before .env is rewritten, so a refused port never reaches it."""
+    node = tmp_path / "repo" / "neurons" / "executor"
+    node.mkdir(parents=True)
+    saved = "MINER_HOTKEY_SS58_ADDRESS=x\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8081\nSSH_PORT=2201\nSSH_PUBLIC_PORT=2201\n"
+    (node / ".env").write_text(saved)
+    (node / ".env.template").write_text(saved)
+    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk"):
+        monkeypatch.setattr(mine, name, lambda *a, **k: None)
+    monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
+    monkeypatch.setattr(mine, "_start_preflight_pull", lambda: SimpleNamespace(poll=lambda: 0))
+
+    def port_taken(*a, **k):
+        raise Exception("Port 22 (SSH port) is already in use on this host")
+
+    monkeypatch.setattr(mine, "_check_ports_free", port_taken)
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(tmp_path / "repo"),
+                                                    "--ssh-port", "22"])
+    assert result.exit_code != 0
+    assert (node / ".env").read_text() == saved
+
+
+@pytest.mark.parametrize("listener,taken", [("sshd pid 1", True), ("", False)])
+def test_a_privileged_port_unprivileged_is_checked_by_listener(monkeypatch, listener, taken):
+    """Non-root rerun: bind to port 22 gives EACCES; a listener there must still count as taken."""
+    import errno
+    import socket
+
+    def deny(self, addr):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(socket.socket, "bind", deny)
+    monkeypatch.setattr(mine, "_listening_process", lambda port: listener)
+    assert mine._port_in_use(22) is taken
+
+
+_MAP = "[[41000,51000],[41001,51001],[41002,51002]]"
+
+
+_MAP_LINE = f"RENTING_PORT_MAPPINGS={_MAP}"
+
+
+@pytest.mark.parametrize("flags, rentals, mappings, rng, up, mapping_line", [
+    ([], False, _MAP, "", "docker compose up -d", _MAP_LINE),                               # unchanged rerun
+    (["--ssh-port", "2202"], False, _MAP, "", "docker compose up -d --force-recreate",
+     _MAP_LINE),                                                                            # SSH change keeps the forwards
+    (["--renting-port-range", "41000-41100"], False, "", "41000-41100",
+     "docker compose up -d --force-recreate", _MAP_LINE),                                   # a chosen range replaces them
+    (["--ssh-port", "2202"], True, _MAP, "", "docker compose up -d --no-recreate",
+     _MAP_LINE),                                                                            # restart deferred under rentals
+    (["--ssh-port", "2202"], False, _MAP, "", "docker compose up -d --force-recreate",
+     f"RENTING_PORT_MAPPINGS = '{_MAP}'"),                                                  # spaces around =
+    (["--ssh-port", "2202"], False, _MAP, "", "docker compose up -d --force-recreate",
+     "RENTING_PORT_MAPPINGS='" + _MAP.replace("],[", "],\n[") + "'"),                       # quoted JSON on several lines
+])
+def test_a_rerun_keeps_renting_port_mappings_unless_a_range_replaces_them(
+    monkeypatch, tmp_path: Path, flags, rentals, mappings, rng, up, mapping_line
+):
+    saved = {"MINER_HOTKEY_SS58_ADDRESS": _HK, "INTERNAL_PORT": "8080", "EXTERNAL_PORT": "8081", "SSH_PORT": "2201",
+             "SSH_PUBLIC_PORT": "2201", "RENTING_PORT_RANGE": "", "RENTING_PORT_MAPPINGS": _MAP}
+    node = tmp_path / "repo" / "neurons" / "executor"
+    node.mkdir(parents=True)
+    (node / ".env").write_text(
+        "".join(f"{k}={v}\n" for k, v in saved.items() if k != "RENTING_PORT_MAPPINGS") + mapping_line + "\n"
+    )
+    (node / ".env.template").write_text(
+        "MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8080\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n"
+        "# RENTING_PORT_MAPPINGS=\"[[46681, 56681]]\"\n"
+    )
+    container = "\n".join(f"{k}={v}" for k, v in saved.items())
+    calls, ids = [], iter(["old", "new"])
+
+    def fake_run(cmd, check=True, capture=True, cwd=None):
+        calls.append(cmd)
+        if cmd.startswith("docker ps --filter"):
+            return ("pod_abc\n" if rentals else ""), ""
+        if "ps -aq executor" in cmd:
+            return "cid", ""
+        if ".Config.Env" in cmd:
+            return container, ""
+        if "ps -q executor" in cmd:
+            return next(ids, "new"), ""
+        if cmd.startswith("docker inspect"):
+            return "healthy", ""
+        return "", ""
+
+    monkeypatch.setattr(mine, "_run", fake_run)
+    monkeypatch.setattr(mine.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mine.console, "warning", lambda *a: None)
+    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+                 "_check_ports_free"):
+        monkeypatch.setattr(mine, name, lambda *a, **k: None)
+    monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
+    monkeypatch.setattr(mine, "_start_preflight_pull", lambda: SimpleNamespace(poll=lambda: 0))
+
+    def stop_after_start(*a):
+        raise RuntimeError("stop after start")
+
+    monkeypatch.setattr(mine, "_finish_preflight_pull", stop_after_start)
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(tmp_path / "repo"), *flags])
+    # under rentals the node check (and so the preflight pull) is skipped and the run completes
+    assert ("Node setup complete" if rentals else "stop after start") in " ".join(result.output.split()), result.output
+    assert mine._env_value(node / ".env", "RENTING_PORT_MAPPINGS") == mappings
+    assert mine._env_value(node / ".env", "RENTING_PORT_RANGE") == rng
+    assert [c for c in calls if c.startswith("docker compose up")] == [up]
+
+
+@pytest.mark.parametrize("running_map, rentals, up", [
+    ("[[41000, 51000], [41001, 51001], [41002, 51002]]", False, "docker compose up -d"),     # unchanged, other format
+    ("[[42000,52000],[42001,52001],[42002,52002]]", False, "docker compose up -d --force-recreate"),  # changed
+    ("[[42000,52000],[42001,52001],[42002,52002]]", True, "docker compose up -d --no-recreate"),  # deferred under rentals
+])
+def test_changed_renting_port_mappings_recreate_the_executor(monkeypatch, tmp_path: Path, running_map, rentals, up):
+    """The executor reads RENTING_PORT_MAPPINGS only at start; a new value restarts it, a reformatted one does not."""
+    env = "INTERNAL_PORT=8080\nEXTERNAL_PORT=8081\nSSH_PORT=2201\nSSH_PUBLIC_PORT=2201\n"
+    (tmp_path / ".env").write_text(env + f"RENTING_PORT_MAPPINGS={_MAP}\n")
+    container = env + f"RENTING_PORT_MAPPINGS={running_map}\n"
+    calls, ids = [], iter(["old", "new"])
+
+    def fake_run(cmd, check=True, capture=True, cwd=None):
+        calls.append(cmd)
+        if cmd.startswith("docker ps --filter"):
+            return ("pod_abc\n" if rentals else ""), ""
+        if "ps -aq executor" in cmd:
+            return "cid", ""
+        if ".Config.Env" in cmd:
+            return container, ""
+        if "ps -q executor" in cmd:
+            return next(ids, "new"), ""
+        if cmd.startswith("docker inspect"):
+            return "healthy", ""
+        return "", ""
+
+    monkeypatch.setattr(mine, "_run", fake_run)
+    monkeypatch.setattr(mine.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mine.console, "warning", lambda *a: None)
+    mine._start_executor(tmp_path, wait_secs=5, recreate=mine._executor_env_stale(tmp_path))
+    assert [c for c in calls if c.startswith("docker compose up")] == [up]
+
+
+@pytest.mark.parametrize("running_hotkey, stale", [(_HK, False), ("5G" + "y" * 46, True)])
+def test_a_new_hotkey_makes_the_running_executor_stale(monkeypatch, tmp_path: Path, running_hotkey, stale):
+    """A node moved to another account re-runs with the new -k; the executor reads the hotkey only at start."""
+    env = "INTERNAL_PORT=8080\nEXTERNAL_PORT=8081\nSSH_PORT=2201\nSSH_PUBLIC_PORT=2201\n"
+    (tmp_path / ".env").write_text(env + f"MINER_HOTKEY_SS58_ADDRESS={_HK}\n")
+    container = env + f"MINER_HOTKEY_SS58_ADDRESS={running_hotkey}\n"
+
+    def fake_run(cmd, check=True, capture=True, cwd=None):
+        if "ps -aq executor" in cmd:
+            return "cid", ""
+        if ".Config.Env" in cmd:
+            return container, ""
+        return "", ""
+
+    monkeypatch.setattr(mine, "_run", fake_run)
+    assert mine._executor_env_stale(tmp_path) is stale
+
+
+@pytest.mark.parametrize("top, up", [
+    ("  PID COMMAND\n  42 sshd: root@notty\n", "docker compose up -d --no-recreate"),  # a rental being created
+    ("  PID COMMAND\n  42 sshd-session: root@notty\n", "docker compose up -d --no-recreate"),  # newer OpenSSH
+    ("  PID COMMAND\n  42 sshd: root [priv]\n", "docker compose up -d --force-recreate"),  # pre-auth, no session
+    ("  PID COMMAND\n  42 python executor.py\n", "docker compose up -d --force-recreate"),
+])
+def test_a_new_hotkey_does_not_recreate_the_executor_under_an_open_validator_session(monkeypatch, tmp_path: Path, top, up):
+    """A rental being created has no pod_* container yet, only the validator's SSH session in the executor."""
+    env = "INTERNAL_PORT=8080\nEXTERNAL_PORT=8081\nSSH_PORT=2201\nSSH_PUBLIC_PORT=2201\n"
+    (tmp_path / ".env").write_text(env + f"MINER_HOTKEY_SS58_ADDRESS={_HK}\n")
+    container = env + "MINER_HOTKEY_SS58_ADDRESS=5G" + "y" * 46 + "\n"
+    calls, ids, warnings = [], iter(["old", "new"]), []
+
+    def fake_run(cmd, check=True, capture=True, cwd=None):
+        calls.append(cmd)
+        if "ps -aq executor" in cmd:
+            return "cid", ""
+        if ".Config.Env" in cmd:
+            return container, ""
+        if cmd.startswith("docker top old "):
+            return top, ""
+        if "ps -q executor" in cmd:
+            return next(ids, "new"), ""
+        if cmd.startswith("docker inspect"):
+            return "healthy", ""
+        return "", ""
+
+    monkeypatch.setattr(mine, "_run", fake_run)
+    monkeypatch.setattr(mine.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    mine._start_executor(tmp_path, wait_secs=5, recreate=mine._executor_env_stale(tmp_path))
+    assert [c for c in calls if c.startswith("docker compose up")] == [up]
+    assert bool(warnings) is up.endswith("--no-recreate")
+
+
+@pytest.mark.parametrize("saved, flags, ok", [
+    ("RENTING_PORT_RANGE=41000-41100\n", ["--ssh-port", "41050"], False),                    # range vs local SSH
+    ("RENTING_PORT_RANGE=41000-41100\nSSH_PUBLIC_PORT=41100\n", [], False),                  # range vs public SSH
+    ("RENTING_PORT_RANGE=41000-41100\n", ["--external-port", "41000"], False),               # range vs service
+    ("RENTING_PORT_RANGE=41000-41100\n", ["--ssh-port", "2202"], True),
+    (f"RENTING_PORT_MAPPINGS={_MAP}\n", ["--ssh-port", "41000"], False),                     # mapping local vs SSH
+    (f"RENTING_PORT_MAPPINGS={_MAP}\n", ["--ssh-port", "51001"], False),                     # mapping public vs SSH
+    (f"RENTING_PORT_MAPPINGS={_MAP}\nSSH_PUBLIC_PORT=51002\n", [], False),                   # mapping vs public SSH
+    (f"RENTING_PORT_MAPPINGS={_MAP}\n", ["--internal-port", "41002"], False),                # mapping vs service
+    (f"RENTING_PORT_MAPPINGS={_MAP}\n", ["--ssh-port", "2202"], True),
+    (f"RENTING_PORT_MAPPINGS={_MAP}\n", ["--ssh-port", "41000", "--renting-port-range", "42000-42100"], True),
+])
+def test_renting_ports_apart_from_service_and_ssh_ports(monkeypatch, tmp_path: Path, saved, flags, ok):
+    """Saved ranges and NAT forwards are both checked against the local and public service/SSH ports."""
+    _capture_answers(monkeypatch)
+    node = tmp_path / "neurons" / "executor"
+    node.mkdir(parents=True)
+    (node / ".env").write_text("INTERNAL_PORT=8080\nEXTERNAL_PORT=8081\nSSH_PORT=2201\n" + saved)
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(tmp_path), *flags])
+    if ok:
+        assert "stop after gathering inputs" in result.output, result.output
+    else:
+        assert result.exit_code == 2, result.output
+        assert "service or SSH port" in result.output
+
+
+@pytest.mark.parametrize("saved, flags, ok", [
+    (None, ["--external-port", "8081", "--ssh-port", "8081"], False),                         # fresh install
+    (None, ["--external-port", "8081", "--ssh-port", "8081", "--renting-port-range", "41000-41100"], False),
+    ("EXTERNAL_PORT=8081\nSSH_PORT=2201\n", ["--ssh-port", "8081"], False),                   # rerun
+    ("EXTERNAL_PORT=8081\nSSH_PORT=2201\nRENTING_PORT_RANGE=41000-41100\n", ["--ssh-port", "8081"], False),
+    ("EXTERNAL_PORT=8081\nSSH_PORT=2201\n", ["--ssh-port", "2202"], True),
+    ("SSH_PORT=2201\nSSH_PUBLIC_PORT=8081\n", ["--external-port", "8081"], False),         # NAT: public endpoint
+    ("SSH_PORT=2201\nSSH_PUBLIC_PORT=08081\n", ["--external-port", "8081"], False),        # same port, leading zero
+    ("SSH_PORT=2201\nSSH_PUBLIC_PORT=8081\n", ["--external-port", "8082", "--ssh-port", "2202"], True),
+    ("SSH_PORT=8081\nSSH_PUBLIC_PORT=2201\n", ["--external-port", "8081"], False),         # NAT: local host port
+    ("SSH_PORT=2202\nSSH_PUBLIC_PORT=2201\n", ["--external-port", "8081"], True),
+])
+def test_one_host_port_for_service_and_ssh_is_a_usage_error(monkeypatch, tmp_path: Path, saved, flags, ok):
+    """compose cannot publish the same host port for both; refused before anything is installed."""
+    answers = _capture_answers(monkeypatch)
+    node = tmp_path / "neurons" / "executor"
+    if saved:
+        node.mkdir(parents=True)
+        (node / ".env").write_text("INTERNAL_PORT=8080\n" + saved)
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(tmp_path), *flags])
+    if ok:
+        assert "stop after gathering inputs" in result.output and answers["ssh_port"] == "2202"
+    else:
+        assert result.exit_code == 2, result.output
+        assert "both 8081" in result.output
+
+
+def test_a_dev_stack_central_miner_lands_in_env(tmp_path: Path):
+    """DAH-6051: the executor trusts DEFAULT_MINER_HOTKEY; on a dev stack it must be that stack's central miner."""
+    env = tmp_path / ".env"
+    env.write_text("INTERNAL_PORT=8080\n")
+    central = "5E9mXBKNan8FbRGs71LnXaP8dAVkCVViDvkhbuNsfLwBzLsi"  # gitleaks:allow (public ss58 address)
+    mine._apply_env_overrides(tmp_path, internal="8080", external="8080", ssh="2200", ssh_pub="", rng="",
+                              central_miner_hotkey=central)
+    assert f"DEFAULT_MINER_HOTKEY={central}" in env.read_text().splitlines()
+    assert "DEFAULT_MINER_HOTKEY" in mine._RESTART_KEYS   # a changed one recreates a running executor
+
+
+def test_a_rerun_without_a_token_keeps_the_dev_stack_and_a_prod_token_clears_it(tmp_path: Path):
+    """DAH-6051 review: a plain rerun rebuilds .env from the template; the dev-stack choice must survive it."""
+    central = "5E9mXBKNan8FbRGs71LnXaP8dAVkCVViDvkhbuNsfLwBzLsi"  # gitleaks:allow (public ss58 address)
+    (tmp_path / ".env.template").write_text("MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\n")
+    (tmp_path / ".env").write_text(f"LIUM_DEV_STACK=1\nDEFAULT_MINER_HOTKEY={central}\n")
+    mine._setup_executor_env(tmp_path, hotkey=central)
+    mine._apply_env_overrides(tmp_path, internal="8080", external="8080", ssh="2200", ssh_pub="", rng="")
+    lines = (tmp_path / ".env").read_text().splitlines()
+    assert "LIUM_DEV_STACK=1" in lines and f"DEFAULT_MINER_HOTKEY={central}" in lines
+
+    mine._apply_env_overrides(tmp_path, internal="8080", external="8080", ssh="2200", ssh_pub="", rng="",
+                              dev_stack=False)
+    text = (tmp_path / ".env").read_text()
+    assert "LIUM_DEV_STACK" not in text and "DEFAULT_MINER_HOTKEY" not in text
+
+
+def test_a_step_command_that_hangs_is_stopped_at_its_timeout_with_the_command_named():
+    # 11 Nov 2026: `lium mine` sat at "[3/8] Checking prerequisites" for 20 min at 0% CPU; the pipe is held
+    # by a grandchild here, which a Python-side timeout alone would wait on forever
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match=r"`sleep 30 \| cat` did not finish in 1s"):
+        mine._run("sleep 30 | cat", timeout=1)
+    assert time.monotonic() - start < 15
+
+
+def test_ctrl_c_during_a_timed_step_stops_the_command_too(monkeypatch, tmp_path):
+    # review on lium#440: timeout runs the command in its own process group, so killing only timeout orphans it
+    import os
+    import subprocess
+
+    pid_file = tmp_path / "pid"
+    real_communicate = subprocess.Popen.communicate
+
+    def interrupt(self, *a, **k):
+        for _ in range(100):
+            if pid_file.exists() and pid_file.read_text().strip():
+                break
+            time.sleep(0.05)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        mine._run(f"echo $$ > {pid_file}; sleep 30", timeout=60)
+    monkeypatch.setattr(subprocess.Popen, "communicate", real_communicate)
+
+    pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_a_timed_step_whose_timeout_never_exits_is_killed_and_reported(monkeypatch):
+    # review on lium#440: a D-state nvidia-smi keeps `timeout` alive, so communicate() needs its own bound
+    import subprocess
+
+    killed = []
+    real_communicate = subprocess.Popen.communicate
+
+    def hang(self, *a, timeout=None, **k):
+        if not killed:
+            time.sleep(0.5)  # let timeout start its own process group
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        return real_communicate(self, *a, timeout=timeout, **k)
+
+    def killpg(pgid, sig):
+        killed.append(sig)
+        real_killpg(pgid, sig)
+
+    real_killpg = mine.os.killpg
+    monkeypatch.setattr(subprocess.Popen, "communicate", hang)
+    monkeypatch.setattr(mine.os, "killpg", killpg)
+    with pytest.raises(RuntimeError, match=r"`sleep 30` did not finish in 1s"):
+        mine._run("sleep 30", timeout=1)
+    assert killed == [mine.signal.SIGKILL]
+
+def test_a_held_dpkg_lock_stops_before_the_sysbox_installer_and_names_the_holder(monkeypatch, tmp_path):
+    script, ran = _sysbox_install_host(monkeypatch, tmp_path, install_ok=True)
+    plain = mine._run
+
+    def run(cmd, **kw):
+        if cmd.startswith(("fuser", "sudo -n fuser")):
+            return " 4242", ""
+        if cmd.startswith("ps "):
+            return "4242 19:58 /usr/bin/python3 /usr/bin/unattended-upgrade", ""
+        return plain(cmd, **kw)
+
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine, "_DPKG_WAIT_SECS", 0)  # the wait itself: test_the_sysbox_install_waits_for_apt_...
+    monkeypatch.setattr(mine.console, "warning", lambda text: None)
+    with pytest.raises(Exception, match="unattended-upgrade") as err:
+        mine._check_prereqs(tmp_path)
+    assert "apt/dpkg is still busy" in str(err.value)
+    assert not any("sysbox_setup" in cmd for cmd in ran)
+
+
+def test_prereqs_name_each_sub_check_while_it_runs(monkeypatch, tmp_path):
+    _sysbox_install_host(monkeypatch, tmp_path, install_ok=True)
+    shown = []
+
+    mine._check_prereqs(tmp_path, shown.append)
+
+    assert shown[0] == "nvidia-smi" and "docker info" in shown and any("Sysbox" in s for s in shown)
+
+
+@pytest.mark.parametrize("busy_checks, installs", [(2, True), (None, False)])
+def test_the_sysbox_install_waits_for_apt_instead_of_stopping(monkeypatch, tmp_path, busy_checks, installs):
+    # unattended-upgrades right after a boot: wait for the lock; stop only when it outlasts the wait
+    script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
+    script.parent.mkdir(parents=True)
+    script.touch()
+    checks = {"n": 0}
+
+    def holder(sudo):
+        checks["n"] += 1
+        return "123 00:42 /usr/bin/python3 /usr/bin/unattended-upgrade" if busy_checks is None or checks["n"] <= busy_checks else ""
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(mine, "_dpkg_lock_holder", holder)
+    monkeypatch.setattr(mine.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    monkeypatch.setattr(mine.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(mine.console, "warning", lambda text: None)
+    ran = []
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: ran.append(cmd) or ("", ""))
+    if installs:
+        assert mine._install_sysbox(tmp_path) == ""
+        assert len(ran) == 1
+    else:
+        with pytest.raises(Exception, match="still busy after 15 minutes"):
+            mine._install_sysbox(tmp_path)
+        assert ran == [] and clock["t"] >= mine._DPKG_WAIT_SECS
+
+
+def test_a_rerun_with_only_a_new_renting_range_keeps_the_saved_hotkey(monkeypatch, tmp_path: Path):
+    # the second-node docs: `lium mine --auto --renting-port-range ...` on the first node; after --register its hotkey
+    # is the portal's, which the provider never typed, so the rerun must not ask for or drop it
+    node = tmp_path / "repo" / "neurons" / "executor"
+    node.mkdir(parents=True)
+    (node / ".env").write_text(f"MINER_HOTKEY_SS58_ADDRESS={_HK}\nMINER_ACCOUNT_CLAIM=claim\nRENTING_PORT_RANGE=\n")
+    (node / ".env.template").write_text(
+        "MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8080\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n"
+    )
+    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+                 "_check_ports_free"):
+        monkeypatch.setattr(mine, name, lambda *a, **k: None)
+    monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
+    monkeypatch.setattr(mine, "_start_preflight_pull", lambda: SimpleNamespace(poll=lambda: 0))
+    stop = lambda *a, **k: (_ for _ in ()).throw(SystemExit(99))  # noqa: E731
+    monkeypatch.setattr(mine, "_finish_preflight_pull", stop)
+    monkeypatch.setattr(mine, "_start_executor", stop)
+
+    result = CliRunner().invoke(
+        mine.mine_command, ["--auto", "--renting-port-range", "40000-40100", "--dir", str(tmp_path / "repo")]
+    )
+
+    assert result.exit_code == 99, result.output
+    assert mine._env_value(node / ".env", "MINER_HOTKEY_SS58_ADDRESS") == _HK
+    assert mine._env_value(node / ".env", "RENTING_PORT_RANGE") == "40000-40100"
+    assert mine._env_value(node / ".env", "MINER_ACCOUNT_CLAIM") == "claim"
+
+
+@pytest.mark.parametrize("rentals", [["pod_ab12"], []])
+def test_a_rerun_runs_the_node_check_only_when_no_rental_runs(monkeypatch, tmp_path: Path, rentals):
+    # the node check runs --gpus all with a matrix work-proof: under a rental it competes with the renter for the GPUs
+    node = tmp_path / "repo" / "neurons" / "executor"
+    node.mkdir(parents=True)
+    (node / ".env").write_text(f"MINER_HOTKEY_SS58_ADDRESS={_HK}\nRENTING_PORT_RANGE=\n")
+    (node / ".env.template").write_text(
+        "MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8080\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n"
+    )
+    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+                 "_check_ports_free", "_start_executor", "_finish_preflight_pull"):
+        monkeypatch.setattr(mine, name, lambda *a, **k: None)
+    monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
+    monkeypatch.setattr(mine, "_start_preflight_pull", lambda: SimpleNamespace(poll=lambda: 0))
+    monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
+    checks = []
+    monkeypatch.setattr(mine, "_validate_executor", lambda *a, **k: checks.append(1))
+
+    result = CliRunner().invoke(
+        mine.mine_command, ["--auto", "--renting-port-range", "40000-40100", "--dir", str(tmp_path / "repo")]
+    )
+
+    assert checks == ([] if rentals else [1]), result.output
+    assert ("node check was skipped" in " ".join(result.output.split())) == bool(rentals)
+
+
+
+def test_step_2s_docker_group_exit_reruns_under_the_group(monkeypatch, tmp_path):
+    # install_executor_on_ubuntu.sh adds the user to the group, then exits 1 because this session lacks it
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "install_executor_on_ubuntu.sh").touch()
+    monkeypatch.setattr(mine, "_wait_for_dpkg", lambda sudo, waiter: None)
+    failure = "Command failed (1): Added to the docker group, but this session does not have it yet: run 'newgrp docker'"
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (_ for _ in ()).throw(RuntimeError(failure)))
+    reruns = []
+    monkeypatch.setattr(mine, "_rerun_in_docker_group", lambda: reruns.append(1))
+    with pytest.raises(RuntimeError, match="newgrp docker"):  # reached only when the re-run could not happen
+        mine._install_executor_tools(tmp_path)
+    assert reruns == [1]
+
+
+def test_step_2_waits_for_a_held_apt_lock_before_the_install_script(monkeypatch, tmp_path):
+    # after a boot unattended-upgrades holds the lock; the script's apt-get would fail on it in about 20s
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "install_executor_on_ubuntu.sh").touch()
+    order = []
+    monkeypatch.setattr(mine, "_wait_for_dpkg", lambda sudo, waiter: order.append(("wait", waiter)))
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: order.append("script") or ("", ""))
+    mine._install_executor_tools(tmp_path)
+    assert order == [("wait", "the install script"), "script"]
+
+
+def test_another_step_2_failure_is_not_rerun(monkeypatch, tmp_path):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "install_executor_on_ubuntu.sh").touch()
+    monkeypatch.setattr(mine, "_wait_for_dpkg", lambda sudo, waiter: None)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (_ for _ in ()).throw(RuntimeError("Command failed (100): apt")))
+    monkeypatch.setattr(mine, "_rerun_in_docker_group", lambda: pytest.fail("re-run"))
+    with pytest.raises(RuntimeError, match="apt"):
+        mine._install_executor_tools(tmp_path)
+
+
+@pytest.mark.parametrize("spare_disk", [True, False])
+def test_storage_file_flag_creates_the_image_file_without_a_terminal_or_prompt(monkeypatch, spare_disk):
+    # --register runs without a terminal; --storage file is the consent given up front
+    calls = _storage_host(monkeypatch, tty=False, spare_disk=spare_disk)
+    mine._setup_docker_storage(True, None, "file")
+    assert calls[0] == ("plan", "image-file") and calls[-1][0] == "execute" and "asked" not in calls
+
+
+def test_forced_image_file_plan_skips_the_spare_disk_auto_select(monkeypatch):
+    import lium.cli.mine.gpu_splitting as gs
+
+    # one spare disk: without the force, --storage file got the disk target and crashed on its missing file size
+    monkeypatch.setattr(gs, "auto_select_target", lambda *a: pytest.fail("auto-selected a disk"))
+    planned = []
+    monkeypatch.setattr(gs, "_loop_file_target", lambda pf, f, size, mine_dir=None: planned.append(f) or SimpleNamespace())
+    preflight = SimpleNamespace(docker_state=SimpleNamespace(docker_root_dir=gs.DEFAULT_DOCKER_ROOT))
+    with pytest.raises(AttributeError):  # the rest of the plan needs a real host; only the target choice is under test
+        gs._build_setup_plan(preflight, None, force_image_file=True)
+    assert planned == [None]
+
+
+def test_storage_disk_flag_formats_only_a_listed_spare_disk_without_a_prompt(monkeypatch):
+    calls = _storage_host(monkeypatch, tty=False)
+    mine._setup_docker_storage(True, None, "/dev/sdb")
+    assert calls == [("plan", "/dev/sdb"), ("execute", "plan")]
+
+
+@pytest.mark.parametrize("choice", ["/dev/nvme0n1", "/dev/sdz", "yes"])
+def test_storage_flag_naming_no_listed_disk_changes_nothing(monkeypatch, capsys, choice):
+    calls = _storage_host(monkeypatch, tty=False)
+    mine._setup_docker_storage(True, None, choice)
+    assert calls == []
+    assert "nothing was changed" in capsys.readouterr().out
+
+
+def test_storage_flag_without_root_changes_nothing(monkeypatch):
+    calls = _storage_host(monkeypatch, root=False, tty=False)
+    mine._setup_docker_storage(True, None, "file")
+    assert calls == []
+
+
+def test_host_tuning_turns_on_ntp_and_holds_only_installed_packages(monkeypatch):
+    ran = []
+
+    def run(cmd, **kw):
+        ran.append(cmd)
+        if cmd.startswith("dpkg-query"):
+            return "ii  nvidia-driver-580\nun  libnvidia-gl-580\nii  docker-ce\nii  containerd.io\n", ""
+        return "", ""
+
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(mine.console, "warning", lambda text: None)
+    mine._host_tuning()
+    assert ran[0] == "timedatectl set-ntp true"
+    assert ran[-1] == "apt-mark hold nvidia-driver-580 docker-ce containerd.io"
