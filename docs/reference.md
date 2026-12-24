@@ -34,7 +34,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium gpu-clocks <POD> --lock MIN,MAX | --reset [--gpu N ...]` - Lock a pod's GPU core clocks to a MHz range, or reset them to the default; the pod keeps running
 - `lium audit [--pod POD] [--since 24h] [--key ID]` - Who did what to the account's pods, and when: every rent, reboot, edit and delete with the session or API key that requested it (add `--json` for machine-readable output)
 - `lium audit --account [--action pod.] [--source cli] [--since 7d] [--cursor <next_cursor>]` - The account audit log: every request that changed something (pods, keys, logins, balance, settings, team members) with the client and IP it came from; your own IPs only, 90 days (`--json` prints the page with `next_cursor`)
-- `lium update <POD> --jupyter <PORT>` - Install Jupyter Notebook on a pod, served on that internal port (`--jupyter` is the only update; without it the command prints `No updates specified`)
+- `lium update <POD> --jupyter [PORT]` - Install Jupyter Notebook on a pod, served on its first exposed port besides SSH or on the internal PORT you name (`--jupyter` is the only update; without it the command prints `No updates specified`)
 - `lium templates [SEARCH] [--arch hopper|blackwell] [--format json]` - List Docker templates with the CUDA build and the GPU generations it runs on
 - `lium fund` - Fund account with TAO from your wallet (`--alpha -k <hotkey> -a <USD>` pays with alpha stake instead; add `--netuid <N>` to pay from any subnet Lium accepts, the primary subnet otherwise; `--gamma -a <USD>` mints SN51 gamma from the wallet's TAO, credited 1 gamma = 1 USD)
 - `lium topup create -a <USD> -c <COIN> -n <NETWORK>` - Top up with a stablecoin (`lium topup currencies` lists them)
@@ -279,8 +279,8 @@ lium cp 1:/workspace/ckpt/ 2:/workspace/ckpt/ --exclude '*.tmp'
 lium rm my-pod-1 my-pod-2
 lium rm all  # Remove all pods
 
-# Install Jupyter on existing pod (internal port 8888)
-lium update my-pod --jupyter 8888
+# Install Jupyter on existing pod
+lium update my-pod --jupyter
 
 # Manage volumes
 lium volumes list

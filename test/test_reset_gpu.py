@@ -220,7 +220,7 @@ def test_a_reset_that_still_runs_gets_the_support_step_and_no_retry(monkeypatch)
 
     hint = json.loads(result.stderr)["error"]["hint"]
     assert "was not started, contact support with the pod name" in hint
-    assert "If it says the GPU reset still runs, do not retry while it runs" in hint
+    assert "If it says the GPU reset still runs, do not retry or reboot while it runs" in hint
 
 
 def test_a_refusal_before_the_pod_stopped_says_nothing_about_the_container(monkeypatch):
