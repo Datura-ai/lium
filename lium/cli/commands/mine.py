@@ -1169,9 +1169,9 @@ def _validate_executor(extra_args=None, on_check=None):
 
     reader = threading.Thread(target=_drain_stdout, daemon=True)
     reader.start()
-    err_tail: list[str] = []
+    err_lines: list[str] = []
     for line in proc.stderr:
-        err_tail = (err_tail + [line.rstrip()])[-20:]
+        err_lines.append(line.rstrip())
         m = re.search(r"Running check: (.+)$", line)
         if m and on_check:
             on_check(m.group(1).strip())
@@ -1183,10 +1183,37 @@ def _validate_executor(extra_args=None, on_check=None):
     if result is None:
         raise Exception(
             "Preflight image produced no verdict (exit %s):\n%s"
-            % (proc.returncode, "\n".join(err_tail)[-2000:])
+            % (proc.returncode, "\n".join(err_lines[-20:])[-2000:])
         )
     if not result.get("passed", False):
-        raise Exception(result.get("message", ""))
+        message = result.get("message", "")
+        # stdout ahead of the verdict, then stderr: where the GPU library prints its own errors
+        library_output = "\n".join([out.rpartition("\n{")[0], *err_lines])
+        raise Exception(message + _preflight_cause(message, library_output))
+
+
+# CUDA's own error text -> what the provider does about it
+_CUDA_FIXES = (
+    ("system not yet initialized", "Start NVIDIA Fabric Manager, in the same version as the driver: "
+     "`sudo systemctl enable --now nvidia-fabricmanager`, then rerun."),
+    ("out of memory", "Something else holds GPU memory: stop the processes `nvidia-smi` lists, then rerun."),
+    ("driver version is insufficient", "The NVIDIA driver is too old: install a newer one, reboot, then rerun."),
+    ("unsupported display driver", "The NVIDIA driver parts do not match: reinstall the driver, reboot, then rerun."),
+)
+
+
+def _preflight_cause(message: str, output: str) -> str:
+    """The error lines behind a failed verdict, and what to do about a known CUDA one."""
+    reason = message.partition(": ")[2] or message  # the log repeats the verdict without the check's name
+    lines: list[str] = []
+    # runs of printable characters only: the matrix check echoes raw cipher bytes
+    for line in re.findall(r"[ -~]{8,}", output):
+        if re.search(r"error|fail", line, re.I) and reason not in line and line not in lines:
+            lines.append(line[:300])
+    if not lines:
+        return f"\nFull output: docker run --rm --gpus all {PREFLIGHT_IMAGE} --debug"
+    fixes = [fix for text, fix in _CUDA_FIXES if any(text in line for line in lines)]
+    return "\n" + "\n".join(lines[-10:] + fixes)
 
 
 def _preflight_verdict(stdout: str) -> Optional[dict]:
