@@ -1196,9 +1196,11 @@ def _validate_executor(extra_args=None, on_check=None):
 _CUDA_FIXES = (
     ("system not yet initialized", "Start NVIDIA Fabric Manager, in the same version as the driver: "
      "`sudo systemctl enable --now nvidia-fabricmanager`, then rerun."),
-    ("out of memory", "Something else holds GPU memory: stop the processes `nvidia-smi` lists, then rerun."),
-    ("driver version is insufficient", "The NVIDIA driver is too old: install a newer one, reboot, then rerun."),
-    ("unsupported display driver", "The NVIDIA driver parts do not match: reinstall the driver, reboot, then rerun."),
+    ("out of memory", "Something else holds GPU memory: stop what `nvidia-smi` lists that is not a Lium pod (`pod_*`) or "
+     "`filler_*` container, then rerun."),
+    ("driver version is insufficient", "The NVIDIA driver is too old: while no rental runs, install a newer one and reboot, then rerun."),
+    ("unsupported display driver", "The NVIDIA driver parts do not match: while no rental runs, reinstall the driver and reboot, "
+     "then rerun."),
 )
 
 

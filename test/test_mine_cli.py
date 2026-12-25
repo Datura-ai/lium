@@ -365,9 +365,10 @@ _NO_UUID = "GPU matrix computation completed but failed to extract UUID"
 
 
 @pytest.mark.parametrize("library_line, shown", [
-    ("Failed to allocate d_A: CUDA driver version is insufficient for CUDA runtime version", "driver is too old"),
+    ("Failed to allocate d_A: CUDA driver version is insufficient for CUDA runtime version", "too old: while no rental runs"),
     ("Failed to allocate d_A: system not yet initialized", "Start NVIDIA Fabric Manager"),
-    ("Failed to allocate d_C: out of memory", "Something else holds GPU memory"),
+    ("Failed to allocate d_C: out of memory", "not a Lium pod (`pod_*`) or `filler_*` container"),
+    ("Failed to allocate d_A: system has unsupported display driver / cuda driver combination", "match: while no rental runs"),
     ("cudaMemcpy Error: unknown error", "cudaMemcpy Error: unknown error"),
     ("Execution of Decrypt Cipher Text: 0.1", "Full output: docker run --rm --gpus all"),
 ])
