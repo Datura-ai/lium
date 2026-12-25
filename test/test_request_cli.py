@@ -89,6 +89,15 @@ def test_request_machine_auto_rent_refuses_an_unknown_template_before_sending(mo
     assert sent == []
 
 
+def test_request_machine_keep_running_without_auto_rent_is_refused_before_sending(monkeypatch):
+    sent = []
+    _lium(monkeypatch, sent)
+
+    with pytest.raises(ValueError, match="keep_running needs auto_rent"):
+        Lium().request_machine("B300", 8, max_price_per_gpu_hour=6.5, keep_running=True)
+    assert sent == []
+
+
 def test_request_command_auto_rent_names_the_missing_flags(monkeypatch):
     sent = []
     _lium(monkeypatch, sent)

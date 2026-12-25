@@ -3787,6 +3787,8 @@ class Lium:
         Returns:
             The API's answer: ``provider_notified_count`` and, when present, ``confirmation``.
         """
+        if keep_running and not auto_rent:
+            raise ValueError("keep_running needs auto_rent=True")
         names = sorted(name for name in self.gpu_types() if name)
         if gpu in names:
             machine_name = gpu
