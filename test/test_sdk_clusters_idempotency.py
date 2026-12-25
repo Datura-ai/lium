@@ -102,6 +102,20 @@ def _template(tag: str, image: str = "daturaai/lium-cluster") -> Template:
                     category="PYTORCH", status="VERIFY_SUCCESS")
 
 
+def test_cluster_template_is_the_newest_official_one():
+    def row(id, tag, image="daturaai/lium-cluster", user_id=None):
+        return {"id": id, "docker_image": image, "docker_image_tag": tag, "user_id": user_id}
+
+    client = _Client(routes={("GET", "/templates"): [
+        row("cuda12", "0.0.13-cuda12.6"),
+        row("cuda13", "0.0.13-cuda13.0"),
+        row("older", "0.0.9-cuda13.0"),
+        row("other-owner", "0.0.14-cuda13.0", user_id="00000000-0000-0000-0000-000000000000"),
+        row("other-image", "0.0.14-cuda13.0", image="daturaai/lium-cluster-x"),
+    ]})
+    assert client.cluster_template().id == "cuda13"
+
+
 class _HttpResponse:
     text = ""
 

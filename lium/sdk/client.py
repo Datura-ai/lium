@@ -3112,15 +3112,12 @@ class Lium:
         return prefix[0] if len(prefix) == 1 else None
 
     def cluster_template(self) -> Template:
-        """The template every cluster rental must use (``daturaai/lium-cluster``); newest tag wins."""
-        candidates = [t for t in self.templates() if (t.docker_image or "").startswith(self.CLUSTER_IMAGE_PREFIX)]
+        """The official template a cluster rental uses by default (``daturaai/lium-cluster``); newest tag wins."""
+        candidates = [t for t in self.templates() if t.official and t.docker_image == self.CLUSTER_IMAGE_PREFIX]
         if not candidates:
-            raise LiumNotFoundError(f"No template with image {self.CLUSTER_IMAGE_PREFIX} is available")
-
-        def tag_key(t: Template):
-            return tuple(int(p) if p.isdigit() else -1 for p in re.split(r"[.\-]", t.docker_image_tag or "0"))
-
-        return max(candidates, key=tag_key)
+            raise LiumNotFoundError(f"No official template with image {self.CLUSTER_IMAGE_PREFIX} is available")
+        # "0.0.13-cuda13.0" -> [0, 0, 13, 13, 0]
+        return max(candidates, key=lambda t: [int(n) for n in re.findall(r"\d+", t.docker_image_tag or "")])
 
     def up_cluster(
         self,
