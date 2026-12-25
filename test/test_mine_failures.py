@@ -7,6 +7,7 @@
 * a blank "Public SSH port" left the template's `SSH_PUBLIC_PORT=2200` beside `SSH_PORT=30311` (B-82) — the executor
   advertises `SSH_PUBLIC_PORT or SSH_PORT`, so validators were sent to a port nothing listens on.
 """
+import os
 import subprocess
 import sys
 import time
@@ -298,9 +299,9 @@ def _storage_host(monkeypatch, *, root: bool = True, tty: bool = True, typed: st
 
 
 def test_storage_setup_never_formats_without_a_terminal_whatever_the_flags(monkeypatch, capsys):
-    # --auto and --register run without a person at the keyboard: no prompt, no plan, no format
     calls = _storage_host(monkeypatch, tty=False)
-    mine._setup_docker_storage()
+    monkeypatch.setattr(mine, "_says_yes_in_time", lambda q: pytest.fail("asked"))
+    mine._setup_docker_storage(registering=True)
     assert calls == []
     assert "lium gpu-splitting setup --device" in capsys.readouterr().out
 
@@ -314,11 +315,45 @@ def test_storage_setup_in_a_container_stops_and_says_vm_or_bare_metal(monkeypatc
     assert "full VM or bare metal" in out and "gpu-splitting setup --device" not in out
 
 
-def test_storage_setup_without_root_prints_the_sudo_command(monkeypatch, capsys):
+@pytest.mark.parametrize("answer", [True, False])
+def test_register_opens_the_disk_menu_only_after_a_yes(monkeypatch, capsys, answer):
+    calls = _storage_host(monkeypatch, typed="/dev/sdb")
+    monkeypatch.setattr(mine, "_says_yes_in_time", lambda q: answer)
+    mine._setup_docker_storage(registering=True)
+    assert calls == (["asked", ("plan", "/dev/sdb"), ("execute", "plan")] if answer else [])
+    assert ("Skipped" in capsys.readouterr().out) is not answer
+
+
+@pytest.mark.parametrize("typed,expected", [("y\n", True), ("\n", False), ("/dev/sdb\n", False), (None, False)])
+def test_the_storage_question_needs_a_yes_and_goes_on_without_an_answer(monkeypatch, typed, expected):
+    read_end, write_end = os.pipe()
+    if typed is not None:
+        os.write(write_end, typed.encode())
+    monkeypatch.setattr(mine, "_STORAGE_QUESTION_SECS", 0.1)
+    with os.fdopen(read_end) as stdin:
+        monkeypatch.setattr("sys.stdin", stdin)
+        assert mine._says_yes_in_time("Set it up now?") is expected
+    os.close(write_end)
+
+
+def test_the_storage_step_alone_installs_nothing_else(monkeypatch):
+    calls = _storage_host(monkeypatch)
+    monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: pytest.fail("installed"))
+    result = CliRunner().invoke(mine.mine_command, ["--storage-step", "--dir", "/srv/node", "--storage", "/dev/sdb"])
+    assert result.exit_code == 0 and calls == [("plan", "/dev/sdb"), ("execute", "plan")]
+
+
+@pytest.mark.parametrize("choice", [None, "file"])
+def test_storage_setup_without_root_runs_only_this_step_through_sudo(monkeypatch, capsys, choice):
     calls = _storage_host(monkeypatch, root=False)
-    mine._setup_docker_storage()
-    assert calls == []
-    assert "sudo lium mine" in capsys.readouterr().out
+    ran = []
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr("subprocess.run", lambda argv, **kw: ran.append(argv) or SimpleNamespace(returncode=1))
+    mine._setup_docker_storage(False, Path("/srv/node"), choice)
+    assert calls == [] and len(ran) == 1
+    step = ran[0][ran[0].index("mine"):]
+    assert ran[0][0] == "sudo" and step == ["mine", "--storage-step", "--dir", "/srv/node"] + (["--storage", choice] if choice else [])
+    assert "lium gpu-splitting setup --device" in capsys.readouterr().out
 
 
 def test_storage_setup_lists_every_disk_and_enter_skips(monkeypatch, capsys):
@@ -1089,12 +1124,6 @@ def test_storage_flag_naming_no_listed_disk_changes_nothing(monkeypatch, capsys,
     mine._setup_docker_storage(True, None, choice)
     assert calls == []
     assert "nothing was changed" in capsys.readouterr().out
-
-
-def test_storage_flag_without_root_changes_nothing(monkeypatch):
-    calls = _storage_host(monkeypatch, root=False, tty=False)
-    mine._setup_docker_storage(True, None, "file")
-    assert calls == []
 
 
 def test_host_tuning_turns_on_ntp_and_holds_only_installed_packages(monkeypatch):

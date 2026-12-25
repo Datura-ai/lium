@@ -320,14 +320,31 @@ def _docker_storage_limited() -> bool:
     return build_verification_result(run_command, inspect_docker_state(run_command).docker_root_dir).passed
 
 
-def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, choice: Optional[str] = None):
+_STORAGE_QUESTION_SECS = 5 * 60
+
+
+def _says_yes_in_time(question: str) -> bool:
+    """False too when nobody answers: a person who pasted the portal's command may have walked away."""
+    import select
+    import sys
+
+    console.info(f"{question} [y/N] (without an answer the install goes on in {_STORAGE_QUESTION_SECS // 60} min)")
+    if not select.select([sys.stdin], [], [], _STORAGE_QUESTION_SECS)[0]:
+        return False
+    return sys.stdin.readline().strip().lower() in {"y", "yes"}
+
+
+def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, choice: Optional[str] = None,
+                          registering: bool = False):
     """Offer to move Docker storage to an xfs pquota mount with `lium gpu-splitting setup`'s own plan and checks.
 
     One question is both the menu and the consent: every disk is listed and the person types the one to format, or
-    presses Enter to skip. `--auto` and `--register` never consent (they print the manual command). Whatever stops the setup, the manual command is
+    presses Enter to skip. `--auto` never asks (it prints the manual command); `registering` first asks whether to open
+    that menu, and goes on when nobody answers. Whatever stops the setup, the manual command is
     printed and the install carries on (validators do not require it yet).
     """
     import os
+    import subprocess
     import sys
 
     from rich.prompt import Prompt
@@ -353,12 +370,23 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
     except ContainerHostError as exc:
         console.warning(str(exc))
         return
-    # --storage file|<disk> is the consent given up front, so it also works without a terminal (--register)
+    # --storage file|<disk> is the consent given up front, so it also works without a terminal
     if not choice and (auto or not sys.stdin.isatty()):
         console.warning(f"{reason}\n{manual}")
         return
+    if registering and not choice and not _says_yes_in_time(
+        f"{reason}\nWithout the limit one renter can fill this machine's disk and take every pod down.\n"
+        "Set it up now, on a spare disk or in an image file? Nothing changes before you choose one."
+    ):
+        console.warning(f"Skipped. {manual}")
+        return
     if os.geteuid() != 0:
-        console.warning(f"{reason}\n" + manual.replace("Set it up with", "Run `sudo lium mine`, or set it up with"))
+        # only this step needs root: the same menu, or the same --storage choice, in a root process
+        lium = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(sys.argv[0])]
+        argv = ["sudo", *lium, "mine", "--storage-step"]
+        argv += (["--dir", str(mine_dir)] if mine_dir else []) + (["--storage", choice] if choice else [])
+        if not _exists("sudo") or subprocess.run(argv, env=_subprocess_env()).returncode != 0:
+            console.warning(f"Docker storage was not set up: that needs root.\n{manual}")
         return
     try:
         preflight = _preflight()
@@ -1310,7 +1338,8 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
     "register_token",
     metavar="TOKEN",
     help="Register token from the portal's Add Node page: after the node is up, add it to your account and "
-    "wait until it is listed. Implies --auto; the account comes from the token, so -k is not needed.",
+    "wait until it is listed. Implies --auto, except that it asks whether to set up Docker storage (add --auto to "
+    "skip that); the account comes from the token, so -k is not needed.",
 )
 @click.option(
     "--portal-url",
@@ -1380,6 +1409,7 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
     "file on this host's disk, or the path of a spare disk to FORMAT (erases it). Only used when Docker cannot cap "
     "a container's disk yet; off by default.",
 )
+@click.option("--storage-step", is_flag=True, hidden=True, help="Only the Docker storage step; `lium mine` runs it through sudo.")
 @click.option(
     "--host-tuning",
     is_flag=True,
@@ -1390,7 +1420,8 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
 @click.pass_context
 @handle_errors
 def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token, portal_url, price, gpu_type,
-                 wait_minutes, ip, internal_port, external_port, ssh_port, renting_port_range, storage, host_tuning):
+                 wait_minutes, ip, internal_port, external_port, ssh_port, renting_port_range, storage, storage_step,
+                 host_tuning):
     """Set up this host as a Lium provider node: clone, configure, start and validate the executor.
 
     Before `docker compose up`, the service and SSH ports are checked on this host: a port
@@ -1417,6 +1448,9 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     if help_:
         click.echo(ctx.get_help())
         raise SystemExit(0)   # not ctx.exit(): handle_errors would report click's Exit as an unexpected error
+    if storage_step:
+        _setup_docker_storage(mine_dir=Path(dir_).absolute(), choice=storage)
+        return
     # Extra args go to the preflight image at step 6; a stray word there fails only after the install.
     # --debug is the image's one flag; every other --name takes the next word as its value.
     for prev, arg in zip([""] + ctx.args, ctx.args):
@@ -1431,6 +1465,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         _show_setup_summary(register=bool(register_token))   # keep the banner only when asked
 
     token: Optional[reg.RegisterToken] = None
+    ask_storage = False
     if not register_token:
         # typed on the command line only: LIUM_PORTAL_URL in the environment (the `lium provider` group's
         # variable) must not turn a plain `lium mine` into a usage error
@@ -1466,7 +1501,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         # what the executor reports under: the account's own key, or the portal's for an account without one
         # (lium-platform#294) — the SS58 check in _setup_executor_env applies to this value, not to the account id
         hotkey = token.node_hotkey
-        auto = True
+        ask_storage, auto = not auto, True
         left = token.seconds_left()
         if left is not None and left < 15 * 60:
             console.warning(
@@ -1525,7 +1560,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
             show("Docker storage")
             storage_ok = _docker_storage_limited()
         if not storage_ok:
-            _setup_docker_storage(auto, target_dir, storage)   # outside the spinner: it prints the plan and may ask to confirm
+            # outside the spinner: it prints the plan and may ask to confirm
+            _setup_docker_storage(auto and not ask_storage, target_dir, storage, registering=ask_storage)
         if host_tuning:
             _host_tuning()
         _check_free_disk(target_dir / "neurons" / "executor")

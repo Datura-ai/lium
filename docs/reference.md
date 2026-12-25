@@ -194,7 +194,8 @@ lium mine --auto --renting-port-range 40000-40100
 # and the run says to re-run later), then `lium provider node add` it
 lium mine --auto --hotkey <NEW_HOTKEY>
 
-# Opt-in host setup in the same run (off by default): Docker storage on xfs/pquota in an image file
+# At a terminal, --register asks whether to set up Docker storage with a disk limit for pods, and goes on after 5 min
+# without an answer. To choose up front (no question; --auto skips it too): Docker storage on xfs/pquota in an image file
 # (or --storage /dev/<spare disk> to FORMAT that disk), NTP on and the driver/Docker/containerd packages held
 curl -fsSL https://lium.io/mine.sh | bash -s -- --register <TOKEN> --storage file --host-tuning
 
