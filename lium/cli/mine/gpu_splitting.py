@@ -477,7 +477,7 @@ def _destructive_actions(preflight: PreflightResult, target: TargetPlan, loop_fi
 
 def _kernel_safe_for_image_file(release: str) -> bool:
     """True for an Ubuntu kernel known to have the fix; any other one, also from another distribution, is not proven."""
-    match = re.match(r"(\d+\.\d+\.\d+)-(\d+)-(\w+)$", release)
+    match = re.match(r"(\d+\.\d+\.\d+)-(\d+)-(\w+)(-64k)?$", release)  # -64k: the same build with bigger pages
     return bool(match) and int(match[2]) >= IMAGE_FILE_MIN_KERNEL.get((match[1], match[3]), float("inf"))
 
 

@@ -168,6 +168,9 @@ def test_harden_loop_device_only_warns_when_direct_io_is_refused(monkeypatch):
         ("7.0.0-56-generic", True),
         ("6.8.0-1064-nvidia", False),  # another flavour, another count
         ("6.8.0-1073-nvidia", True),
+        ("6.8.0-1073-nvidia-64k", True),  # arm64 with 64 KiB pages: built from the same source
+        ("6.8.0-1064-nvidia-64k", False),
+        ("6.8.0-1076-aws-64k", True),
         ("7.0.0-1028-nvidia", False),
         ("6.12.113+deb13-amd64", False),
     ],
