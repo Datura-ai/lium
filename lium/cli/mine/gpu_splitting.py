@@ -489,10 +489,16 @@ def _loop_file_target(
     `_docker_data_bytes(...)` (that data is restored into the file, so it counts against the file's free space),
     `lium mine`'s node-image check on the checkout via `_node_images_present(...)` (pulled images are in that data)."""
     if not _kernel_safe_for_image_file(platform.release()):
+        # the 7.0 kernel can leave an NVIDIA driver without DKMS behind, so a 6.8 host stays on 6.8
+        package, build = (
+            ("linux-generic", "6.8.0-163 or a later 6.8.0 build")
+            if re.match(r"6\.8\.0-\d+-generic$", platform.release())
+            else ("linux-generic-hwe-24.04", "7.0.0-56 or a later 7.0.0 build")
+        )
         raise RuntimeError(
             f"An image file is not safe on kernel {platform.release()}: its disk can hang. Use a spare disk, or move to "
-            "a kernel with the fix first (Ubuntu 24.04: sudo apt install linux-generic-hwe-24.04, reboot, check that "
-            "uname -r shows 7.0.0-56 or newer and that nvidia-smi works) and run this again"
+            f"a kernel with the fix first (Ubuntu 24.04: sudo apt update && sudo apt install {package}, check that dkms "
+            f"status lists nvidia, reboot, check that uname -r shows {build} and that nvidia-smi works) and run this again"
         )
     filesystems = load_mounted_filesystems(run_command, preflight.block_devices)
     total_vram_bytes = _total_gpu_vram_bytes()

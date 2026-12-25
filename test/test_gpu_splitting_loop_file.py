@@ -180,7 +180,10 @@ def test_an_image_file_only_on_a_kernel_with_the_fix(monkeypatch, release, safe)
 
     assert gpu_splitting._kernel_safe_for_image_file(release) is safe
     if not safe:
-        with pytest.raises(RuntimeError, match="linux-generic-hwe-24.04"):
+        # a 6.8 generic kernel gets its fix without the move to 7.0; another flavour's build numbers are higher than 163,
+        # so a linux-generic next to it would not be the kernel that boots
+        package = "linux-generic," if release in {"6.8.0-155-generic", "6.8.0-162-generic"} else "linux-generic-hwe-24.04,"
+        with pytest.raises(RuntimeError, match=f"install {package}"):
             gpu_splitting._loop_file_target(SimpleNamespace(), None, 200)
 
 
