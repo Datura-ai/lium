@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -63,6 +64,15 @@ DEFAULT_DOCKER_ROOT = "/var/lib/docker"
 # the image file is mounted by path through a loop device; direct I/O is set by the udev rule;
 # nofail: without it a missing image file fails local-fs.target and the host boots into emergency mode
 LOOP_FILE_FSTAB_OPTIONS = "loop,pquota,noatime,nofail"
+# The first Ubuntu kernel build with the fix for CVE-2026-99731, a lost wakeup that can leave disk I/O waiting forever
+# (https://ubuntu.com/security/CVE-2026-99731); each flavour counts its builds on its own (DAH-8901)
+IMAGE_FILE_MIN_KERNEL = {
+    ("6.8.0", "generic"): 163,
+    ("6.8.0", "lowlatency"): 163,
+    ("6.8.0", "nvidia"): 1073,
+    ("6.8.0", "aws"): 1076,
+    ("7.0.0", "generic"): 56,
+}
 # `lium mine --dir`'s default, relative to the working directory as there; its neurons/executor compose files name
 # the node images, which count against the free-space floor only until they are pulled
 DEFAULT_MINE_DIR = Path("compute-subnet")
@@ -465,6 +475,12 @@ def _destructive_actions(preflight: PreflightResult, target: TargetPlan, loop_fi
     return destructive_actions
 
 
+def _kernel_safe_for_image_file(release: str) -> bool:
+    """True for an Ubuntu kernel known to have the fix; any other one, also from another distribution, is not proven."""
+    match = re.match(r"(\d+\.\d+\.\d+)-(\d+)-(\w+)$", release)
+    return bool(match) and int(match[2]) >= IMAGE_FILE_MIN_KERNEL.get((match[1], match[3]), float("inf"))
+
+
 def _loop_file_target(
     preflight: PreflightResult, image_file: Optional[str], image_size_gib: Optional[int], mine_dir: Optional[Path] = None
 ) -> TargetPlan:
@@ -472,12 +488,11 @@ def _loop_file_target(
     `nvidia-smi --query-gpu=memory.total ...` via `_total_gpu_vram_bytes()`, `du -sxb <docker-root>` via
     `_docker_data_bytes(...)` (that data is restored into the file, so it counts against the file's free space),
     `lium mine`'s node-image check on the checkout via `_node_images_present(...)` (pulled images are in that data)."""
-    # Docker on an image file hung nodes on this kernel and on no other (DAH-8901)
-    if platform.release().startswith("6.8.0-155-"):
+    if not _kernel_safe_for_image_file(platform.release()):
         raise RuntimeError(
             f"An image file is not safe on kernel {platform.release()}: its disk can hang. Use a spare disk, or move to "
-            "a newer kernel first (Ubuntu 24.04: sudo apt install linux-generic-hwe-24.04, reboot, check that "
-            "nvidia-smi works) and run this again"
+            "a kernel with the fix first (Ubuntu 24.04: sudo apt install linux-generic-hwe-24.04, reboot, check that "
+            "uname -r shows 7.0.0-56 or newer and that nvidia-smi works) and run this again"
         )
     filesystems = load_mounted_filesystems(run_command, preflight.block_devices)
     total_vram_bytes = _total_gpu_vram_bytes()

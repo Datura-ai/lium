@@ -27,6 +27,11 @@ from lium.cli.mine.storage import SINGLE_DISK_DOC_URL, NoSafeTargetError
 GIB = 1024**3
 
 
+@pytest.fixture(autouse=True)
+def _kernel_with_the_fix(monkeypatch):
+    monkeypatch.setattr(gpu_splitting.platform, "release", lambda: "7.0.0-56-generic")
+
+
 def _loop_file_plan(tmp_path, docker_mount: MountInfo | None = None) -> SetupPlan:
     preflight = _sample_preflight()
     preflight.docker_state.docker_root_dir = str(tmp_path / "docker")
@@ -153,11 +158,27 @@ def test_harden_loop_device_only_warns_when_direct_io_is_refused(monkeypatch):
     assert len(warnings) == 1 and "Direct I/O could not be turned on for /dev/loop5" in warnings[0]
 
 
-def test_no_image_file_on_the_kernel_that_hangs_with_one(monkeypatch):
-    monkeypatch.setattr(gpu_splitting.platform, "release", lambda: "6.8.0-155-generic")
+@pytest.mark.parametrize(
+    ("release", "safe"),
+    [
+        ("6.8.0-155-generic", False),
+        ("6.8.0-162-generic", False),
+        ("6.8.0-163-generic", True),
+        ("7.0.0-44-generic", False),
+        ("7.0.0-56-generic", True),
+        ("6.8.0-1064-nvidia", False),  # another flavour, another count
+        ("6.8.0-1073-nvidia", True),
+        ("7.0.0-1028-nvidia", False),
+        ("6.12.113+deb13-amd64", False),
+    ],
+)
+def test_an_image_file_only_on_a_kernel_with_the_fix(monkeypatch, release, safe):
+    monkeypatch.setattr(gpu_splitting.platform, "release", lambda: release)
 
-    with pytest.raises(RuntimeError, match="linux-generic-hwe-24.04"):
-        gpu_splitting._loop_file_target(SimpleNamespace(), None, 200)
+    assert gpu_splitting._kernel_safe_for_image_file(release) is safe
+    if not safe:
+        with pytest.raises(RuntimeError, match="linux-generic-hwe-24.04"):
+            gpu_splitting._loop_file_target(SimpleNamespace(), None, 200)
 
 
 def test_loop_file_target_passes_the_summed_gpu_vram_to_the_plan(monkeypatch):
