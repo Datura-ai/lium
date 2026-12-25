@@ -37,7 +37,9 @@ def request_command(gpu: str, count, auto_rent, max_price, hours, keep_running, 
 
     With --keep-running as well, Lium rents a Spot node, and another one each
     time the provider takes the pod back, never above --max-price. It takes no
-    --hours. The new pod starts with an empty disk. Delete the pod to stop it.
+    --hours. The new pod starts with an empty disk. Delete the pod to stop it,
+    or, while no pod runs, the request on that page. --start-before limits the
+    first pod only.
 
     \b
     Examples:

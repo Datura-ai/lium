@@ -3782,7 +3782,8 @@ class Lium:
         through an API key, the ``rent`` scope.
 
         ``keep_running`` (with ``auto_rent``, a price limit and no ``hours``) rents a Spot node, and another
-        one with the same settings each time the provider takes the pod back. Delete the pod to stop it.
+        one with the same settings each time the provider takes the pod back. Delete the pod to stop it, or, while no pod
+        runs, the request on ``lium.io/machine-requests``. ``start_before`` limits the first pod only.
 
         Returns:
             The API's answer: ``provider_notified_count`` and, when present, ``confirmation``.
