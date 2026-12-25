@@ -153,6 +153,13 @@ def test_harden_loop_device_only_warns_when_direct_io_is_refused(monkeypatch):
     assert len(warnings) == 1 and "Direct I/O could not be turned on for /dev/loop5" in warnings[0]
 
 
+def test_no_image_file_on_the_kernel_that_hangs_with_one(monkeypatch):
+    monkeypatch.setattr(gpu_splitting.platform, "release", lambda: "6.8.0-155-generic")
+
+    with pytest.raises(RuntimeError, match="linux-generic-hwe-24.04"):
+        gpu_splitting._loop_file_target(SimpleNamespace(), None, 200)
+
+
 def test_loop_file_target_passes_the_summed_gpu_vram_to_the_plan(monkeypatch):
     preflight = _sample_preflight()
     monkeypatch.setattr(gpu_splitting, "load_mounted_filesystems", lambda *a: [])

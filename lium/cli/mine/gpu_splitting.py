@@ -472,6 +472,13 @@ def _loop_file_target(
     `nvidia-smi --query-gpu=memory.total ...` via `_total_gpu_vram_bytes()`, `du -sxb <docker-root>` via
     `_docker_data_bytes(...)` (that data is restored into the file, so it counts against the file's free space),
     `lium mine`'s node-image check on the checkout via `_node_images_present(...)` (pulled images are in that data)."""
+    # Docker on an image file hung nodes on this kernel and on no other (DAH-8901)
+    if platform.release().startswith("6.8.0-155-"):
+        raise RuntimeError(
+            f"An image file is not safe on kernel {platform.release()}: its disk can hang. Use a spare disk, or move to "
+            "a newer kernel first (Ubuntu 24.04: sudo apt install linux-generic-hwe-24.04, reboot, check that "
+            "nvidia-smi works) and run this again"
+        )
     filesystems = load_mounted_filesystems(run_command, preflight.block_devices)
     total_vram_bytes = _total_gpu_vram_bytes()
     if total_vram_bytes is None:
