@@ -89,6 +89,15 @@ def test_request_machine_auto_rent_refuses_an_unknown_template_before_sending(mo
     assert sent == []
 
 
+def test_request_machine_keep_running_without_auto_rent_is_refused_before_sending(monkeypatch):
+    sent = []
+    _lium(monkeypatch, sent)
+
+    with pytest.raises(ValueError, match="keep_running needs auto_rent"):
+        Lium().request_machine("B300", 8, max_price_per_gpu_hour=6.5, keep_running=True)
+    assert sent == []
+
+
 def test_request_command_auto_rent_names_the_missing_flags(monkeypatch):
     sent = []
     _lium(monkeypatch, sent)
@@ -114,3 +123,40 @@ def test_request_machine_auto_rent_without_a_template_leaves_the_choice_to_the_s
         "machine_name": "NVIDIA B300 SXM6 AC", "gpu_count": 8, "auto_rent": True, "max_price_per_gpu_hour": 6.5,
         "hours": 24, "ssh_public_keys": ["ssh-ed25519 AAAA me"],
     })]
+
+
+def test_request_command_keep_running_asks_for_a_spot_pod_without_a_stop(monkeypatch):
+    from types import SimpleNamespace
+
+    sent = []
+    _lium(monkeypatch, sent)
+    monkeypatch.setattr(Lium, "config", SimpleNamespace(ssh_public_keys=["ssh-ed25519 AAAA me"]), raising=False)
+
+    result = CliRunner().invoke(
+        cli, ["request", "B300", "-n", "8", "--auto-rent", "--keep-running", "--max-price", "6.5"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert sent == [("POST", "/machine-requests", {
+        "machine_name": "NVIDIA B300 SXM6 AC", "gpu_count": 8, "auto_rent": True, "max_price_per_gpu_hour": 6.5,
+        "hours": None, "ssh_public_keys": ["ssh-ed25519 AAAA me"], "keep_running": True, "tier": "spot",
+    })]
+
+
+@pytest.mark.parametrize(
+    "flags, error",
+    [
+        (["--max-price", "6.5"], "--keep-running needs --auto-rent"),
+        (["--auto-rent", "--max-price", "6.5", "--hours", "24"], "leave out --hours"),
+        (["--auto-rent"], "--auto-rent needs --max-price"),
+    ],
+)
+def test_request_command_keep_running_refuses_what_it_cannot_do(monkeypatch, flags, error):
+    sent = []
+    _lium(monkeypatch, sent)
+
+    result = CliRunner().invoke(cli, ["request", "B300", "-n", "8", "--keep-running", *flags])
+
+    assert result.exit_code == 2
+    assert error in result.output
+    assert sent == []

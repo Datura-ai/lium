@@ -3762,6 +3762,7 @@ class Lium:
         auto_rent: bool = False,
         max_price_per_gpu_hour: Optional[float] = None,
         hours: Optional[int] = None,
+        keep_running: bool = False,
         template_id: Optional[str] = None,
         ssh_public_keys: Optional[List[str]] = None,
         start_after: Optional[datetime] = None,
@@ -3780,9 +3781,15 @@ class Lium:
         24 hours comes last. It needs ``count``, a paid top-up on the account, the personal workspace and,
         through an API key, the ``rent`` scope.
 
+        ``keep_running`` (with ``auto_rent``, a price limit and no ``hours``) rents a Spot node, and another
+        one with the same settings each time the provider takes the pod back. Delete the pod to stop it, or, while no pod
+        runs, the request on ``lium.io/machine-requests``. ``start_before`` limits the first pod only.
+
         Returns:
             The API's answer: ``provider_notified_count`` and, when present, ``confirmation``.
         """
+        if keep_running and not auto_rent:
+            raise ValueError("keep_running needs auto_rent=True")
         names = sorted(name for name in self.gpu_types() if name)
         if gpu in names:
             machine_name = gpu
@@ -3808,6 +3815,8 @@ class Lium:
                 hours=hours,
                 ssh_public_keys=ssh_public_keys or self.config.ssh_public_keys,
             )
+            if keep_running:
+                payload.update(keep_running=True, tier="spot")
         for key, value in (("start_after", start_after), ("start_before", start_before)):
             if value is not None:
                 payload[key] = value.isoformat()
