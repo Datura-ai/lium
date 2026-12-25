@@ -25,7 +25,7 @@ def storage():
             status = state.fail.pop(0) if state.fail else 200
             state.requests.append((self.command, self.path, body, status))
             self.send_response(status)
-            self.send_header("ETag", f'"etag-{self.path[1:]}"')
+            self.send_header("ETag", f'"etag-{len(state.requests)}"')
             answer = state.complete_body if self.command == "POST" else b""
             self.send_header("Content-Length", str(len(answer)))
             self.end_headers()
@@ -88,7 +88,8 @@ def test_a_large_file_goes_up_in_parts_and_a_failed_part_is_sent_again_whole(cli
     ]
     method, path, body, _status = storage.requests[4]
     assert (method, path) == ("POST", "/complete")
-    assert b'<Part><PartNumber>3</PartNumber><ETag>"etag-3"</ETag></Part></CompleteMultipartUpload>' in body
+    assert b'<PartNumber>2</PartNumber><ETag>"etag-3"</ETag>' in body  # the answer to the second try
+    assert b'<Part><PartNumber>3</PartNumber><ETag>"etag-4"</ETag></Part></CompleteMultipartUpload>' in body
 
 
 @pytest.mark.parametrize("fail, complete_body", [([403], b""), ([], b"<Error><Code>InternalError</Code></Error>")])
