@@ -1,5 +1,22 @@
 from lium.cli.provider import _blocking
 
+def test_the_fallback_keeps_the_wire_code():
+    code = "flagship_without_ncu_or_split"
+    (reason,) = _blocking.fallback_reasons({}, [{"code": code}])
+    assert reason["code"] == code
+    assert _blocking.normalise({"code": code})["code"] == code
+
+
+def test_the_driver_reason_names_the_version_the_validator_required():
+    code = "nvidia_driver_below_minimum"
+    context = {"nvidia_driver_version": "580.95.05", "required_nvidia_driver_version": "580.178.04"}
+    (reason,) = _blocking.fallback_reasons({}, [{"code": code, "context": context}])
+    assert reason["required"] == "580.178.04 or newer"
+    # a reason from a validator before the field: the network minimum
+    (old,) = _blocking.fallback_reasons({}, [{"code": code, "context": {"nvidia_driver_version": "575.57.08"}}])
+    assert old["required"] == "580.65.06 or newer"
+
+
 SYSBOX_OUTDATED = {
     "code": "SYSBOX_OUTDATED",
     "kind": "advisory",
