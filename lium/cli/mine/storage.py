@@ -132,6 +132,8 @@ def load_block_devices(runner: Runner) -> list[BlockDevice]:
         mounted = any(d.mountpoints for d in family)
         for d in family:
             d.family_paths, d.family_mounted = paths, mounted
+            if d.type == "part":  # lsblk names the transport on the disk only
+                d.is_removable, d.transport = d.is_removable or disk.is_removable, d.transport or disk.transport
     return devices
 
 
@@ -385,6 +387,8 @@ def _setup_refuses(device: BlockDevice, region: dict[str, Optional[int]]) -> Opt
     """Why setup would refuse a safe disk: offering it (a VM's floppy, a USB stick) would hide the image file."""
     if device.is_removable:
         return "removable disk"
+    if (device.transport or "").lower() in NON_LOCAL_TRANSPORTS:  # most USB disks report RM=0
+        return f"attached over {device.transport}, not a local disk"
     start, end = region["start"], region["end"]
     size = end - start if start is not None and end is not None else device.size_bytes
     if size < MIN_TARGET_BYTES:
