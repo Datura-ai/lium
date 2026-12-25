@@ -130,7 +130,7 @@ def test_rent_posts_the_spec_once_and_maps_the_pick(client):
         "min_download_mbps": 100,
         "pod_name": "train-1", "template_id": None, "dockerfile_content": None, "volume_id": None,
         "user_public_key": [KEY], "initial_port_count": 3, "enable_volume_encryption": True,
-        "backup_log_id": None, "restore_path": None, "enable_backups": True, "dry_run": False, "enable_jupyter": False,
+        "backup_log_id": None, "restore_path": None, "dry_run": False, "enable_jupyter": False,
     }
     assert [c.request.url for c in responses.calls] == [f"{BASE}/version", f"{BASE}/pods", f"{BASE}/executors/rent-by-spec"]
     assert isinstance(result, RentResult) and result.server_side is True and result.gpu_count == 1
@@ -392,7 +392,8 @@ def test_older_backend_lists_filters_picks_the_cheapest_and_rents_by_id(client):
     assert result.pod == {"id": "pod-uuid-9", "name": "train-1"}
     assert responses.calls[-1].request.url == f"{BASE}/executors/cheap/rent"
     assert json.loads(responses.calls[-1].request.body)["template_id"] == "22222222-2222-4222-8222-222222222222"
-    assert json.loads(responses.calls[-1].request.body)["enable_backups"] is True
+    # not said: the API key's own setting decides
+    assert "enable_backups" not in json.loads(responses.calls[-1].request.body)
 
 
 @responses.activate

@@ -687,7 +687,7 @@ def up_command(
             ui.dim(f"Intro price on {executor.huid}: {price_words}.")
 
     if not no_backup:
-        ui.dim("Backups on: Lium backs up this pod's data automatically. Turn off with --no-backup.")
+        ui.dim("Backups on: Lium backs up this pod's data automatically, unless your API key has backups off. Turn off with --no-backup.")
 
     if not yes:
         confirm_msg = (
@@ -793,7 +793,7 @@ def up_command(
                 "enable_volume_encryption": volume_encryption,
                 "backup_id": restore_backup_id,
                 "restore_path": restore_path,
-                "enable_backups": not no_backup,
+                "enable_backups": False if no_backup else None,
                 "gpu_count": requested_gpu_count,
                 "jupyter": jupyter,
                 "expected_intro_price_per_gpu_hour": intro_quote,

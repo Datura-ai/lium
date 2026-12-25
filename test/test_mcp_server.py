@@ -150,7 +150,7 @@ def test_rent_pod_waits_for_the_pod_and_returns_it(tools, fake):
     assert result["pod"]["name"] == "agent-job"
     assert fake.up_kwargs["executor_id"] == "cheap" and fake.up_kwargs["wait"] is False
     assert fake.wait_timeout == 600
-    assert fake.up_kwargs["enable_backups"] is True
+    assert fake.up_kwargs["enable_backups"] is None
 
 
 def test_rent_pod_can_turn_the_automatic_backup_off(tools, fake):
