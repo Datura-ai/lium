@@ -150,7 +150,7 @@ def clusters_list_command(output_format: str, json_output: bool):
 @click.argument("fabric")
 @click.option("--nodes", "-N", "node_count", type=int, required=True, help="How many whole nodes to rent (>= 2)")
 @click.option("--name", "-n", "name", required=True, help="Pod name given to every member")
-@click.option("--template_id", "-t", "template_id", help="Template ID (default: the newest daturaai/lium-cluster template)")
+@click.option("--template_id", "-t", "template_id", help="Template ID (default: the newest official daturaai/lium-cluster template)")
 @click.option("--ports", "-p", type=int, help="Ports to expose per node")
 @click.option("--ttl", help="Auto-terminate every member after a duration (e.g. 6h, 45m, 2d)")
 @click.option("--wait/--no-wait", default=True, show_default=True, help="Wait until every member is RUNNING with SSH")
