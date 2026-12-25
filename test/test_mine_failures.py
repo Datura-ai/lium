@@ -344,6 +344,28 @@ def test_the_storage_step_alone_installs_nothing_else(monkeypatch):
     assert result.exit_code == 0 and calls == [("plan", "/dev/sdb"), ("execute", "plan")]
 
 
+@pytest.mark.parametrize("error", [OSError("No space left on device"), KeyboardInterrupt()])
+def test_a_failed_storage_step_has_its_own_exit_code(monkeypatch, error):
+    _storage_host(monkeypatch, execute_error=error)
+    result = CliRunner().invoke(mine.mine_command, ["--storage-step", "--storage", "/dev/sdb"])
+    assert result.exit_code == mine._STORAGE_STEP_FAILED
+    assert str(error) in result.output
+
+
+@pytest.mark.parametrize("code,said,unsaid", [
+    (0, "", "Docker storage"),
+    (1, "sudo did not start it", "did not finish"),
+    (mine._STORAGE_STEP_FAILED, "did not finish", "needs root"),
+])
+def test_only_a_refusing_sudo_is_reported_as_missing_root(monkeypatch, capsys, code, said, unsaid):
+    _storage_host(monkeypatch, root=False)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr("subprocess.run", lambda argv, **kw: SimpleNamespace(returncode=code))
+    mine._setup_docker_storage()
+    out = " ".join(capsys.readouterr().out.split())
+    assert said in out and unsaid not in out
+
+
 @pytest.mark.parametrize("choice", [None, "file"])
 def test_storage_setup_without_root_runs_only_this_step_through_sudo(monkeypatch, capsys, choice):
     calls = _storage_host(monkeypatch, root=False)
