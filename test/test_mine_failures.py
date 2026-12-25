@@ -325,7 +325,7 @@ def test_register_opens_the_disk_menu_only_after_a_yes(monkeypatch, capsys, answ
 
 
 @pytest.mark.parametrize("typed,expected", [("y\n", True), ("\n", False), ("/dev/sdb\n", False), (None, False)])
-def test_the_storage_question_needs_a_yes_and_goes_on_without_an_answer(monkeypatch, typed, expected):
+def test_the_storage_question_needs_a_yes_and_goes_on_without_an_answer(monkeypatch, capsys, typed, expected):
     read_end, write_end = os.pipe()
     if typed is not None:
         os.write(write_end, typed.encode())
@@ -334,6 +334,7 @@ def test_the_storage_question_needs_a_yes_and_goes_on_without_an_answer(monkeypa
         monkeypatch.setattr("sys.stdin", stdin)
         assert mine._says_yes_in_time("Set it up now?") is expected
     os.close(write_end)
+    assert "[y/N]" in capsys.readouterr().out
 
 
 def test_the_storage_step_alone_installs_nothing_else(monkeypatch):

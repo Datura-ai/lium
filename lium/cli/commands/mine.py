@@ -328,7 +328,7 @@ def _says_yes_in_time(question: str) -> bool:
     import select
     import sys
 
-    console.info(f"{question} [y/N] (without an answer the install goes on in {_STORAGE_QUESTION_SECS // 60} min)")
+    console.info(f"{question} \\[y/N] (without an answer the install goes on in {_STORAGE_QUESTION_SECS // 60} min)")
     if not select.select([sys.stdin], [], [], _STORAGE_QUESTION_SECS)[0]:
         return False
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
