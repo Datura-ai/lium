@@ -18,7 +18,8 @@ install)
   systemctl disable -q --now docker docker.socket containerd; rm -rf $D/*;;
 setup)
   set -e; dev=$(data); echo "data disk $dev $(cat /sys/block/"${dev##*/}"/queue/scheduler) wbt $(cat /sys/block/"${dev##*/}"/queue/wbt_lat_usec)"
-  mkfs.ext4 -qF "$dev"; mkdir -p $H $V
+  # kill mode: a small journal, so that many more kills meet a page the journal waits for
+  [ "$3" = kill ] && mkfs.ext4 -qF -J size=8 "$dev" || mkfs.ext4 -qF "$dev"; mkdir -p $H $V
   echo "$dev $H ext4 defaults,nofail 0 2" >> /etc/fstab; mount $H
   fallocate -l 28G $H/docker.img; chmod 600 $H/docker.img; mkfs.xfs -q -f -K $H/docker.img
   echo "$H/docker.img $D xfs loop,pquota,noatime,nofail,x-systemd.requires-mounts-for=$H 0 0" >> /etc/fstab
