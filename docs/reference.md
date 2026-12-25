@@ -48,6 +48,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 
 - `lium volumes list` - List all volumes
 - `lium volumes new <NAME>` - Create a new volume
+- `lium volumes upload <VOLUME> <SOURCE> [--to FOLDER]` - Upload a file or folder to a volume (HUID, id or name), without a pod
 - `lium volumes rm <TARGETS>` - Remove volumes by HUID or id, or by their row numbers in the last `lium volumes` list (`1` or `1,3`); row numbers need a list from the same shell under 10 minutes old, or the command asks you to list again
 
 ### Cluster Commands
@@ -285,6 +286,7 @@ lium update my-pod --jupyter
 # Manage volumes
 lium volumes list
 lium volumes new mydata --desc "My dataset"
+lium volumes upload mydata ./dataset           # /mnt/dataset in a pod with this volume
 lium volumes rm 1                              # row 1 of the list above (same shell, under 10 minutes old)
 lium volumes rm noble-matrix-27                # or by HUID / id
 
