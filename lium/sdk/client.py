@@ -982,6 +982,54 @@ def _sftp_mkdir_p(sftp: Any, path: str) -> None:
             sftp.mkdir(current)
 
 
+class _FilePart:
+    """``length`` bytes of an open file from ``start``, as a request body that is streamed, not read into memory."""
+
+    def __init__(self, file: Any, start: int, length: int):
+        file.seek(start)
+        self._file = file
+        self.len = length  # requests reads the Content-Length from here
+        self._left = length
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._file.read(self._left if size < 0 else min(size, self._left))
+        self._left -= len(data)
+        return data
+
+
+def _raise_for_storage(resp: requests.Response) -> None:
+    """An answer of the volume's storage as an SDK error. The presigned URL, which lets anyone write, is never named."""
+    if resp.ok:
+        return
+    if resp.status_code >= 500:
+        raise LiumServerError(f"The volume's storage answered {resp.status_code}")
+    hint = ": the upload URL is no longer valid, run the upload again" if resp.status_code == 403 else ""
+    raise LiumError(f"The volume's storage refused the upload ({resp.status_code}){hint}")
+
+
+def _send_to_storage(method: str, url: str, body: Any) -> requests.Response:
+    try:
+        resp = requests.request(method, url, data=body, timeout=(30, 300), allow_redirects=False)
+    except requests.RequestException as exc:
+        # its text holds the URL
+        raise LiumServerError(f"The connection to the volume's storage failed ({type(exc).__name__})") from None
+    _raise_for_storage(resp)
+    return resp
+
+
+@with_retry(exceptions=(LiumServerError,))
+def _put_file_part(url: str, file: Any, start: int, length: int) -> str:
+    # an empty stream would go out chunked, which S3 refuses
+    return _send_to_storage("PUT", url, _FilePart(file, start, length) if length else b"").headers.get("ETag", "")
+
+
+@with_retry(exceptions=(LiumServerError,))
+def _complete_file_upload(url: str, body: bytes) -> None:
+    # S3 can answer 200 and put the failure in the body
+    if b"<Error>" in _send_to_storage("POST", url, body).content:
+        raise LiumServerError("The volume's storage could not put the file together")
+
+
 class Lium:
     """Clean Unix-style SDK for Lium."""
 
@@ -6728,6 +6776,40 @@ class Lium:
             API response payload from the delete request.
         """
         return self._request("DELETE", f"/volumes/{volume_id}").json()
+
+    def volume_upload(self, volume_id: str, local_path: Union[str, Path], path: Optional[str] = None) -> str:
+        """Upload one local file to a volume. No pod is needed.
+
+        The file is sent straight to the volume's storage; one already at ``path`` is replaced.
+
+        Args:
+            volume_id: Volume identifier.
+            local_path: File to upload.
+            path: Where it goes, relative to the volume root (``/mnt`` in a pod). Defaults to the file's name.
+
+        Returns:
+            The path on the volume.
+        """
+        source = Path(local_path)
+        with source.open("rb") as file:
+            size = os.fstat(file.fileno()).st_size
+            plan = self._request(
+                "POST", f"/volumes/{volume_id}/uploads", json={"path": path or source.name, "size_bytes": size}
+            ).json()
+            part_size = plan["part_size_bytes"]
+            etags = [
+                _put_file_part(url, file, number * part_size, min(part_size, size - number * part_size))
+                for number, url in enumerate(plan["part_urls"])
+            ]
+        if plan["complete_url"]:
+            parts = "".join(
+                f"<Part><PartNumber>{number}</PartNumber><ETag>{etag}</ETag></Part>"
+                for number, etag in enumerate(etags, start=1)
+            )
+            _complete_file_upload(
+                plan["complete_url"], f"<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>".encode()
+            )
+        return plan["path"]
 
     def schedule_termination(self, pod: Union[str, PodInfo, Dict], *, termination_time: str) -> Dict[str, Any]:
         """Schedule a pod for automatic termination at a future date and time.
