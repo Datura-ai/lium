@@ -357,3 +357,42 @@ def test_start_executor_without_a_healthcheck_ignores_an_environment_proxy(monke
     finally:
         proxy.shutdown()
         proxy.server_close()
+
+
+# what libdmcompverify prints for a check that ends without a UUID (its real output, cipher shortened)
+_CIPHER_OUT = "Encrypted result (in hex):\n72 6e 16 68\nRaw cipher text:rn\x16h\ufffd'v\ufffd1\nCipher text str:726e1668\n"
+_NO_UUID = "GPU matrix computation completed but failed to extract UUID"
+
+
+@pytest.mark.parametrize("library_line, shown", [
+    ("Failed to allocate d_A: CUDA driver version is insufficient for CUDA runtime version", "too old: while no rental runs"),
+    ("Failed to allocate d_A: system not yet initialized", "Start NVIDIA Fabric Manager"),
+    ("Failed to allocate d_C: out of memory", "not a Lium pod (`pod_*`) or `filler_*` container"),
+    ("Failed to allocate d_A: system has unsupported display driver / cuda driver combination", "match: while no rental runs"),
+    ("cudaMemcpy Error: unknown error", "cudaMemcpy Error: unknown error"),
+    ("Execution of Decrypt Cipher Text: 0.1", "Full output: docker run --rm --gpus all"),
+])
+@pytest.mark.parametrize("stream", ["out", "err"])
+def test_failed_verdict_shows_the_gpu_library_error(monkeypatch, library_line, shown, stream) -> None:
+    class Failed(_FakePreflight):
+        verdict = _CIPHER_OUT + (f"{library_line}\n" if stream == "out" else "") + (
+            f'{{\n  "passed": false,\n  "message": "GPU Matrix Multiplication: {_NO_UUID}"\n}}\n'
+        )
+
+        def __init__(self, cmd, **kwargs):
+            super().__init__(cmd, **kwargs)
+            self.stderr = iter([
+                *self.stderr,
+                *([f"{library_line}\n"] if stream == "err" else []),
+                f"2026-12-25 08:00:45,216 - preflight - ERROR - Matrix validation failed: {_NO_UUID}\n",
+                "Traceback (most recent call last):\n",
+                f'    raise ExecuteError("{_NO_UUID}")\n',
+            ])
+
+    monkeypatch.setattr("subprocess.Popen", Failed)
+    with pytest.raises(Exception) as failed:
+        mine._validate_executor()
+    text = str(failed.value)
+    assert text.startswith(f"GPU Matrix Multiplication: {_NO_UUID}\n") and shown in text
+    assert text.count(_NO_UUID) == 1 and "ipher" not in text and "\ufffd" not in text
+    assert (library_line in text) is ("Execution" not in library_line)
