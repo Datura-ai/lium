@@ -116,7 +116,7 @@ def test_auto_select_rejects_multiple_blank_disks():
             name="nvme1n1",
             kernel_name="nvme1n1",
             type="disk",
-            size_bytes=2_000_000,
+            size_bytes=2 * 1024**4,
             fstype=None,
             mountpoints=[],
             parent_kernel_name=None,
@@ -129,7 +129,7 @@ def test_auto_select_rejects_multiple_blank_disks():
             name="nvme2n1",
             kernel_name="nvme2n1",
             type="disk",
-            size_bytes=2_000_000,
+            size_bytes=2 * 1024**4,
             fstype=None,
             mountpoints=[],
             parent_kernel_name=None,
@@ -141,6 +141,18 @@ def test_auto_select_rejects_multiple_blank_disks():
 
     with pytest.raises(RuntimeError, match="Multiple equally safe storage targets"):
         auto_select_target(_runner_factory({}), devices, _root_mount(), _docker_mount())
+
+
+@pytest.mark.parametrize("size_bytes,removable,why", [(4096, False, "smaller than 100 GiB"), (1024**4, True, "removable disk")])
+def test_a_floppy_or_usb_stick_is_no_spare_disk(size_bytes, removable, why):
+    # offered, it hid the image file from hosts with one real disk
+    device = BlockDevice(path="/dev/fd0", name="fd0", kernel_name="fd0", type="disk", size_bytes=size_bytes, fstype=None,
+                         mountpoints=[], parent_kernel_name=None, model=None, serial=None, is_removable=removable)
+
+    with pytest.raises(storage.NoSafeTargetError):
+        auto_select_target(_runner_factory({}), [device], _root_mount(), _docker_mount())
+    (row,) = storage.evaluate_candidates(_runner_factory({}), [device], _root_mount(), _docker_mount())
+    assert (row.allowed, row.details) == (False, why)
 
 
 # A failed _execute_setup must leave the host as it found it: Docker restarted, daemon.json/fstab and the original

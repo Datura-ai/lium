@@ -381,6 +381,17 @@ def classify_target(
     return "unsupported_or_ambiguous", False, {"start": None, "end": None}
 
 
+def _setup_refuses(device: BlockDevice, region: dict[str, Optional[int]]) -> Optional[str]:
+    """Why setup would refuse a safe disk: offering it (a VM's floppy, a USB stick) would hide the image file."""
+    if device.is_removable:
+        return "removable disk"
+    start, end = region["start"], region["end"]
+    size = end - start if start is not None and end is not None else device.size_bytes
+    if size < MIN_TARGET_BYTES:
+        return f"smaller than {MIN_TARGET_BYTES // 1024**3} GiB"
+    return None
+
+
 def explain_classification(
     runner: Runner,
     device: BlockDevice,
@@ -394,7 +405,7 @@ def explain_classification(
     the `check` command can explain why a candidate was rejected instead of just
     printing a generic classification label.
     """
-    classification, allowed, _ = classify_target(runner, device, root_mount, docker_mount)
+    classification, allowed, region = classify_target(runner, device, root_mount, docker_mount)
     details = classification
     if device.type == "part" and device.fstype == "xfs" and not device.mountpoints:
         contains_data, data_reason = _partition_appears_to_contain_live_data(runner, device.path)
@@ -416,6 +427,8 @@ def explain_classification(
         details = "removable or ambiguous device"
     elif classification == "unsupported_or_ambiguous" and device.type == "disk" and device.family_mounted:
         details = "a partition on it is mounted"
+    if allowed and (refusal := _setup_refuses(device, region)):
+        allowed, details = False, refusal
     return CandidateEvaluation(
         path=device.path,
         device_type=device.type,
@@ -547,7 +560,7 @@ def auto_select_target(
         if device.type == "loop":
             continue
         classification, allowed, extra = classify_target(runner, device, root_mount, docker_mount)
-        if not allowed or classification not in priorities:
+        if not allowed or classification not in priorities or _setup_refuses(device, extra):
             continue
         target = TargetPlan(
             selection_mode="auto",
@@ -566,12 +579,7 @@ def auto_select_target(
         candidates[priorities[classification]].append(target)
 
     for priority in sorted(candidates):
-        items = sorted(
-            [item for item in candidates[priority] if not get_device_by_path(devices, item.resolved_target).is_removable],
-            key=lambda item: item.resolved_target,
-        )
-        if not items:
-            items = sorted(candidates[priority], key=lambda item: item.resolved_target)
+        items = candidates[priority]
         if not items:
             continue
         if len(items) > 1:
