@@ -13,15 +13,20 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - {kernel: "155", disk: nvme, full: 90, mode: kill, n: 1, minutes: 325}
-          - {kernel: "163", disk: nvme, full: 90, mode: kill, n: 1, minutes: 325}
-          - {kernel: "155", disk: sata, full: 90, mode: plain, n: 1, minutes: 325}
-          - {kernel: "155", disk: nvme, full: 50, mode: plain, n: 1, minutes: 325}
-          - {kernel: "155", disk: sata, full: 50, mode: kill, n: 1, minutes: 325}
-          - {kernel: "hwe", disk: nvme, full: 90, mode: kill, n: 1, minutes: 325}
-          - {kernel: "155", disk: nvme, full: 90, mode: plain, n: 1, minutes: 325}
-          - {kernel: "155", disk: sata, full: 50, mode: plain, n: 1, minutes: 325}
-    name: ${{ matrix.kernel }} ${{ matrix.disk }} ${{ matrix.full }} ${{ matrix.mode }}
+          - {kernel: "155", disk: nvme, full: 90, mode: kill, n: 2, minutes: 325}
+          - {kernel: "155", disk: nvme, full: 50, mode: kill, n: 2, minutes: 325}
+          - {kernel: "155", disk: sata, full: 90, mode: kill, n: 2, minutes: 325}
+          - {kernel: "155", disk: sata, full: 50, mode: kill, n: 2, minutes: 325}
+          - {kernel: "155", disk: nvme, full: 90, mode: plain, n: 2, minutes: 325}
+          - {kernel: "155", disk: nvme, full: 50, mode: plain, n: 2, minutes: 325}
+          - {kernel: "155", disk: sata, full: 90, mode: plain, n: 2, minutes: 325}
+          - {kernel: "155", disk: sata, full: 50, mode: plain, n: 2, minutes: 325}
+          - {kernel: "155", disk: nvme, full: 90, mode: kill, n: 3, minutes: 325}
+          - {kernel: "155", disk: nvme, full: 50, mode: kill, n: 3, minutes: 325}
+          - {kernel: "155", disk: sata, full: 90, mode: kill, n: 3, minutes: 325}
+          - {kernel: "155", disk: sata, full: 50, mode: kill, n: 3, minutes: 325}
+          - {kernel: "155", disk: nvme, full: 90, mode: plain, n: 3, minutes: 325}
+    name: ${{ matrix.kernel }} ${{ matrix.disk }} ${{ matrix.full }} ${{ matrix.mode }} ${{ matrix.n }}
     steps:
       - uses: actions/checkout@v4
       - run: bash vm.sh ${{ matrix.kernel }} ${{ matrix.disk }} ${{ matrix.full }} ${{ matrix.mode }} ${{ matrix.minutes }}
