@@ -7,6 +7,7 @@ import click
 from lium.sdk import GpuResetOutcome, Lium, LiumError, LiumGpuOperationError, LiumServerError
 from lium.cli import ui
 from lium.cli.utils import (
+    CliFailure,
     handle_errors,
     narrate_on_stderr_under_json,
     one_pod,
@@ -72,12 +73,12 @@ def reset_gpu_command(target: str, gpus: tuple[int, ...], yes: bool, json_output
                 ui.warning(f"The reset did not start the container of {pod.huid} again, "
                            "even if 'lium ps' still shows it running.")
         data = {"container_restarted": e.container_restarted, "gpus": [g.to_dict() for g in e.gpus]}
-        raise sdk_error_failure(e, {**data, **_node_data(pod, e)}, note=_node_note(pod, e))
+        raise _refusal(pod, e, data)
     except LiumError as e:
         # a refusal before the stop (no GPU results): still name the node its hint says to avoid
         if e.code not in _AVOID_THIS_NODE:
             raise
-        raise sdk_error_failure(e, _node_data(pod, e), note=_node_note(pod, e))
+        raise _refusal(pod, e)
 
     if json_output:
         click.echo(json.dumps(result.to_dict(), sort_keys=True))
@@ -89,6 +90,15 @@ def reset_gpu_command(target: str, gpus: tuple[int, ...], yes: bool, json_output
 # codes whose hint sends the renter to another node: on a split host 'lium ls' still lists this one (it shows
 # node names, 'lium ps' shows pod names), so the failure names it
 _AVOID_THIS_NODE = {"gpu_in_use_outside_pod", "reset_not_supported", "container_not_restarted"}
+
+
+def _refusal(pod, error: LiumError, data: dict | None = None) -> CliFailure:
+    failure = sdk_error_failure(error, {**(data or {}), **_node_data(pod, error)}, note=_node_note(pod, error))
+    # the node's words for a hung reset: a retry or a reboot would run beside it
+    if "GPU reset still runs" in str(error):
+        failure.hint = ("Wait for the GPU reset to finish; do not reset again or reboot the pod while it runs. "
+                        "If the pod stays down, contact support with the pod name")
+    return failure
 
 
 def _node_data(pod, error: LiumError) -> dict:
