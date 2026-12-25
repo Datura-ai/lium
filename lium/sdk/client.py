@@ -1508,7 +1508,7 @@ class Lium:
         before_send: Optional[Callable[[Dict[str, Any]], None]] = None,
         resend: bool = True,
         termination_hours: Optional[int] = None,
-        enable_backups: bool = True,
+        enable_backups: Optional[bool] = None,
         enable_jupyter: bool = False,
         expected_intro_price_per_gpu_hour: Optional[float] = None,
     ) -> Union[Dict[str, Any], PodInfo]:
@@ -1582,7 +1582,7 @@ class Lium:
             enable_backups: Lium backs up a new pod's volume automatically by default when the
                 account has a paid deposit or existing backup storage. Without either, the pod is
                 still rented but gets no backup, and the result's ``backup_notice`` says so: check
-                it. ``False`` turns the backup off for this pod.
+                it. ``False`` turns the backup off for this pod. Left out, the API key's own setting decides.
             expected_intro_price_per_gpu_hour: The node's intro price per GPU-hour
                 (:attr:`ExecutorInfo.intro_price_per_gpu`) shown to the renter. The quote is checked
                 only on the billing account's first rental of that node (rentals by the account that
@@ -1655,7 +1655,7 @@ class Lium:
         resend: bool = True,
         termination_hours: Optional[int] = None,
         build_context_sha256: Optional[str] = None,
-        enable_backups: bool = True,
+        enable_backups: Optional[bool] = None,
         enable_jupyter: bool = False,
         expected_intro_price_per_gpu_hour: Optional[float] = None,
     ) -> Dict[str, Any]:
@@ -1714,7 +1714,7 @@ class Lium:
             "enable_volume_encryption": enable_volume_encryption,
             "backup_log_id": backup_id,
             "restore_path": restore_path,
-            "enable_backups": enable_backups,
+            **({} if enable_backups is None else {"enable_backups": enable_backups}),
         }
         # said either way: the server installs Jupyter and holds its port when True, and a request that does not say
         # gets that port held too (DAH-3698), which an SSH-only pod should not pay for
@@ -2081,7 +2081,7 @@ class Lium:
         rent_args = dict(
             name="Your Pod", template_id=None, image=None, dockerfile_content=None, volume_id=None,
             ports=None, ssh_keys=None, ssh_name=None, enable_volume_encryption=None,
-            backup_id=None, restore_path=None, gpu_count=None, enable_backups=True, termination_hours=None,
+            backup_id=None, restore_path=None, gpu_count=None, enable_backups=None, termination_hours=None,
         )
         unknown = set(up_kwargs) - set(rent_args)
         if unknown:
@@ -2221,7 +2221,7 @@ class Lium:
         dry_run: bool = False,
         confirmed_only: bool = False,
         termination_hours: Optional[int] = None,
-        enable_backups: bool = True,
+        enable_backups: Optional[bool] = None,
         enable_jupyter: bool = False,
     ) -> RentResult:
         """Rent the cheapest available node that satisfies a spec, without listing the fleet.
@@ -2361,7 +2361,7 @@ class Lium:
             ),
             "backup_log_id": rental["backup_id"],
             "restore_path": rental["restore_path"],
-            "enable_backups": rental["enable_backups"],
+            **({} if rental["enable_backups"] is None else {"enable_backups": rental["enable_backups"]}),
             "dry_run": dry_run,
             **({"build_context_sha256": rental["build_context_sha256"]} if rental["build_context_sha256"] else {}),
         }
@@ -3134,7 +3134,7 @@ class Lium:
         enable_volume_encryption: bool | None = True,
         wait: bool = False,
         timeout: int = 900,
-        enable_backups: bool = True,
+        enable_backups: Optional[bool] = None,
     ) -> Cluster:
         """Rent several nodes of one fabric as a single all-or-nothing cluster.
 
@@ -3181,7 +3181,7 @@ class Lium:
             "user_public_key": ssh_material,
             "initial_port_count": ports,
             "enable_volume_encryption": enable_volume_encryption,
-            "enable_backups": enable_backups,
+            **({} if enable_backups is None else {"enable_backups": enable_backups}),
             # said, so a member holds no Jupyter port: an unsaid rent holds one (DAH-3698)
             "enable_jupyter": False,
         }

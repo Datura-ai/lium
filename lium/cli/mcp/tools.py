@@ -455,7 +455,7 @@ class LiumTools:
         timeout_seconds: int = 600,
         rental: Optional[_Rental] = None,
         known_pod_ids: Optional[List[str]] = None,
-        enable_backups: bool = True,
+        enable_backups: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """``known_pod_ids``: pods the host says it already holds; naming one acknowledges its delivery.
         ``rental``: the async tool passes its own and calls :meth:`deliver` or :meth:`cancel_rental` once it knows
@@ -1156,7 +1156,7 @@ def tool_functions(tools: LiumTools) -> List[Callable[..., Awaitable[Dict[str, A
         timeout_seconds: int = 600,
         known_pod_ids: Optional[List[str]] = None,
         dry_run: bool = False,
-        enable_backups: bool = True,
+        enable_backups: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Use this when you have picked a node and want to rent a GPU pod on it: rents it and waits until it is
         running. executor_id is the executor_id from list_gpus, or the id (or rent_url) that docs.lium.io/mcp
@@ -1167,7 +1167,8 @@ def tool_functions(tools: LiumTools) -> List[Callable[..., Awaitable[Dict[str, A
         If it has status "recovered", nothing new was rented: it lists pods earlier calls rented that you have not
         used yet. To rent another pod next to those, pass their ids as known_pod_ids. One rent_pod runs at a time:
         while one is still running, another returns the error rent_in_progress and rents nothing.
-        Lium backs up the pod's data automatically; enable_backups=false rents it without that backup."""
+        Lium backs up the pod's data automatically, unless the API key has backups off; enable_backups=false rents it
+        without that backup."""
         if dry_run:
             return await asyncio.to_thread(tools.quote_rental, executor_id)
         rental = _Rental()

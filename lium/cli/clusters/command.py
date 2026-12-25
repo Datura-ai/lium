@@ -189,7 +189,7 @@ def clusters_up_command(
 
     hourly = sum(n.price_per_hour for n in chosen)
     if not no_backup and output_format == "table":
-        ui.dim("Backups on: Lium backs up each member's data automatically. Turn off with --no-backup.")
+        ui.dim("Backups on: Lium backs up each member's data automatically, unless your API key has backups off. Turn off with --no-backup.")
     # money is spent only after -y or an answered prompt, in every output mode — as `lium up` does
     if not yes:
         summary = (
@@ -202,7 +202,7 @@ def clusters_up_command(
     def rent() -> Cluster:
         return lium.up_cluster(
             [n.id for n in chosen], name=name, template_id=template_id, ports=ports, wait=False,
-            enable_backups=not no_backup,
+            enable_backups=False if no_backup else None,
         )
 
     try:

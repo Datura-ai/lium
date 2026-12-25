@@ -262,7 +262,7 @@ class RentPodAction:
         enable_volume_encryption: bool | None = ctx.get("enable_volume_encryption")
         backup_id: Optional[str] = ctx.get("backup_id")
         restore_path: Optional[str] = ctx.get("restore_path")
-        enable_backups: bool = ctx.get("enable_backups", True)
+        enable_backups: Optional[bool] = ctx.get("enable_backups")
         enable_jupyter: bool = ctx.get("jupyter", False)
         # `lium up <node> -c N`: the node path only. On the spec path the count is part of the
         # spec the server selects on, so it is not sent twice.

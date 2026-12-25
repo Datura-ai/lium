@@ -148,7 +148,7 @@ def test_clusters_up_schedules_the_ttl_before_waiting(monkeypatch, tmp_path):
     assert "terminates at" in _flat(result.output)
 
 
-@pytest.mark.parametrize("args, backups", [((), True), (("--no-backup",), False)])
+@pytest.mark.parametrize("args, backups", [((), None), (("--no-backup",), False)])
 def test_clusters_up_says_backups_are_on_unless_no_backup_turns_them_off(monkeypatch, tmp_path, args, backups):
     _patch(monkeypatch, tmp_path)
 
@@ -156,7 +156,7 @@ def test_clusters_up_says_backups_are_on_unless_no_backup_turns_them_off(monkeyp
 
     assert result.exit_code == 0, result.output
     assert FakeLium.up_calls[0][1]["enable_backups"] is backups
-    assert ("Backups on:" in _flat(result.output)) is backups
+    assert ("Backups on:" in _flat(result.output)) is (backups is None)
 
 
 def test_clusters_rm_reports_a_member_that_stayed(monkeypatch, tmp_path):
