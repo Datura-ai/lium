@@ -70,9 +70,15 @@ IMAGE_FILE_MIN_KERNEL = {
     ("6.8.0", "generic"): 163,
     ("6.8.0", "lowlatency"): 163,
     ("6.8.0", "nvidia"): 1073,
+    ("6.8.0", "nvidia-lowlatency"): 1073,
     ("6.8.0", "aws"): 1076,
+    ("6.8.0", "azure"): 1078,
+    ("6.8.0", "gcp"): 1081,
+    ("6.8.0", "oracle"): 1074,
     ("7.0.0", "generic"): 56,
 }
+# -64k: the same build with bigger pages
+UBUNTU_KERNEL_RELEASE = re.compile(r"(\d+\.\d+\.\d+)-(\d+)-([a-z-]+?)(-64k)?$")
 # `lium mine --dir`'s default, relative to the working directory as there; its neurons/executor compose files name
 # the node images, which count against the free-space floor only until they are pulled
 DEFAULT_MINE_DIR = Path("compute-subnet")
@@ -477,7 +483,7 @@ def _destructive_actions(preflight: PreflightResult, target: TargetPlan, loop_fi
 
 def _kernel_safe_for_image_file(release: str) -> bool:
     """True for an Ubuntu kernel known to have the fix; any other one, also from another distribution, is not proven."""
-    match = re.match(r"(\d+\.\d+\.\d+)-(\d+)-(\w+)(-64k)?$", release)  # -64k: the same build with bigger pages
+    match = UBUNTU_KERNEL_RELEASE.match(release)
     return bool(match) and int(match[2]) >= IMAGE_FILE_MIN_KERNEL.get((match[1], match[3]), float("inf"))
 
 
@@ -489,16 +495,18 @@ def _loop_file_target(
     `_docker_data_bytes(...)` (that data is restored into the file, so it counts against the file's free space),
     `lium mine`'s node-image check on the checkout via `_node_images_present(...)` (pulled images are in that data)."""
     if not _kernel_safe_for_image_file(platform.release()):
-        # the 7.0 kernel can leave an NVIDIA driver without DKMS behind, so a 6.8 host stays on 6.8
-        package, build = (
-            ("linux-generic", "6.8.0-163 or a later 6.8.0 build")
-            if re.match(r"6\.8\.0-\d+-generic$", platform.release())
-            else ("linux-generic-hwe-24.04", "7.0.0-56 or a later 7.0.0 build")
-        )
+        package, build = "linux-generic-hwe-24.04", "7.0.0-56 or a later 7.0.0 build"
+        match = UBUNTU_KERNEL_RELEASE.match(platform.release())
+        # a 6.8 host stays on its own 6.8 kernel: 7.0 can leave an NVIDIA driver without DKMS behind. The -6.8 in the name
+        # matters: plain linux-aws is a 7.0 kernel by now
+        if match and match[1] == "6.8.0" and (match[1], match[3]) in IMAGE_FILE_MIN_KERNEL:
+            package = f"linux-{match[3]}{match[4] or ''}-6.8"
+            build = f"6.8.0-{IMAGE_FILE_MIN_KERNEL[match[1], match[3]]} or a later 6.8.0 build"
         raise RuntimeError(
             f"An image file is not safe on kernel {platform.release()}: its disk can hang. Use a spare disk, or move to "
-            f"a kernel with the fix first (Ubuntu 24.04: sudo apt update && sudo apt install {package}, check that dkms "
-            f"status lists nvidia, reboot, check that uname -r shows {build} and that nvidia-smi works) and run this again"
+            f"a kernel with the fix first (Ubuntu 24.04: sudo apt update && sudo apt install {package}, check that the "
+            "new kernel has the NVIDIA driver: dkms status lists nvidia, or dpkg -l 'linux-modules-nvidia-*' lists the "
+            f"new build, reboot, check that uname -r shows {build} and that nvidia-smi works) and run this again"
         )
     filesystems = load_mounted_filesystems(run_command, preflight.block_devices)
     total_vram_bytes = _total_gpu_vram_bytes()

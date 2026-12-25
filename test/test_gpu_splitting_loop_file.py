@@ -159,31 +159,33 @@ def test_harden_loop_device_only_warns_when_direct_io_is_refused(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("release", "safe"),
+    ("release", "package"),  # None: safe
     [
-        ("6.8.0-155-generic", False),
-        ("6.8.0-162-generic", False),
-        ("6.8.0-163-generic", True),
-        ("7.0.0-44-generic", False),
-        ("7.0.0-56-generic", True),
-        ("6.8.0-1064-nvidia", False),  # another flavour, another count
-        ("6.8.0-1073-nvidia", True),
-        ("6.8.0-1073-nvidia-64k", True),  # arm64 with 64 KiB pages: built from the same source
-        ("6.8.0-1064-nvidia-64k", False),
-        ("6.8.0-1076-aws-64k", True),
-        ("7.0.0-1028-nvidia", False),
-        ("6.12.113+deb13-amd64", False),
+        ("6.8.0-155-generic", "linux-generic-6.8"),
+        ("6.8.0-162-generic", "linux-generic-6.8"),
+        ("6.8.0-163-generic", None),
+        ("6.8.0-162-generic-64k", "linux-generic-64k-6.8"),  # arm64 with 64 KiB pages: built from the same source
+        ("6.8.0-162-lowlatency", "linux-lowlatency-6.8"),
+        ("7.0.0-44-generic", "linux-generic-hwe-24.04"),
+        ("7.0.0-56-generic", None),
+        ("6.14.0-37-generic", "linux-generic-hwe-24.04"),
+        ("6.8.0-1064-nvidia", "linux-nvidia-6.8"),  # another flavour, another count
+        ("6.8.0-1073-nvidia", None),
+        ("6.8.0-1073-nvidia-64k", None),
+        ("6.8.0-1064-nvidia-64k", "linux-nvidia-64k-6.8"),
+        ("6.8.0-1070-nvidia-lowlatency", "linux-nvidia-lowlatency-6.8"),
+        ("6.8.0-1073-aws", "linux-aws-6.8"),
+        ("6.8.0-1076-aws-64k", None),
+        ("7.0.0-1028-nvidia", "linux-generic-hwe-24.04"),
+        ("6.12.113+deb13-amd64", "linux-generic-hwe-24.04"),
     ],
 )
-def test_an_image_file_only_on_a_kernel_with_the_fix(monkeypatch, release, safe):
+def test_an_image_file_only_on_a_kernel_with_the_fix(monkeypatch, release, package):
     monkeypatch.setattr(gpu_splitting.platform, "release", lambda: release)
 
-    assert gpu_splitting._kernel_safe_for_image_file(release) is safe
-    if not safe:
-        # a 6.8 generic kernel gets its fix without the move to 7.0; another flavour's build numbers are higher than 163,
-        # so a linux-generic next to it would not be the kernel that boots
-        package = "linux-generic," if release in {"6.8.0-155-generic", "6.8.0-162-generic"} else "linux-generic-hwe-24.04,"
-        with pytest.raises(RuntimeError, match=f"install {package}"):
+    assert gpu_splitting._kernel_safe_for_image_file(release) is (package is None)
+    if package:
+        with pytest.raises(RuntimeError, match=f"install {package},"):
             gpu_splitting._loop_file_target(SimpleNamespace(), None, 200)
 
 
