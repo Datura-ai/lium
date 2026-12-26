@@ -127,7 +127,7 @@ def _post_rent_failure(exc: Exception, billing_pod: dict, doing: str, note: str 
     pod_name, pod_id = billing_pod["pod_name"], billing_pod["pod_id"]
     return CliFailure(
         "api_timeout",
-        f"Pod {pod_name} (id: {pod_id}) is rented and billing, but the API stopped answering while "
+        f"Pod {pod_name} (id: {pod_id}) is rented and may be billing, but the API stopped answering while "
         f"{doing} ({exc.__class__.__name__}).{note}",
         EXIT_API_ERROR,
         data=billing_pod,
@@ -190,7 +190,7 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
     default=DEFAULT_TIMEOUT_SECONDS,
     show_default=True,
     metavar="SECONDS",
-    help="Time budget for the whole command: finding the node, renting it and waiting for the pod. If it runs out before the rent, exit 1 with no pod created; if it runs out while the pod is still starting, exit 1 with the pod named (it keeps running and billing).",
+    help="Time budget for the whole command: finding the node, renting it and waiting for the pod. If it runs out before the rent, exit 1 with no pod created; if it runs out while the pod is still starting, exit 1 with the pod named (it stays rented and may be billing).",
 )
 @click.option(
     "--ready-timeout",
@@ -1129,7 +1129,7 @@ def up_command(
             # the server ended the log stream with an error frame; the pod still bills
             raise CliFailure(
                 exc.code,
-                f"Pod {pod_name} (id: {pod_id}) is rented and billing, but its log stream ended: {exc.message}",
+                f"Pod {pod_name} (id: {pod_id}) is rented and may be billing, but its log stream ended: {exc.message}",
                 exc.exit_code,
                 data=billing_pod,
                 hint=f"Do not run 'lium up' again: the pod exists. Follow it with 'lium logs {pod_name} -f'; "

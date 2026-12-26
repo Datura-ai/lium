@@ -17,7 +17,7 @@
 </div>
 
 Rent GPUs on [Lium](https://lium.io) from your terminal or from Python. The `lium.io` package holds both the `lium`
-command and the SDK. You pay per second, from the rent until you remove the pod.
+command and the SDK. You pay per second until you remove the pod.
 
 ![Lium](https://github.com/user-attachments/assets/089e3a25-f246-4664-a069-1366d8357fe3)
 
