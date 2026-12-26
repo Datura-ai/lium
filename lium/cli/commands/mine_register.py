@@ -332,6 +332,8 @@ class NodeRecord:
     port_check: dict | None = None
     """The portal's own probe of ``ip_address:port`` from outside (``{"reachable": bool, "message": str}``); None
     when the portal sent none (a re-run of an existing node, or an older portal)."""
+    price_per_gpu: float | None = None
+    """The price of the added node in the portal's list."""
 
 
 def register_node(
@@ -343,6 +345,7 @@ def register_node(
     ip_address: str,
     port: int,
     price_per_gpu: float,
+    price_is_default: bool = False,
     nvlink_pairs: int | None = None,
     vram_mib: int | None = None,
     detected_gpu_type: str | None = None,
@@ -360,6 +363,8 @@ def register_node(
         "price_per_gpu": price_per_gpu,
         "gpu_count": gpu_count,
     }
+    if price_is_default:  # no --price: the portal lists the node at the price of the account's last one with this GPU
+        payload["price_is_default"] = True
     already = False
     port_check = None
     try:
@@ -428,14 +433,19 @@ def register_node(
             )
         return NodeRecord(node_id=str(row.get("id")), already_registered=True)
     try:
-        node_id = find_node_id_after_add(
+        row = find_node_after_add(
             http, miner_hotkey=miner_hotkey, ip_address=ip_address, port=port
         )
     except (
         ProviderError
     ):  # rate limited: the add went through, only the list read did not
-        node_id = None
-    return NodeRecord(node_id=node_id, already_registered=False, port_check=port_check)
+        row = None
+    return NodeRecord(
+        node_id=str(row.get("id")) if row else None,
+        already_registered=False,
+        port_check=port_check,
+        price_per_gpu=row.get("price_per_gpu") if row else None,
+    )
 
 
 FIND_NODE_ATTEMPTS = 6
@@ -591,21 +601,6 @@ def _is_another_host(row: dict, *, gpu_type: str, gpu_count: int) -> bool:
     return (node_type is not None and not _same_gpu_model(node_type, gpu_type)) or (
         node_count is not None and node_count != gpu_count
     )
-
-
-def find_node_id_after_add(
-    http: PortalHTTP,
-    *,
-    miner_hotkey: str,
-    ip_address: str,
-    port: int,
-    sleep: Callable[[float], None] = time.sleep,
-) -> str | None:
-    """The id of ``find_node_after_add``'s row."""
-    row = find_node_after_add(
-        http, miner_hotkey=miner_hotkey, ip_address=ip_address, port=port, sleep=sleep
-    )
-    return str(row.get("id")) if row is not None else None
 
 
 def find_node_after_add(
@@ -862,7 +857,7 @@ __all__: list[str] = [
     "RegisterToken",
     "build_http",
     "executor_port",
-    "find_node_id_after_add",
+    "find_node_after_add",
     "opt_in_fix",
     "parse_nvidia_smi",
     "parse_register_token",

@@ -306,6 +306,21 @@ def test_register_node_posts_and_finds_the_id_with_the_token() -> None:
     assert get["params"] == {"miner_hotkey": HOTKEY, "page": 1, "limit": 100}
 
 
+def test_register_without_a_price_says_so_and_reports_the_price_the_portal_gave() -> None:
+    portal = _Portal()
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {"message": "queued"}}))
+    row = {
+        "id": "node-1", "executor_ip_address": "203.0.113.7", "executor_ip_port": "8080", "price_per_gpu": 0.09,
+    }
+    portal.on("GET", "/executors", _Resp(200, {"data": [row], "total": 1}))
+    record = reg.register_node(
+        _http(portal), miner_hotkey=HOTKEY, gpu_type="NVIDIA L4", gpu_count=1,
+        ip_address="203.0.113.7", port=8080, price_per_gpu=0.11, price_is_default=True,
+    )
+    assert portal.calls[0]["json"]["price_is_default"] is True
+    assert record.price_per_gpu == 0.09
+
+
 def test_register_node_keeps_the_portals_outside_port_check() -> None:
     # the portal dials ip:port from outside when the node is added; mine shows a failure at once, not after the wait
     check = {"reachable": False, "message": "203.0.113.7:8080 did not answer; open it in the firewall."}
@@ -555,7 +570,7 @@ def test_a_429_on_the_node_list_is_rate_limiting_not_a_missing_node() -> None:
     portal.on("GET", "/executors", _rate_limited())
     slept: list[float] = []
     with pytest.raises(reg.ProviderError, match=r"rate limit, retry in 7 s") as err:
-        reg.find_node_id_after_add(
+        reg.find_node_after_add(
             _http(portal),
             miner_hotkey=HOTKEY,
             ip_address="203.0.113.7",
@@ -573,13 +588,13 @@ def test_a_429_then_the_listing_finds_the_node() -> None:
     portal.on("GET", "/executors", _rate_limited("120"), _listing())
     slept: list[float] = []
     assert (
-        reg.find_node_id_after_add(
+        reg.find_node_after_add(
             _http(portal),
             miner_hotkey=HOTKEY,
             ip_address="203.0.113.7",
             port=8080,
             sleep=slept.append,
-        )
+        )["id"]
         == "node-1"
     )
     assert slept == [reg.FIND_NODE_MAX_WAIT_S]  # a long Retry-After is bounded

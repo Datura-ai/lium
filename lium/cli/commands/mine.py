@@ -1351,8 +1351,8 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
     "--price",
     type=float,
     default=None,
-    help="USD per GPU per hour for the registered node (default: the model's base price from lium.io's public "
-    "shared-config; LIUM_SHARED_CONFIG_URL overrides the source). Only with --register.",
+    help="USD per GPU per hour for the registered node (default: the price of your last node with the same GPU and "
+    "tier, else the model's base price from lium.io's public shared-config; LIUM_SHARED_CONFIG_URL overrides the source). Only with --register.",
 )
 @click.option(
     "--gpu-type",
@@ -1432,8 +1432,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     node reports under come from the token (an account created with e-mail or Google has no key of its own;
     the portal's is written to the executor's .env) and two steps follow: the node
     is added to your account with the GPU model and count nvidia-smi reports, this host's public
-    IPv4 (or --ip) and the executor's port, at the model's base price from lium.io's public shared-config; then the node's
-    status is polled every 15 s until it is listed (exit 0), the portal names something to fix
+    IPv4 (or --ip) and the executor's port, at --price, else the price of your last node with the same GPU, else the
+    model's base price; then the node's status is polled every 15 s until it is listed (exit 0), the portal names something to fix
     (OFFLINE or VALIDATION_FAILED, exit 1), or --wait minutes pass (exit 2). The node page URL is
     printed in every case.
     """
@@ -1717,6 +1717,7 @@ def _register_and_wait(
                 ip_address=ip,
                 port=port,
                 price_per_gpu=price_per_gpu,
+                price_is_default=price is None,
                 nvlink_pairs=reg.read_nvlink_pairs(_run),
                 vram_mib=inventory.vram_mib,
                 detected_gpu_type=inventory.gpu_type,
@@ -1733,8 +1734,8 @@ def _register_and_wait(
         # the add went through; the list did not show it within ~30 s — nothing to poll, nothing failed, but the node
         # is registered and not listed, which docs/exit-codes.md says is exit 2
         console.success(escape(
-            f"\n✨ Node added: {inventory.gpu_count}×{gpu_type} ({inventory.vram_gb} GB) at {ip}:{port}, "
-            f"${price_per_gpu:g}/GPU/h — it is not in the node list yet; the page shows it when it is: {node_url}"
+            f"\n✨ Node added: {inventory.gpu_count}×{gpu_type} ({inventory.vram_gb} GB) at {ip}:{port} "
+            f"— it is not in the node list yet; the page shows it when it is: {node_url}"
         ))
         return 2
 
@@ -1745,7 +1746,7 @@ def _register_and_wait(
     else:
         console.success(escape(
             f"\n✨ Node added: {inventory.gpu_count}×{gpu_type} ({inventory.vram_gb} GB) at {ip}:{port}, "
-            f"${price_per_gpu:g}/GPU/h"
+            f"${record.price_per_gpu or price_per_gpu:g}/GPU/h"
         ))
     console.print(f"[yellow]{escape(node_url)}[/yellow]")
     fix = reg.opt_in_fix(token, portal_url)
