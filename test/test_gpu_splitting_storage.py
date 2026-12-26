@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 
 from lium.cli.mine import gpu_splitting, storage
 from lium.cli.mine.docker_config import merge_overlay2
@@ -403,6 +404,20 @@ def _raid_plan(tmp_path) -> SetupPlan:
     plan.preflight.block_devices = [_nvme(1), _nvme(2)]
     plan.target = auto_select_target(_runner_factory({}), plan.preflight.block_devices, _root_mount(), _docker_mount())
     return plan
+
+
+@pytest.mark.parametrize("command", ["check", "setup"])
+def test_the_commands_plan_the_blank_disks_not_an_image_file(monkeypatch, tmp_path, command):
+    monkeypatch.setattr(gpu_splitting, "_preflight", lambda: _raid_plan(tmp_path).preflight)
+    monkeypatch.setattr(gpu_splitting, "_storage_already_set_up", lambda: False)
+    monkeypatch.setattr(gpu_splitting, "_check_target_device", lambda *a: None)
+    monkeypatch.setattr(gpu_splitting, "_execute_setup", lambda plan: pytest.fail("changed the host"))
+    monkeypatch.setattr(gpu_splitting, "run_command", lambda args, *a: CommandResult(args, "uuid-test", "", 0))
+
+    result = CliRunner().invoke(gpu_splitting.gpu_splitting_command, [command])
+
+    assert result.exit_code == 0, result.output
+    assert "erase and join /dev/nvme1n1, /dev/nvme2n1" in result.output
 
 
 @pytest.mark.parametrize("signature", ["", "gpt"])

@@ -304,6 +304,7 @@ def _build_setup_plan(
     image_file: Optional[str] = None,
     image_size_gib: Optional[int] = None,
     mine_dir: Optional[Path] = None,
+    *,
     force_image_file: bool = False,
     progress: Optional[Callable[[str], None]] = None,
 ) -> SetupPlan:
@@ -1590,7 +1591,7 @@ def gpu_splitting_check_command(
             str(image_file) if image_file else None,
             image_size_gib,
             mine_dir,
-            show,
+            progress=show,
         )
 
     console.print(_docker_state_table(preflight))
@@ -1649,7 +1650,7 @@ def gpu_splitting_setup_command(
             str(image_file) if image_file else None,
             image_size_gib,
             mine_dir,
-            show,
+            progress=show,
         )
 
     try:
