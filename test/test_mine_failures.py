@@ -8,6 +8,7 @@
   advertises `SSH_PUBLIC_PORT or SSH_PORT`, so validators were sent to a port nothing listens on.
 """
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -344,12 +345,24 @@ def test_the_storage_step_alone_installs_nothing_else(monkeypatch):
     assert result.exit_code == 0 and calls == [("plan", "/dev/sdb"), ("execute", "plan")]
 
 
-@pytest.mark.parametrize("error", [OSError("No space left on device"), KeyboardInterrupt()])
-def test_a_failed_storage_step_has_its_own_exit_code(monkeypatch, error):
+@pytest.mark.parametrize("error,code", [
+    (OSError("No space left on device"), mine._STORAGE_STEP_FAILED),
+    (KeyboardInterrupt(), mine._STORAGE_STEP_STOPPED),
+])
+def test_a_storage_step_that_fails_or_is_stopped_has_its_own_exit_code(monkeypatch, error, code):
     _storage_host(monkeypatch, execute_error=error)
     result = CliRunner().invoke(mine.mine_command, ["--storage-step", "--storage", "/dev/sdb"])
-    assert result.exit_code == mine._STORAGE_STEP_FAILED
+    assert result.exit_code == code
     assert str(error) in result.output
+
+
+@pytest.mark.parametrize("code", [mine._STORAGE_STEP_STOPPED, -signal.SIGINT])
+def test_ctrl_c_in_the_sudo_storage_step_stops_the_install(monkeypatch, code):
+    _storage_host(monkeypatch, root=False)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr("subprocess.run", lambda argv, **kw: SimpleNamespace(returncode=code))
+    with pytest.raises(KeyboardInterrupt):
+        mine._setup_docker_storage()
 
 
 @pytest.mark.parametrize("code,said,unsaid", [

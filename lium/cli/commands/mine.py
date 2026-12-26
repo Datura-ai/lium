@@ -322,6 +322,7 @@ def _docker_storage_limited() -> bool:
 
 _STORAGE_QUESTION_SECS = 5 * 60
 _STORAGE_STEP_FAILED = 70   # the root process's own failure: sudo exits 1 when it refuses
+_STORAGE_STEP_STOPPED = 130   # Ctrl+C there: under sudo's use_pty only the root process gets it
 
 
 def _says_yes_in_time(question: str) -> bool:
@@ -387,6 +388,8 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
         argv = ["sudo", *lium, "mine", "--storage-step"]
         argv += (["--dir", str(mine_dir)] if mine_dir else []) + (["--storage", choice] if choice else [])
         code = subprocess.run(argv, env=_subprocess_env()).returncode if _exists("sudo") else 1
+        if code in (_STORAGE_STEP_STOPPED, -signal.SIGINT):
+            raise KeyboardInterrupt
         if code == 1:
             console.warning(f"Docker storage was not set up: that needs root, and sudo did not start it.\n{manual}")
         elif code:
@@ -1455,8 +1458,10 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     if storage_step:
         try:
             handle_errors(_setup_docker_storage)(mine_dir=Path(dir_).absolute(), choice=storage)
-        except (SystemExit, KeyboardInterrupt):
+        except SystemExit:
             raise SystemExit(_STORAGE_STEP_FAILED)
+        except KeyboardInterrupt:
+            raise SystemExit(_STORAGE_STEP_STOPPED)
         return
     # Extra args go to the preflight image at step 6; a stray word there fails only after the install.
     # --debug is the image's one flag; every other --name takes the next word as its value.
