@@ -27,6 +27,11 @@ from lium.cli.mine.storage import SINGLE_DISK_DOC_URL, NoSafeTargetError
 GIB = 1024**3
 
 
+@pytest.fixture(autouse=True)
+def _kernel_with_the_fix(monkeypatch):
+    monkeypatch.setattr(gpu_splitting.platform, "release", lambda: "7.0.0-56-generic")
+
+
 def _loop_file_plan(tmp_path, docker_mount: MountInfo | None = None) -> SetupPlan:
     preflight = _sample_preflight()
     preflight.docker_state.docker_root_dir = str(tmp_path / "docker")
@@ -151,6 +156,45 @@ def test_harden_loop_device_only_warns_when_direct_io_is_refused(monkeypatch):
     gpu_splitting._harden_loop_device("/var/lib/lium-docker.xfs")
 
     assert len(warnings) == 1 and "Direct I/O could not be turned on for /dev/loop5" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("release", "package"),  # None: safe
+    [
+        ("6.8.0-155-generic", "linux-generic-6.8"),
+        ("6.8.0-162-generic", "linux-generic-6.8"),
+        ("6.8.0-163-generic", None),
+        ("6.8.0-162-generic-64k", "linux-generic-64k-6.8"),  # arm64 with 64 KiB pages: built from the same source
+        ("6.8.0-162-lowlatency", "linux-lowlatency-6.8"),
+        ("7.0.0-44-generic", "linux-generic-hwe-24.04"),
+        ("7.0.0-56-generic", None),
+        ("6.14.0-37-generic", "linux-generic-hwe-24.04"),
+        ("6.8.0-1064-nvidia", "linux-nvidia-6.8"),  # another flavour, another count
+        ("6.8.0-1073-nvidia", None),
+        ("6.8.0-1073-nvidia-64k", None),
+        ("6.8.0-1064-nvidia-64k", "linux-nvidia-64k-6.8"),
+        ("6.8.0-1070-nvidia-lowlatency", "linux-nvidia-lowlatency-6.8"),
+        ("6.8.0-1073-aws", "linux-aws-6.8"),
+        ("6.8.0-1076-aws-64k", None),
+        ("6.12.113+deb13-amd64", "linux-generic-hwe-24.04"),
+    ],
+)
+def test_an_image_file_only_on_a_kernel_with_the_fix(monkeypatch, release, package):
+    monkeypatch.setattr(gpu_splitting.platform, "release", lambda: release)
+
+    assert gpu_splitting._kernel_safe_for_image_file(release) is (package is None)
+    if package:
+        with pytest.raises(RuntimeError, match=f"install {package},"):
+            gpu_splitting._loop_file_target(SimpleNamespace(), None, 200)
+
+
+@pytest.mark.parametrize("release", ["7.0.0-1021-aws", "7.0.0-1028-nvidia", "7.0.0-1028-nvidia-64k", "7.3.0-1006-oem"])
+def test_a_kernel_above_the_fixed_one_is_only_sent_to_a_spare_disk(monkeypatch, release):
+    monkeypatch.setattr(gpu_splitting.platform, "release", lambda: release)
+
+    with pytest.raises(RuntimeError, match="Use a spare disk") as refused:
+        gpu_splitting._loop_file_target(SimpleNamespace(), None, 200)
+    assert "apt install" not in str(refused.value)
 
 
 def test_loop_file_target_passes_the_summed_gpu_vram_to_the_plan(monkeypatch):

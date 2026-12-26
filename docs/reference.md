@@ -183,6 +183,11 @@ lium mine --register <TOKEN> --wait 0          # add the node, do not wait for t
 # Node behind CGNAT or a port-forwarding VPS: register the VPS address and forwarded port
 lium mine --auto --hotkey <HOTKEY> --ip <VPS_IP> --external-port <FORWARDED_PORT> --internal-port 8080
 
+# Router or firewall that forwards to other port numbers: [host port, outside port] pairs, at least 3
+# (the service port keeps its number: forward outside 8080 to 8080, or set --external-port)
+lium mine --register <TOKEN> --ssh-public-port 50000 \
+  --renting-port-mappings '[[40001,50001],[40002,50002],[40003,50003]]'
+
 # Second node behind the same public IP: forward its own service, SSH and renting ports to it
 # (without these flags it registers at the first node's address; --register refuses that when the two
 # machines' GPUs differ, but cannot tell apart two machines with the same GPU model and count)
@@ -194,7 +199,8 @@ lium mine --auto --renting-port-range 40000-40100
 # and the run says to re-run later), then `lium provider node add` it
 lium mine --auto --hotkey <NEW_HOTKEY>
 
-# Opt-in host setup in the same run (off by default): Docker storage on xfs/pquota in an image file
+# At a terminal, --register asks whether to set up Docker storage with a disk limit for pods, and goes on after 5 min
+# without an answer. To choose up front (no question; --auto skips it too): Docker storage on xfs/pquota in an image file
 # (or --storage /dev/<spare disk> to FORMAT that disk), NTP on and the driver/Docker/containerd packages held
 curl -fsSL https://lium.io/mine.sh | bash -s -- --register <TOKEN> --storage file --host-tuning
 

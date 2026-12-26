@@ -227,8 +227,9 @@ def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
     if not _has_sysbox():
         raise Exception(
             "Sysbox runtime not found in Docker (required by validators).\n"
-            f"Install it with: {_SYSBOX_SETUP_COMMAND}\n"
-            "then run `lium mine` again." + (f"\n{failure}" if failure else "")
+            + (f"Its setup stopped, fix this first:\n{failure}\n" if failure else "")
+            + f"Install it with: {_SYSBOX_SETUP_COMMAND}\n"
+            "then run `lium mine` again."
         )
     if failure:
         # the installer registers the runtime before its GPU checks, so a late failure still leaves sysbox-runc
@@ -288,6 +289,18 @@ def _install_sysbox(compute_dir: Path) -> str:
     return ""
 
 
+def _setup_advice(compute_dir: Path) -> str:
+    """The setup script's FIX lines for what Sysbox installs without but the node is not listed or paid for: a driver
+    below the validators' minimum, a disk too small for idle pay. Empty when there are none."""
+    script = compute_dir / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
+    if not script.exists():
+        return ""
+    checks = f". {shlex.quote(str(script))}; check_nvidia_driver || true; check_total_disk_for_vram || true"
+    out = _run(["env", "SYSBOX_SETUP_LIB=1", "bash", "-c", checks], check=False, timeout=_QUICK_CHECK_SECS)[0]
+    results = re.split(r"\n(?=  (?:PASS|FIX|SKIP) )", "\n" + re.sub(r"\x1b\[[0-9;]*m", "", out))
+    return "\n".join(r for r in results if r.startswith("  FIX "))
+
+
 def _wait_for_dpkg(sudo: str, waiter: str) -> None:
     """Right after a boot unattended-upgrades often holds apt for a few minutes: wait for it instead of stopping."""
     holder = _dpkg_lock_holder(sudo)
@@ -320,14 +333,36 @@ def _docker_storage_limited() -> bool:
     return build_verification_result(run_command, inspect_docker_state(run_command).docker_root_dir).passed
 
 
-def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, choice: Optional[str] = None):
+_STORAGE_QUESTION_SECS = 5 * 60
+_STORAGE_STEP_FAILED = 70   # the root process's own failure: sudo exits 1 when it refuses
+_STORAGE_STEP_STOPPED = 130   # Ctrl+C there: under sudo's use_pty only the root process gets it
+
+
+def _says_yes_in_time(question: str) -> bool:
+    """False too when nobody answers: a person who pasted the portal's command may have walked away."""
+    import select
+    import sys
+    import termios
+
+    if sys.stdin.isatty():
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)   # an Enter typed during the install steps is not an answer
+    console.info(f"{question} \\[y/N] (without an answer the install goes on in {_STORAGE_QUESTION_SECS // 60} min)")
+    if not select.select([sys.stdin], [], [], _STORAGE_QUESTION_SECS)[0]:
+        return False
+    return sys.stdin.readline().strip().lower() in {"y", "yes"}
+
+
+def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, choice: Optional[str] = None,
+                          registering: bool = False):
     """Offer to move Docker storage to an xfs pquota mount with `lium gpu-splitting setup`'s own plan and checks.
 
     One question is both the menu and the consent: every disk is listed and the person types the one to format, or
-    presses Enter to skip. `--auto` and `--register` never consent (they print the manual command). Whatever stops the setup, the manual command is
+    presses Enter to skip. `--auto` never asks (it prints the manual command); `registering` first asks whether to open
+    that menu, and goes on when nobody answers. Whatever stops the setup, the manual command is
     printed and the install carries on (validators do not require it yet).
     """
     import os
+    import subprocess
     import sys
 
     from rich.prompt import Prompt
@@ -353,12 +388,28 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
     except ContainerHostError as exc:
         console.warning(str(exc))
         return
-    # --storage file|<disk> is the consent given up front, so it also works without a terminal (--register)
+    # --storage file|<disk> is the consent given up front, so it also works without a terminal
     if not choice and (auto or not sys.stdin.isatty()):
         console.warning(f"{reason}\n{manual}")
         return
+    if registering and not choice and not _says_yes_in_time(
+        f"{reason}\nWithout the limit one renter can fill this machine's disk and take every pod down.\n"
+        "Set it up now, on a spare disk or in an image file? Nothing changes before you choose one."
+    ):
+        console.warning(f"Skipped. {manual}")
+        return
     if os.geteuid() != 0:
-        console.warning(f"{reason}\n" + manual.replace("Set it up with", "Run `sudo lium mine`, or set it up with"))
+        # only this step needs root: the same menu, or the same --storage choice, in a root process
+        lium = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(sys.argv[0])]
+        argv = ["sudo", *lium, "mine", "--storage-step"]
+        argv += (["--dir", str(mine_dir)] if mine_dir else []) + (["--storage", choice] if choice else [])
+        code = subprocess.run(argv, env=_subprocess_env()).returncode if _exists("sudo") else 1
+        if code in (_STORAGE_STEP_STOPPED, -signal.SIGINT):
+            raise KeyboardInterrupt
+        if code == 1:
+            console.warning(f"Docker storage was not set up: that needs root, and sudo did not start it.\n{manual}")
+        elif code:
+            console.warning(f"Docker storage setup did not finish, see the message above.\n{manual}")
         return
     try:
         preflight = _preflight()
@@ -1014,7 +1065,7 @@ def _check_renting_ports_apart(answers: dict, mappings: str = "") -> None:
         clash = sorted({p for pair in json.loads(mappings) for p in pair} & taken)
         if clash:
             raise click.UsageError(
-                f"RENTING_PORT_MAPPINGS in the saved .env uses {', '.join(map(str, clash))}, which the node's service "
+                f"RENTING_PORT_MAPPINGS uses {', '.join(map(str, clash))}, which the node's service "
                 "or SSH port would use; pick another service or SSH port."
             )
     elif answers["port_range"]:
@@ -1318,6 +1369,20 @@ def _renting_ports(value: str) -> set[int]:
     return ports
 
 
+def _renting_port_mappings(ctx, param, value: str | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        pairs = json.loads(value)
+        ok = len(pairs) >= 3 and all(len(p) == 2 and all(type(n) is int and 1 <= n <= 65535 for n in p) for p in pairs)
+    except (ValueError, TypeError):
+        ok = False
+    if not ok:
+        raise click.BadParameter(
+            f"{value!r}: give at least 3 [host port, outside port] pairs, e.g. '[[40001,50001],[40002,50002],[40003,50003]]'.")
+    return value
+
+
 def _renting_port_range(ctx, param, value: str | None) -> str | None:
     if value is None:
         return None
@@ -1339,7 +1404,8 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
     "register_token",
     metavar="TOKEN",
     help="Register token from the portal's Add Node page: after the node is up, add it to your account and "
-    "wait until it is listed. Implies --auto; the account comes from the token, so -k is not needed.",
+    "wait until it is listed. Implies --auto, except that it asks whether to set up Docker storage (add --auto to "
+    "skip that); the account comes from the token, so -k is not needed.",
 )
 @click.option(
     "--portal-url",
@@ -1395,11 +1461,25 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
     "public IP needs its own, e.g. 2201.",
 )
 @click.option(
+    "--ssh-public-port",
+    type=click.IntRange(1, 65535),
+    default=None,
+    help="Outside port the router or firewall forwards to --ssh-port, when the two differ (SSH_PUBLIC_PORT).",
+)
+@click.option(
     "--renting-port-range",
     callback=_renting_port_range,
     default=None,
     help="Ports rented pods are published on (RENTING_PORT_RANGE), e.g. 41000-41100 or 41000,41001,41002 "
     "(default: all ports). A second node behind the same public IP needs a range of its own.",
+)
+@click.option(
+    "--renting-port-mappings",
+    callback=_renting_port_mappings,
+    default=None,
+    metavar="JSON",
+    help="[host port, outside port] pairs for a router or firewall that forwards to other port numbers "
+    "(RENTING_PORT_MAPPINGS), e.g. '[[40001,50001],[40002,50002],[40003,50003]]'. Used instead of a range.",
 )
 @click.option(
     "--storage",
@@ -1409,6 +1489,7 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
     "file on this host's disk, or the path of a spare disk to FORMAT (erases it). Only used when Docker cannot cap "
     "a container's disk yet; off by default.",
 )
+@click.option("--storage-step", is_flag=True, hidden=True, help="Only the Docker storage step; `lium mine` runs it through sudo.")
 @click.option(
     "--host-tuning",
     is_flag=True,
@@ -1419,7 +1500,8 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
 @click.pass_context
 @handle_errors
 def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token, portal_url, price, gpu_type,
-                 wait_minutes, ip, internal_port, external_port, ssh_port, renting_port_range, storage, host_tuning):
+                 wait_minutes, ip, internal_port, external_port, ssh_port, ssh_public_port, renting_port_range,
+                 renting_port_mappings, storage, storage_step, host_tuning):
     """Set up this host as a Lium provider node: clone, configure, start and validate the executor.
 
     Before `docker compose up`, the service and SSH ports are checked on this host: a port
@@ -1446,6 +1528,14 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     if help_:
         click.echo(ctx.get_help())
         raise SystemExit(0)   # not ctx.exit(): handle_errors would report click's Exit as an unexpected error
+    if storage_step:
+        try:
+            handle_errors(_setup_docker_storage)(mine_dir=Path(dir_).absolute(), choice=storage)
+        except SystemExit:
+            raise SystemExit(_STORAGE_STEP_FAILED)
+        except KeyboardInterrupt:
+            raise SystemExit(_STORAGE_STEP_STOPPED)
+        return
     # Extra args go to the preflight image at step 6; a stray word there fails only after the install.
     # --debug is the image's one flag; every other --name takes the next word as its value.
     for prev, arg in zip([""] + ctx.args, ctx.args):
@@ -1460,6 +1550,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         _show_setup_summary(register=bool(register_token))   # keep the banner only when asked
 
     token: Optional[reg.RegisterToken] = None
+    ask_storage = False
     if not register_token:
         # typed on the command line only: LIUM_PORTAL_URL in the environment (the `lium provider` group's
         # variable) must not turn a plain `lium mine` into a usage error
@@ -1495,7 +1586,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         # what the executor reports under: the account's own key, or the portal's for an account without one
         # (lium-platform#294) — the SS58 check in _setup_executor_env applies to this value, not to the account id
         hotkey = token.node_hotkey
-        auto = True
+        ask_storage, auto = not auto, True
         left = token.seconds_left()
         if left is not None and left < 15 * 60:
             console.warning(
@@ -1513,6 +1604,10 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         external_port = external_port or int(saved["EXTERNAL_PORT"])
     ssh_port = ssh_port or (int(saved["SSH_PORT"]) if saved["SSH_PORT"].isdigit() else None)
     ssh_public = saved["SSH_PUBLIC_PORT"] if saved["SSH_PUBLIC_PORT"] != saved["SSH_PORT"] else ""  # equal: follows SSH_PORT
+    if ssh_public_port:
+        ssh_public = str(ssh_public_port)
+    if renting_port_mappings:
+        parsed["RENTING_PORT_MAPPINGS"] = renting_port_mappings
     renting_port_range = renting_port_range or saved["RENTING_PORT_RANGE"] or None
     # a rerun on an installed node keeps its hotkey: after --register it is the portal's, which the provider never saw
     hotkey = hotkey or parsed.get("MINER_HOTKEY_SS58_ADDRESS") or None
@@ -1527,7 +1622,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         raise click.UsageError(f"The service port and the public SSH port are both {int(public_ssh)}; pick different ports.")
     # NAT forwards win over the range in the validator: kept as written unless a different range replaces them
     mappings = ""
-    if parsed.get("RENTING_PORT_MAPPINGS") and answers["port_range"] == saved["RENTING_PORT_RANGE"].replace(" ", ""):
+    if renting_port_mappings or (
+            parsed.get("RENTING_PORT_MAPPINGS") and answers["port_range"] == saved["RENTING_PORT_RANGE"].replace(" ", "")):
         # the value dotenv parsed (spaces around =, quotes, several lines), written back as one line of JSON
         try:
             mappings = json.dumps(json.loads(parsed["RENTING_PORT_MAPPINGS"]), separators=(",", ":"))
@@ -1554,7 +1650,13 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
             show("Docker storage")
             storage_ok = _docker_storage_limited()
         if not storage_ok:
-            _setup_docker_storage(auto, target_dir, storage)   # outside the spinner: it prints the plan and may ask to confirm
+            # outside the spinner: it prints the plan and may ask to confirm
+            _setup_docker_storage(auto and not ask_storage, target_dir, storage, registering=ask_storage)
+        advice = _setup_advice(target_dir)
+        if advice:
+            from rich.markup import escape
+
+            console.warning(f"This node still needs, while no rental runs on it:\n{escape(advice)}")
         if host_tuning:
             _host_tuning()
         _check_free_disk(target_dir / "neurons" / "executor")

@@ -116,7 +116,7 @@ def test_auto_select_rejects_multiple_blank_disks():
             name="nvme1n1",
             kernel_name="nvme1n1",
             type="disk",
-            size_bytes=2_000_000,
+            size_bytes=2 * 1024**4,
             fstype=None,
             mountpoints=[],
             parent_kernel_name=None,
@@ -129,7 +129,7 @@ def test_auto_select_rejects_multiple_blank_disks():
             name="nvme2n1",
             kernel_name="nvme2n1",
             type="disk",
-            size_bytes=2_000_000,
+            size_bytes=2 * 1024**4,
             fstype=None,
             mountpoints=[],
             parent_kernel_name=None,
@@ -141,6 +141,18 @@ def test_auto_select_rejects_multiple_blank_disks():
 
     with pytest.raises(RuntimeError, match="Multiple equally safe storage targets"):
         auto_select_target(_runner_factory({}), devices, _root_mount(), _docker_mount())
+
+
+@pytest.mark.parametrize("size_bytes,removable,why", [(4096, False, "smaller than 100 GiB"), (1024**4, True, "removable disk")])
+def test_a_floppy_or_usb_stick_is_no_spare_disk(size_bytes, removable, why):
+    # offered, it hid the image file from hosts with one real disk
+    device = BlockDevice(path="/dev/fd0", name="fd0", kernel_name="fd0", type="disk", size_bytes=size_bytes, fstype=None,
+                         mountpoints=[], parent_kernel_name=None, model=None, serial=None, is_removable=removable)
+
+    with pytest.raises(storage.NoSafeTargetError):
+        auto_select_target(_runner_factory({}), [device], _root_mount(), _docker_mount())
+    (row,) = storage.evaluate_candidates(_runner_factory({}), [device], _root_mount(), _docker_mount())
+    assert (row.allowed, row.details) == (False, why)
 
 
 # A failed _execute_setup must leave the host as it found it: Docker restarted, daemon.json/fstab and the original
@@ -447,6 +459,24 @@ def test_every_disk_under_an_mdraid_root_is_protected():
     verdicts = _verdicts(runner, "/dev/md0")
     assert verdicts["/dev/sda"] == verdicts["/dev/sdb"] == "protected_root_or_docker"
     assert verdicts["/dev/sdc"] == "blank_whole_disk"
+
+
+def test_a_usb_disk_that_reports_itself_as_fixed_is_no_spare_disk(monkeypatch):
+    monkeypatch.setattr(storage, "_device_node_exists", lambda device: True)
+    usb = {"rm": False, "tran": "usb"}
+    runner = _lsblk([
+        _dev("nvme1n1", "disk"),
+        {**_dev("sda", "disk"), **usb},
+        {**_dev("sdb", "disk", [_dev("sdb1", "part", pkname="sdb")]), **usb},
+    ])
+    devices = storage.load_block_devices(runner)
+    root = MountInfo(target="/", source="/dev/vda1", fstype="ext4", options=["rw"])
+
+    rows = {row.path: row for row in storage.evaluate_candidates(runner, devices, root, root)}
+
+    assert [path for path, row in rows.items() if row.allowed] == ["/dev/nvme1n1"]
+    assert rows["/dev/sda"].details == rows["/dev/sdb1"].details == "attached over usb, not a local disk"
+    assert auto_select_target(runner, devices, root, root).resolved_target == "/dev/nvme1n1"
 
 
 def test_a_disk_with_a_mounted_partition_is_never_offered_for_a_new_partition():
