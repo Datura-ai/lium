@@ -239,8 +239,8 @@ def _idle_pay_entry(code: str, context: Mapping[str, Any], message: str | None, 
         measured, required = "not connected", "connected"
         fix = "`lium provider config connect-discord`"
     elif code == "banned_network_abuse":
-        title = "Banned for network abuse"
-        fix = "Contact Lium support; a banned node neither lists nor earns."
+        title = "Blocked by the Lium security team"
+        fix = "Contact Lium support; a blocked node neither lists nor earns."
     elif code == "miner_default_job":
         title = "Node runs your own default job"
         required = "a Lium job"
