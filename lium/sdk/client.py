@@ -1502,6 +1502,7 @@ class Lium:
         restore_path: Optional[str] = None,
         gpu_count: Optional[int] = None,
         wait: bool = False,
+        verify_gpus: bool = False,
         timeout: int = 600,
         idempotency_key: Optional[str] = None,
         confirmed_only: bool = False,
@@ -1553,6 +1554,11 @@ class Lium:
                 endpoint and return it as a :class:`PodInfo`. The pod is billing
                 from the moment the rent call returns, so a timeout raises a
                 :class:`LiumError` that names the pod id.
+            verify_gpus: When ``True`` with ``wait=True``, verify that the ready
+                pod's billed ``gpu_count`` matches ``gpu_count`` (when requested)
+                and that ``nvidia-smi -L`` inside the pod reports the billed count.
+                Raises :class:`LiumError` naming the pod id with a billing warning
+                on mismatch or if verification cannot run.
             timeout: Seconds to wait for readiness when ``wait`` is set.
             gpu_count: Rent only this many of the node's GPUs (GPU splitting). ``None``
                 takes every GPU that is free on the node right now (the whole node when
@@ -1631,6 +1637,24 @@ class Lium:
                 f"check 'lium ps' and remove it if unwanted"
             )
         ready.backup_notice = created.get("backup_notice")  # wait_ready re-reads the pod from /pods, which has no notice
+        if verify_gpus:
+            from ..cli.up.actions import VerifyGpuCountAction
+
+            check = VerifyGpuCountAction().execute(
+                {
+                    "lium": self,
+                    "pod": ready,
+                    "expected_count": gpu_count,
+                    "executor_id": executor_id,
+                    "verify_via_ssh": True,
+                }
+            )
+            if not check.ok:
+                kind = "mismatch" if check.data.get("mismatch") else "verification failed"
+                raise LiumError(
+                    f"Pod {ready.id} ({ready.name}) GPU {kind}: {check.error}; "
+                    f"it is still billing — check 'lium ps' and remove it if unwanted"
+                )
         return ready
 
     def _rent(
