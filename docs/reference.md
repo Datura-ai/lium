@@ -30,6 +30,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium cp <SRC_POD>:<PATH> <DST_POD>:<PATH>` - Copy files from one pod to another over SSH
 - `lium rm <POD>` - Remove/stop a pod (`--name-only` to refuse `lium ps` row numbers in scripts; `--format json` prints what was removed with its estimated spend; `--rating 1-5 --feedback "..."` rates the node in the same call)
 - `lium reboot <POD>` - Reboot a pod
+- `lium move <POD> [--to NODE] [--empty] [--yes] [--json]` - Move a pod from a dead machine to another one with the same GPUs (default: the cheapest): rents it with the same template, name and SSH keys, restores the latest backup into `<volume>/restored` and deletes the old pod. Shows the machine, both prices and the age of the backup, then asks. A pod without a backup loses its files and needs `--empty` next to `--yes`. Works only while the machine is down or after a failed reboot
 - `lium reset-gpu <POD> [--gpu N ...]` - Reset a pod's hung GPUs; stops the pod's processes, keeps its files; waits 1-2 min for the result
 - `lium gpu-clocks <POD> --lock MIN,MAX | --reset [--gpu N ...]` - Lock a pod's GPU core clocks to a MHz range, or reset them to the default; the pod keeps running
 - `lium audit [--pod POD] [--since 24h] [--key ID]` - Who did what to the account's pods, and when: every rent, reboot, edit and delete with the session or API key that requested it (add `--json` for machine-readable output)
@@ -262,6 +263,10 @@ lium reboot my-pod                           # Reboot a single pod
 lium reboot 1,2                              # Reboot pods 1 and 2 (no confirmation prompt)
 lium reboot all                              # Reboot all active pods
 lium reboot my-pod --volume-id <VOLUME_HUID>  # Reboot with a volume attached (HUID from `lium volumes`, or its ID)
+
+# The machine under a pod died: move the pod to another one with the same GPUs
+lium move my-pod                             # Shows machine, price and backup, then asks
+lium move my-pod --to cosmic-hawk-f2 --yes   # A machine you picked, no question
 
 # Sync directories to pods
 lium rsync my-pod ./project                    # Sync to /root/project
@@ -614,6 +619,23 @@ with lium.rental(executor_id=node.id, name="eval", termination_hours=2) as pod:
 ```
 
 `lium.pod_by_name("job")` finds a pod by name, huid or id.
+
+A machine can die under a pod. `PodInfo.node_offline` (also in `lium ps --format json`) is then true, whatever `status` says; a pod that only reboots is `REBOOT_PENDING` with `node_offline` false. Run this every few minutes to put such pods on another machine with the same GPUs:
+
+```python
+from lium.sdk import Lium, LiumError
+
+lium = Lium()
+for pod in lium.ps():
+    if pod.node_offline:
+        try:
+            new = lium.move(pod)      # cheapest machine, latest backup, old pod deleted
+            print(pod.huid, "->", new["huid"])
+        except LiumError as e:        # no free machine, or no backup: allow_empty=True moves without the files
+            print(pod.huid, e)
+```
+
+The new pod has a new id and SSH address: `lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. `lium.move_targets(pod)` lists the machines and prices without changing anything.
 
 A server or a training run should outlive the call that starts it. `run_background()` starts it detached with a PID file, an exit-code file and a log on the pod (plus the process's boot id and start time in a `.id` file, so `status()` and `kill()` never take a PID reused after a pod restart for the job; a job without that file reads `gone` and is not signalled), and the returned `Job` knows how to wait for it:
 

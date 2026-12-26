@@ -262,6 +262,9 @@ class PodInfo(_Serializable):
     billing_paused: bool = False
 
     pull_progress: Optional[str] = None
+    # The machine under the pod is down (the /pods row's ``node_offline``), whatever ``status`` says: such a pod can still
+    # read RUNNING. A rebooting pod is REBOOT_PENDING with this False. :meth:`Lium.move` puts the pod on another machine.
+    node_offline: bool = False
 
     def eta_hint(self) -> Optional[str]:
         """One line for a pod that is still starting, e.g. ``est. ready in ~18 s (phase: pulling image)``.
