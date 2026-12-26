@@ -8,7 +8,7 @@ from click.testing import CliRunner
 
 from lium.cli.cli import cli
 from lium.cli.utils import EXIT_CONFIGURATION_ERROR
-from lium.sdk import Config, Lium, LiumError, LiumRentOutcomeUnknownError
+from lium.sdk import Config, Lium, LiumError, LiumRentOutcomeUnknownError, LiumServerError
 from lium.sdk import client as client_module
 
 POD = {
@@ -74,19 +74,27 @@ def test_a_lost_answer_is_repeated_and_gives_the_new_pod(api):
     assert api.sent == [{"executor_id": "node-a", "expected_price_per_gpu_hour": 2.5, "allow_empty": False}] * 2
 
 
-def test_an_unknown_move_is_repeated_with_the_same_values_when_no_machine_is_free_any_more(api):
-    node = "11111111-1111-4111-8111-111111111111"
-    api.targets = [{**TARGETS[0], "executor_id": node}]
-    api.answers = [requests.ConnectionError("reset"), requests.ConnectionError("reset"), _Resp(NEW)]
+def test_an_unknown_move_is_repeated_by_id_when_no_machine_is_free_and_the_old_pod_is_gone(api):
+    api.answers = [requests.ConnectionError("reset"), LiumServerError("bad gateway", request_id="req-1"), _Resp(NEW)]
     lium = Lium(Config(api_key="test"))
     (pod,) = lium.ps()
     with pytest.raises(LiumRentOutcomeUnknownError) as failed:
         lium.move(pod)
-    assert failed.value.code == "rent_outcome_unknown" and "lium rm pod-old" in failed.value.hint
+    assert failed.value.code == "rent_outcome_unknown"
+    assert "lium rm pod-old" in failed.value.hint and "request ID req-1" in failed.value.hint
 
     api.targets = []  # the new pod took the last one
-    assert lium.move(pod, failed.value.executor_id, expected_price_per_gpu_hour=2.5)["id"] == "pod-new"
-    assert api.sent == [{"executor_id": node, "expected_price_per_gpu_hour": 2.5, "allow_empty": False}] * 3
+    assert lium.repeat_move("pod-old", **failed.value.payload)["id"] == "pod-new"
+    assert api.sent == [{"executor_id": "node-a", "expected_price_per_gpu_hour": 2.5, "allow_empty": False}] * 3
+
+
+def test_a_move_takes_only_a_listed_machine_also_with_a_full_id_and_a_price(api):
+    (pod,) = Lium(Config(api_key="test")).ps()
+    with pytest.raises(LiumError) as refused:
+        Lium(Config(api_key="test")).move(
+            pod, "11111111-1111-4111-8111-111111111111", expected_price_per_gpu_hour=2.5
+        )
+    assert refused.value.code == "no_move_target" and not api.sent
 
 
 def test_a_huid_of_two_machines_is_refused_and_a_full_id_is_not(monkeypatch):

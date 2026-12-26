@@ -623,13 +623,18 @@ with lium.rental(executor_id=node.id, name="eval", termination_hours=2) as pod:
 A machine can die under a pod. `PodInfo.node_offline` (also in `lium ps --format json`) is then true, whatever `status` says; `node_runtime_down` is true when the machine answers but its container runtime does not. `node_offline` means Lium currently sees the node as unavailable, and a machine that only reboots can read so for some minutes. Confirm the outage and review the backup before moving an explicitly selected pod. Run this every few minutes to hear of it:
 
 ```python
-from lium.sdk import Lium
+from lium.sdk import Lium, LiumError
 
 lium = Lium()
 for pod in lium.ps():
     if pod.node_offline or pod.node_runtime_down:
-        options = lium.move_targets(pod)   # changes nothing
-        print(pod.id, "last backup:", options["backup_completed_at"], "machines:", len(options["targets"]))
+        print(pod.id, pod.name, "machine is down")
+        try:
+            options = lium.move_targets(pod)   # changes nothing
+        except LiumError as error:             # a cluster pod cannot move
+            print("  no move:", error)
+            continue
+        print("  last backup:", options["backup_completed_at"], "machines:", len(options["targets"]))
 ```
 
 Then move the pod you chose:
@@ -640,7 +645,9 @@ new = lium.move(lium.pod_by_name("<pod id>"))   # cheapest machine, latest backu
 
 Files changed after the last backup are lost, a pod without a backup needs `allow_empty=True`, and moving ends any reserved term on the pod and may forfeit its deposit.
 
-The new pod has a new id and SSH address: `lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. `lium.move_targets(pod)` lists the machines and prices without changing anything. If a move raises `LiumRentOutcomeUnknownError`, repeat it with the same node ID and price, `lium.move(pod, error.executor_id, expected_price_per_gpu_hour=price)`: the API answers with the pod it already rented.
+The new pod has a new id and SSH address: `lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. `lium.move_targets(pod)` lists the machines and prices without changing anything.
+
+If a move raises `LiumRentOutcomeUnknownError`, look at `lium.ps()` first. If it lists a new pod that failed to start, keep both pods and write to support@lium.io with `error.request_id`. Otherwise ask again with the same values, `lium.repeat_move(pod.id, **error.payload)`: the API answers with the pod it already rented, and deletes the old one if that had failed, whatever state the new one is in. This works also when the old pod is gone from `lium.ps()`, so keep both values if your script may stop. Before you remove the old pod yourself, check that the new one runs and its restored files are complete.
 
 A server or a training run should outlive the call that starts it. `run_background()` starts it detached with a PID file, an exit-code file and a log on the pod (plus the process's boot id and start time in a `.id` file, so `status()` and `kill()` never take a PID reused after a pod restart for the job; a job without that file reads `gone` and is not signalled), and the returned `Job` knows how to wait for it:
 
