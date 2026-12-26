@@ -56,7 +56,7 @@ def client(monkeypatch):
     monkeypatch.setattr(lium, "_ensure_ssh_keys_registered", lambda *a, **k: None)
     # the template lookup for the encryption default is not one of the scripted rent calls
     monkeypatch.setattr(
-        lium, "get_template", lambda template_id: SimpleNamespace(supports_volume_encryption=False)
+        lium, "get_template", lambda template_id: SimpleNamespace(id=template_id, supports_volume_encryption=False)
     )
     return lium
 

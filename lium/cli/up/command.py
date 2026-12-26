@@ -156,7 +156,7 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
 @click.command("up")
 @click.argument("executor_id", required=False, metavar="NODE_ID")
 @click.option("--name", "-n", help="Custom pod name")
-@click.option("--template_id", "-t", help="Template ID")
+@click.option("--template_id", "-t", help="Template ID, or the name of one of your templates")
 @click.option("--volume", "-v", help="Volume spec: 'id:<HUID>' or 'new:name=<NAME>[,desc=<DESC>]'")
 @click.option("--yes", "-y", is_flag=True, help="Skip confirmation prompt")
 @click.option("--gpu", help="Filter nodes by GPU type (e.g., H200, A6000)", shell_complete=get_gpu_completions)

@@ -188,7 +188,7 @@ def test_cli_passes_values_with_shell_characters_through_untouched(monkeypatch):
         def ps(self):
             return [SimpleNamespace(id="pod-uuid-1", huid="eager-wolf-aa", name="my-pod")]
 
-        def exec(self, pod, command=None, env=None, max_output_bytes=None):
+        def exec(self, pod, command=None, env=None, max_output_bytes=None, on_output=None):
             seen.update(env)
             return {"stdout": "", "stderr": "", "exit_code": 0, "success": True}
 
