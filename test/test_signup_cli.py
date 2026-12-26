@@ -419,7 +419,7 @@ def test_signup_targets_the_configured_base_url(monkeypatch, stored_config, ssh_
 
 
 def test_completion_notice_goes_to_stderr(tmp_path, monkeypatch, capsys):
-    """The first run configures shell completions; that notice must not land in --json stdout."""
+    """The first run names the command, leaves the rc file alone and keeps --json stdout clean."""
     from lium.cli import completion
 
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -427,11 +427,13 @@ def test_completion_notice_goes_to_stderr(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SHELL", "/bin/zsh")
     monkeypatch.setattr("lium.cli.interactive.is_interactive", lambda: True)
 
-    completion.ensure_completion()
+    completion.suggest_completion()
+    completion.suggest_completion()
 
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "Shell completions" in captured.err
+    assert captured.err.count("lium completion --install") == 1
+    assert not (tmp_path / ".zshrc").exists()
 
 
 def test_ssh_setup_creates_the_ssh_directory_when_missing(tmp_path, monkeypatch):

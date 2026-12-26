@@ -1,6 +1,5 @@
 """Shell completion setup for Lium CLI."""
 
-import os
 from functools import cache
 from pathlib import Path
 from typing import Dict, Tuple, List
@@ -34,47 +33,22 @@ def install_completion(shell: str) -> Tuple[bool, str]:
     return True, str(config_path)
 
 
-def ensure_completion() -> None:
-    """Silently ensure shell completion is installed.
-
-    Only when a person is at a terminal: a script, a CI job or an agent
-    piping `lium` must not have its rc files edited as a side effect.
-    Installs through :func:`install_completion`, the same path as
-    ``lium completion --install``, so the rc line is appended once.
-    """
+def suggest_completion() -> None:
+    """Name `lium completion --install` once, to a person at a terminal. The rc file stays theirs to change."""
     from .interactive import is_interactive
 
-    if not is_interactive():
-        return
-
-    # Check if already processed this installation
     marker_file = Path.home() / ".lium_completion_installed"
-    if marker_file.exists():
+    if not is_interactive() or marker_file.exists():
         return
-
-    shell = os.path.basename(os.environ.get("SHELL", "bash"))
-    if shell not in SHELLS:
-        return
-
     try:
-        changed, rc_path = install_completion(shell)
-        # Mark as installed either way, so the rc file is not re-read on every start
         marker_file.touch()
-    except IOError:
-        return  # Silent fail
-
-    if not changed:
+    except OSError:
         return
 
     # stderr, so a command invoked with --json still emits clean stdout
-    from rich.markup import escape
-
     from .utils import notice_console
-    console = notice_console()
-    console.success("✓ Shell completions have been configured for tab support")
-    console.info("✓ Please restart your terminal or run:")
-    console.info(f"  source {escape(str(rc_path))}")  # a `[` in $HOME is not Rich markup
-    console.print()
+
+    notice_console().info("Tab completion: lium completion --install")
 
 
 @cache

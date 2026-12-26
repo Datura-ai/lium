@@ -446,6 +446,15 @@ def test_up_json_image_refusal_names_the_image_not_the_node(monkeypatch, with_vo
     assert envelope["data"] == expected
 
 
+def test_up_json_image_that_needs_a_newer_driver_does_not_rule_out_other_nodes(monkeypatch):
+    rent_error = LiumError("API error 400: Image vllm/vllm-openai:v0.36.0 needs a driver with CUDA 13.2 or newer. "
+                           "Rent a node with a newer driver", code="image_needs_newer_driver")
+    result, _ = _run_up(monkeypatch, [], rent_error=rent_error)
+
+    message = json.loads(result.stderr.strip().splitlines()[-1])["error"]["message"]
+    assert message.endswith("Rent a node with a newer driver. No pod was created.")
+
+
 def test_up_json_gpu_dry_run_image_refusal_names_the_image_not_gpu_supply(monkeypatch):
     """`lium up --gpu X -t <template>` picks the node with a dry run that runs the same image pre-flight. Its
     image refusal came back as node_selection_failed with "Ask providers for it: lium request X", sending the

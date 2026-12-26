@@ -806,7 +806,8 @@ def _pull_progress(row: Dict[str, Any]) -> Optional[str]:
     match = re.fullmatch(
         r"Pulling docker image .+: ([0-9]+ of [0-9]+ layers done, [0-9]+\.[0-9]+ GB downloaded)", message
     )
-    return match.group(1) if match else None
+    # a layer counts as done once it is unpacked, which on a large image goes on for minutes after the download
+    return match.group(1).replace("done", "unpacked") if match else None
 
 
 def _pod_gpu_count(row: Dict[str, Any]) -> Optional[int]:
