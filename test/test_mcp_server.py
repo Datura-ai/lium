@@ -594,7 +594,7 @@ def _real_sdk(monkeypatch, outcomes, pods=lambda posts: [], api_key="test", feat
     monkeypatch.setattr(sdk, "get_executor", lambda executor_id: _node("node-a", 2.0))
     monkeypatch.setattr(sdk, "_ensure_ssh_keys_registered", lambda *a, **k: None)
     # only rent POSTs are answered here; the template lookups up() does for a name and its encryption default are not
-    monkeypatch.setattr(sdk, "_template_uuid", lambda template_id: template_id)
+    monkeypatch.setattr(sdk, "_resolve_template_id", lambda template_id: template_id)
     monkeypatch.setattr(sdk, "_template_offers_volume_encryption", lambda *a, **k: False)
     posts, removed, accounts = [], [], []
     monkeypatch.setattr(sdk, "ps", lambda: pods(posts))

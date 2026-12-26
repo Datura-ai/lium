@@ -1685,7 +1685,7 @@ class Lium:
         if not ssh_material:
             raise ValueError("No SSH keys found")
 
-        template_id = self._template_uuid(template_id)
+        template_id = self._resolve_template_id(template_id)
         if image is not None:
             template_id = self.create_template(
                 name=f"ephemeral-{hashlib.md5(image.encode()).hexdigest()[:8]}",
@@ -2309,7 +2309,7 @@ class Lium:
             "interconnect": interconnect,
         }
         spec = {key: value for key, value in spec.items() if value is not None}
-        template_id = self._template_uuid(template_id)
+        template_id = self._resolve_template_id(template_id)
         if enable_volume_encryption is None and (template_id is not None or dockerfile_content is not None):
             enable_volume_encryption = self._template_offers_volume_encryption(template_id)
         # with no template, None stays: _rent_on_server defaults it, up() reads the default template
@@ -3485,7 +3485,7 @@ class Lium:
             return max(runnable, key=lambda t: (cuda_of(t), torch_of(t)))
         return min(official, key=lambda t: (cuda_of(t), tuple(-v for v in torch_of(t))))
 
-    def _template_uuid(self, template_id: Optional[str]) -> Optional[str]:
+    def _resolve_template_id(self, template_id: Optional[str]) -> Optional[str]:
         """A rent takes only a template's UUID: a name or HUID is looked up as :meth:`get_template` does."""
         if template_id is None:
             return None
