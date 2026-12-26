@@ -117,7 +117,7 @@ lium up --gpu H200 -c 8 --name train-8 --ttl 6h --verify-gpus --strict-gpus -y -
 - `up --gpu` also takes `--country`, `--min-cpus` and `--ports`. It has no tier or price filter and can pick a spot node. When that matters, choose from `ls` and rent by `id`.
 - `--json` prints `{"pod": {...}}` when SSH answers: the fields of one `lium ps` row, `termination_time`, and `gpu_verification` with `--verify-gpus`.
 - `--ttl 4h` and `--until "tomorrow 01:00"` (local time) are set as soon as the pod exists. `--budget 12.50` is set only once the pod is ready, so add `--ttl`.
-- `--timeout` (default 900 seconds) covers the whole command.
+- `--timeout` (default 900 seconds) limits finding a node, renting it and waiting for the pod.
 - Billing on the default image starts when the pod is RUNNING. On any other image it starts at the deploy request and includes the image pull. A pod that ends in `CREATION_FAILED` is not charged.
 
 ### When `up` fails
@@ -165,7 +165,7 @@ lium up --gpu H100 -t "$TEMPLATE" --ttl 2h -y --json
 
 Leave out `docker_credential_id` for a public image. Set `volumes` yourself: the default is `/workspace`. Templates are private unless you send `"is_private": false`; never put secrets in a public one. In Python: `Lium().create_template(...)` (public images only).
 
-**Change a running pod.** Both calls restart it and keep only the pod's volume (`/root`) and an attached Volume (`/mnt`). Back up the rest first.
+**Change a running pod.** Both calls restart it and keep only the pod's volume (see Storage) and an attached Volume (`/mnt`). Back up the rest first.
 
 ```bash
 POD_ID=$(lium ps "$POD" --format json | jq -r '.[0].id')
@@ -246,11 +246,11 @@ lium reset-gpu "$POD" -y                       # hung GPU: stops all processes, 
 
 | Path | What it is |
 |---|---|
-| `/root` | The pod's volume on standard templates. Backups and encryption cover only this. Gone when the pod is removed. |
-| `/workspace`, `/tmp` | Plain container disk. Fast scratch. Not backed up. Gone with the pod, a template switch or an edit. |
+| The pod's volume: `/root` on most templates, `/workspace` with `--image`, else what the template's `volumes` says | Backups and encryption cover only this. Gone when the pod is removed. |
+| Every other path, such as `/tmp` | Plain container disk. Fast scratch. Not backed up. Gone with the pod, a template switch or an edit. |
 | `/mnt` | A Volume you attach. Survives pods. Storage and every read are billed. |
 
-`/root` is encrypted by default. Large writes are about 4 times slower there and many small files much slower. Hugging Face and Ollama caches are kept on a fast plain path by themselves on new pods. For heavy small-file work use `/tmp`, or rent with `--no-volume-encryption`. Keep code, checkpoints and results in `/root`.
+The pod's volume is encrypted by default. Large writes are about 4 times slower there and many small files much slower. Hugging Face and Ollama caches are kept on a fast plain path by themselves on new pods. For heavy small-file work use `/tmp`, or rent with `--no-volume-encryption`. Keep code, checkpoints and results in the pod's volume: the examples here use `/root`, so write `/workspace` on a pod rented with `--image`. In Python `pod.volume_path` names it.
 
 **A Volume on two machines.** It needs one completed top-up. There is no locking, so do not write the same file from both. A Volume cannot be detached from a pod.
 
