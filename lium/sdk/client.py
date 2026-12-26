@@ -93,7 +93,7 @@ from .utils import (
     MAX_REDIRECTS,
     extract_gpu_type,
     generate_huid,
-    gpu_short_matches,
+    gpu_name_matches,
     parse_api_timestamp,
     request_same_origin,
     spend_cap_deadline,
@@ -440,7 +440,8 @@ def _satisfies_spec(executor: ExecutorInfo, spec: Dict[str, Any]) -> bool:
     disk = specs.get("hard_disk") or {}
     disk_kib = disk.get("free") if disk.get("free") is not None else disk.get("total")
     floors = {
-        "min_vram_gb": (gpu_detail.get("capacity") or 0) / _MIB_PER_GB if gpu_detail.get("capacity") else None,
+        # whole GB, as listed: a 24 GB card reports 24,564 MiB
+        "min_vram_gb": round(gpu_detail["capacity"] / _MIB_PER_GB) if gpu_detail.get("capacity") else None,
         "min_cpus": (specs.get("cpu") or {}).get("count"),
         # the RAM a pod gets: the host total less the reserve GET /executors serves (as the server's rent-by-spec);
         # an older backend sends no pod_reserve, so it counts as 0; never below the server's 1 GiB pod floor
@@ -577,7 +578,11 @@ def permission_error(
     if scope is not None:
         # the platform's wording (utils/auth.py require_api_key_scope): "API key '<name>' does not have the
         # '<scope>' scope" — the fix is a key with that scope, not funds, so the class says so
-        return LiumScopeError(message, scope=scope or None, code="missing_scope", request_id=context.get("request_id"))
+        # a server that sends no scope code sends the hint of every 403 ("forbidden"); the CLI's own is better then
+        hint = context.get("hint") if code in _SCOPE_CODES else None
+        return LiumScopeError(
+            message, scope=scope or None, code="missing_scope", hint=hint, request_id=context.get("request_id")
+        )
     if code is not None:
         insufficient = code == "insufficient_balance"
     else:
@@ -3693,10 +3698,7 @@ class Lium:
 
             for machine in available_machines:
                 machine_name = machine.get("name", "")
-                # Both sides go through normalize_gpu_short inside gpu_short_matches: pattern hits
-                # are already upper-case, but a name with no pattern hit keeps its casing ("Ti", "Xp"),
-                # and `--gpu ti` must still find it; a bare "4090" names RTX4090 — the form users type most.
-                if gpu_short_matches(gpu_short, extract_gpu_type(machine_name)):
+                if gpu_name_matches(gpu_short, machine_name):
                     matching_machines.append(machine_name)
 
             # Return comma-separated list of all matches
@@ -3745,12 +3747,10 @@ class Lium:
             # an empty marketplace has no types to show back — "Types on the marketplace:" with
             # nothing after it would read as a typo; the caller's rented-out/no-match message fits
             return None
-        # "known" is decided the way _resolve_machine_name matches — an exact catalog name first
-        # (`ls()` falls back to passing the full machine name, and tab completion offers exactly
-        # those), then every extracted type, fall-through spellings included (`ti`, `xp`) — so a
+        # "known" is decided the way _resolve_machine_name matches, so a
         # spelling the listing resolves is never called a typo; the list shown back is the typed
         # one gpu_short_types keeps (the fall-through words are not something --gpu can usefully take).
-        if gpu_short in names or any(gpu_short_matches(gpu_short, extract_gpu_type(name)) for name in names):
+        if any(gpu_name_matches(gpu_short, name) for name in names):
             return None
         return sorted({t for t in (extract_gpu_type(n) for n in names) if re.fullmatch(r"[A-Z]*\d{2,4}[A-Z]*", t)})
 
@@ -3759,6 +3759,7 @@ class Lium:
         gpu: str,
         count: Optional[int] = None,
         *,
+        tier: Optional[str] = None,
         auto_rent: bool = False,
         max_price_per_gpu_hour: Optional[float] = None,
         hours: Optional[int] = None,
@@ -3770,13 +3771,14 @@ class Lium:
         """Ask providers for a GPU type that is sold out (``POST /machine-requests``).
 
         ``gpu`` is a short type (``B300``, ``4090``) or a full catalog name. The providers who
-        list that type may be notified, and the request shows in ``lium.io/machine-requests``. A short
-        type that covers several catalog names must be given by one of them.
+        list that type may be notified, and the request shows in ``lium.io/machine-requests``. ``tier``
+        (``secure``, ``flex``, ``spot``) limits it to nodes of that tier; without it any tier counts, Spot too.
+        A short type that covers several catalog names asks for all of them, with ``auto_rent`` up to five.
 
         With ``auto_rent`` the server rents the cheapest matching node itself, once one lists at or below
-        ``max_price_per_gpu_hour`` within ``start_after``..``start_before`` (UTC), for ``hours``, with the
-        template (ID, HUID or name; default: the server picks one for the node's GPU and driver) and SSH
-        keys given (default: the configured keys). A node where your rental failed to start in the last
+        ``max_price_per_gpu_hour`` within ``start_after``..``start_before`` (UTC), for ``hours`` (default: until the
+        pod is deleted or the balance runs out), with the template (ID, HUID or name; default: the server picks
+        one for the node's GPU and driver) and SSH keys given (default: the configured keys). A node where your rental failed to start in the last
         24 hours comes last. It needs ``count``, a paid top-up on the account, the personal workspace and,
         through an API key, the ``rent`` scope.
 
@@ -3784,18 +3786,22 @@ class Lium:
             The API's answer: ``provider_notified_count`` and, when present, ``confirmation``.
         """
         names = sorted(name for name in self.gpu_types() if name)
-        if gpu in names:
-            machine_name = gpu
-        else:
-            matches = [name for name in names if gpu_short_matches(gpu, extract_gpu_type(name))]
-            if not matches:
-                raise ValueError(f"No GPU type matches '{gpu}'")
-            if len(matches) > 1:
-                raise ValueError(f"'{gpu}' covers several GPU types; name one: {', '.join(matches)}")
-            machine_name = matches[0]
-        payload: Dict[str, Any] = {"machine_name": machine_name}
+        matches = [gpu] if gpu in names else [name for name in names if gpu_name_matches(gpu, name)]
+        if not matches:
+            raise ValueError(f"No GPU type matches '{gpu}'")
+        # Only an auto-rent takes a list. For a plain request the server asks for the whole product of the one name it
+        # gets, but keeps memory sizes apart (A100 40GB and 80GB).
+        if not auto_rent and len({size for name in matches for size in re.findall(r"(\d+)GB", name)}) < 2:
+            matches = matches[:1]
+        if len(matches) > (5 if auto_rent else 1):
+            raise ValueError(f"'{gpu}' covers several GPU types; name one: {', '.join(matches)}")
+        payload: Dict[str, Any] = {"machine_name": matches[0]}
+        if len(matches) > 1:
+            payload["machine_names"] = matches
         if count:
             payload["gpu_count"] = count
+        if tier:
+            payload["tier"] = tier
         if auto_rent:
             if template_id:
                 template = self.get_template(template_id)

@@ -29,6 +29,7 @@ from lium.cli.utils import (
     _api_error_data,
     ensure_config,
     handle_errors,
+    last_listed_count,
     narrate_on_stderr_under_json,
     sdk_error_failure,
 )
@@ -160,7 +161,7 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
 @click.option("--volume", "-v", help="Volume spec: 'id:<HUID>' or 'new:name=<NAME>[,desc=<DESC>]'")
 @click.option("--yes", "-y", is_flag=True, help="Skip confirmation prompt")
 @click.option("--gpu", help="Filter nodes by GPU type (e.g., H200, A6000)", shell_complete=get_gpu_completions)
-@click.option("--count", "-c", type=int, help="Number of GPUs per pod (1 by default with --gpu; with NODE_ID: rent that many of the node's GPUs, if the provider allows splitting)")
+@click.option("--count", "-c", type=int, help="Number of GPUs per pod (1 by default with --gpu; with NODE_ID: rent that many of the node's GPUs, if the provider allows splitting; else the N of the 'lium ls --count N' that listed it)")
 @click.option("--country", help="Filter nodes by ISO country code (e.g., US, FR)")
 @click.option("--min-cpus", "min_cpus", type=int, help="Minimum CPU thread count (the CPUs column of 'lium ls')")
 @click.option("--ports", "-p", type=int, help="Minimum number of available ports required")
@@ -229,8 +230,8 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
 )
 @click.option(
     "--json", "json_output", is_flag=True,
-    help="Print the ready pod as machine-readable JSON on stdout (implies --no-ssh); progress goes to stderr, "
-         "a failure is the JSON error envelope on stderr",
+    help="Print the ready pod as machine-readable JSON on stdout (implies --no-ssh), its id in .pod.id; progress goes to stderr, "
+         "a failure is the JSON error envelope, the last line of stderr (2>err; tail -n 1 err | jq .error.code)",
 )
 @handle_errors
 @narrate_on_stderr_under_json
@@ -445,6 +446,10 @@ def up_command(
         restore_backup_id = ui.load(
             "Resolving backup ID", lambda: lium.resolve_backup_id(restore_backup_id)
         )
+
+    if executor_id and count is None and (count := last_listed_count(executor_id)):
+        # a node `ls --count N` listed rents N, not every free GPU of a larger node
+        ui.dim(f"Renting {count} GPU(s), as in your last 'lium ls --count {count}'; -c takes another number")
 
     action = ResolveExecutorAction()
     try:
@@ -934,11 +939,13 @@ def up_command(
         )
         raise CliFailure(
             "pod_not_ready",
-            f"Pod {pod_name} (id: {pod_id}) is still starting after {wait_timeout}s and is billing{backend}."
-            f"{_termination_note(termination_time, termination_scheduled, pod_name)}{budget_not_scheduled} "
-            f"Wait with 'lium ps', or remove it with 'lium rm {pod_name}'.",
+            f"Pod {pod_name} (id: {pod_id}) is still starting after {wait_timeout}s{backend}. "
+            "The node's default image bills from RUNNING, any other image from the rent."
+            f"{_termination_note(termination_time, termination_scheduled, pod_name)}{budget_not_scheduled}",
             EXIT_GENERAL_ERROR,
             data=billing_pod,
+            hint=f"Do not run 'lium up' again: the pod exists. 'lium ps {pod_name}' shows when it is RUNNING; "
+                 f"'lium rm {pod_name}' removes it.",
         )
 
     pod = result.data["pod"]

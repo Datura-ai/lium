@@ -272,6 +272,8 @@ def test_up_json_failure_after_the_rent_names_the_billing_pod_in_data(monkeypatc
     assert envelope["error"]["exit_code"] == exit_code
     assert envelope["data"]["pod_id"] == "pod-1"
     assert envelope["data"]["pod_name"] == "train"
+    if code == "pod_not_ready":
+        assert "'lium ps train'" in envelope["error"]["hint"] and "Do not run 'lium up' again" in envelope["error"]["hint"]
     # The console redirect is undone on the failure path too, not only on a clean return.
     assert ui.console.stderr is False
 

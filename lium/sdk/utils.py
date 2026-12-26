@@ -139,6 +139,18 @@ def gpu_short_matches(gpu_short: str, gpu_type: str) -> bool:
     return False
 
 
+def gpu_name_matches(gpu: str, machine_name: str) -> bool:
+    """Whether ``gpu`` names this machine: by its short type (:func:`gpu_short_matches`), or by whole words of its
+    name as the rent API reads them, so the names the public feed and MCP print (``B300 SXM6 AC``) work too."""
+    if gpu_short_matches(gpu, extract_gpu_type(machine_name)):
+        return True
+    wanted = normalize_gpu_short(gpu)
+    words = re.split(r"[\s\-]+", machine_name.upper())
+    return bool(wanted) and any(
+        "".join(words[i:j]) == wanted for i in range(len(words)) for j in range(i + 1, len(words) + 1)
+    )
+
+
 def _trailing_model_number(gpu_type: str) -> str:
     """The digit run that ends a normalised type, after an optional letter suffix: ``RTX4090`` → ``4090``,
     ``RTXPRO6000D`` → ``6000``, ``H100SXM`` → ``100``, ``UNKNOWN`` → ``""``.

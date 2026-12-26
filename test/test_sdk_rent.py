@@ -600,6 +600,18 @@ def test_the_client_side_ram_floor_counts_the_host_reserve_like_the_server(reser
     assert client_module._satisfies_spec(executor, {"gpu_count": 1, "min_ram_gb": 254}) is should_match
 
 
+@pytest.mark.parametrize("floor, should_match", [(24, True), (25, False)])
+def test_a_24_gb_card_passes_a_24_gb_floor(floor, should_match):
+    from types import SimpleNamespace
+
+    executor = SimpleNamespace(
+        specs={"gpu": {"details": [{"capacity": 24564}]}}, gpu_count=1, effective_download_speed_mbps=None,
+        available_port_count=None, price_per_gpu=0.3, location={}, docker_in_docker=False, nvlink=None,
+    )
+
+    assert client_module._satisfies_spec(executor, {"gpu_count": 1, "min_vram_gb": floor}) is should_match
+
+
 @responses.activate
 def test_rent_by_spec_with_a_dockerfile_does_not_request_encryption(client):
     _version(["rent_by_spec"])

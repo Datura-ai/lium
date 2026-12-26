@@ -412,22 +412,6 @@ def sort_executors(
     return [e for e, _ in pairs], [p for _, p in pairs]
 
 
-def split_rent_lines(executors: List[ExecutorInfo], count: int, sort_by: Optional[str], limit: Optional[int]) -> str:
-    """One `lium up <id> -c <count>` line per larger node that rents `count` of its free GPUs. The full id: two nodes
-    can share a HUID, and a command pasted later must not rent the other one."""
-    shown, _ = sort_executors(executors, sort_by=sort_by, limit=limit or 10, show_pareto=False)
-    lines = [f"No match with exactly {count} GPU{'s' if count != 1 else ''} free. These larger nodes rent {count}:"]
-    lines += [
-        f"  lium up {exe.id} -c {count}  # {exe.huid}, {_table_cfg(exe)}, ${(exe.price_per_gpu or 0) * count:.2f}/h, "
-        f"{exe.tier or '—'}, {_country_name(exe.location)}"
-        for exe in shown
-    ]
-    if len(shown) < len(executors):
-        lines.append(f"  {len(executors) - len(shown)} more: --limit {len(executors)}")
-    lines.append(f"Keep -c {count}: without it the rent takes every free GPU of the node.")
-    return "\n".join(lines)
-
-
 def build_executors_table(
     executors: List[ExecutorInfo],
     sort_by: Optional[str] = None,
@@ -516,33 +500,36 @@ def build_executors_table(
 
 
 def build_gpu_types_table(executors: List[ExecutorInfo]) -> tuple[Table, List[ExecutorInfo], str, str]:
-    """One row per GPU type, cheapest first. Returns (table, all nodes in order, header, tip).
+    """One row per GPU type, most free GPUs first. Returns (table, all nodes in order, header, tip).
 
     A row's # is its cheapest node's place among all nodes, the `index` of --format json, so a JSON listing
     in between never changes what `lium up <index>` rents."""
     ordered, _ = sort_executors(executors, show_pareto=False)
     nodes = Counter(exe.gpu_type for exe in ordered)
+    free: Counter = Counter()
     cheapest: Dict[str, tuple[int, ExecutorInfo]] = {}
     for idx, exe in enumerate(ordered, 1):
         cheapest.setdefault(exe.gpu_type, (idx, exe))
+        free[exe.gpu_type] += exe.gpu_count if exe.available_gpu_count is None else exe.available_gpu_count
+    rows = [cheapest[gpu_type] for gpu_type, _ in free.most_common()]
 
     table = Table(show_header=True, header_style="dim", box=None, pad_edge=False, padding=(0, 1))
     table.add_column("#", justify="right", style="dim", no_wrap=True)
     for name, justify in (("GPU", "left"), ("VRAM (Gb)", "right"), ("Nodes", "right"), ("From $/GPU·h", "right"),
                           ("Cheapest node", "left"), ("Tier", "left")):
         table.add_column(name, justify=justify, no_wrap=True)
-    for idx, exe in cheapest.values():
+    for idx, exe in rows:
         table.add_row(
             str(idx), console.get_styled(exe.gpu_type, "id"), _specs_row(exe)["VRAM"], str(nodes[exe.gpu_type]),
             console.get_styled(_money(exe.price_per_gpu), "success"), _table_cfg(exe), _tier_display(exe),
         )
 
-    first = next(iter(cheapest))
+    first = rows[0][1].gpu_type
     tip = "\n".join(
         f"{console.get_styled(command, 'success')}  {console.get_styled('# ' + what, 'dim')}"
         for command, what in (
             (f"lium ls --gpu {first}", f"every {first} node"),
-            ("lium up <index>", f"rent that row's cheapest node, e.g. lium up {list(cheapest.values())[-1][0]}"),
+            ("lium up <index>", f"rent that row's cheapest node, e.g. lium up {rows[0][0]}"),
             ("lium ls --sort price_gpu", "every node of every type"),
         )
     )

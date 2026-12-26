@@ -22,6 +22,7 @@ bk_command.add_command(bk_show_command)
 bk_command.add_command(bk_rm_command)
 bk_command.add_command(bk_set_command)
 bk_command.add_command(bk_now_command)
+bk_command.add_command(bk_now_command, "create")  # what people and agents type first
 bk_command.add_command(bk_logs_command)
 bk_command.add_command(bk_restore_logs_command)
 bk_command.add_command(bk_restore_command)

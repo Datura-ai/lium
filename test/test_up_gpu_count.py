@@ -218,7 +218,12 @@ def test_up_gpu_without_count_skips_a_whole_host_only_node(monkeypatch):
 
     assert result.exit_code != 0
     assert "No nodes available" in result.output
+    assert "lium request H200 -n 1 --auto-rent --max-price" in " ".join(result.output.split())
     assert _FakeLium.up_kwargs == {}
+
+    # an order that rents by itself knows no country, so this search only names the one that asks
+    result = _run_up(monkeypatch, "--country", "FR", node_gpus=8, by_gpu=True)
+    assert "lium request H200" in " ".join(result.output.split()) and "--auto-rent" not in result.output
 
 
 @pytest.mark.parametrize("gpu, count, jupyter", [("H200", None, False), ("H200", 2, False), ("H200", 2, True),

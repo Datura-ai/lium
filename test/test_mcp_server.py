@@ -48,7 +48,7 @@ class FakeLium:
         self.removed = []
         self.exec_calls = []
 
-    def ls(self, gpu_type=None, gpu_count=None):
+    def ls(self, gpu_type=None, gpu_count=None, include_split=False):
         return [_node("expensive", 3.0), _node("cheap", 1.5), _node("mid", 2.0)]
 
     def get_executor(self, executor):
@@ -177,11 +177,18 @@ def test_a_slow_rental_returns_the_billing_pod_id_and_says_not_to_rent_again(too
 def test_list_gpus_shows_tier_reliability_and_the_rent_price_for_the_free_gpus(fake, tools):
     node = _node("cheap", 2.5)
     node.tier, node.reliability_score, node.available_gpu_count = "spot", 81.2, 4
-    fake.ls = lambda gpu_type=None, gpu_count=None: [node]
+    fake.ls = lambda gpu_type=None, gpu_count=None, include_split=False: [node]
 
     listed = tools.list_gpus()["nodes"][0]
 
     assert (listed["tier"], listed["reliability_score"], listed["rent_price_per_hour_usd"]) == ("spot", 81.2, 10.0)
+    assert tools.list_gpus(gpu_count=1)["nodes"][0]["rent_price_per_hour_usd"] == 2.5
+
+
+def test_one_gpu_of_a_larger_node_is_quoted_and_rented_as_one(fake, tools):
+    assert tools.quote_rental("cheap", 1)["gpus_rented"] == 1
+    tools.rent_pod("cheap", "job", gpu_count=1)
+    assert fake.up_kwargs["gpu_count"] == 1
 
 
 def test_rent_pod_takes_the_id_or_rent_url_docs_search_gpus_returns(tools, fake):

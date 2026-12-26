@@ -10,6 +10,7 @@ from lium.cli.utils import (
     _api_error_data,
     resolve_executor_indices,
     get_pytorch_template_id,
+    sold_out_tip,
     wait_for_pod_ready,
 )
 
@@ -79,7 +80,7 @@ class ResolveExecutorAction:
                 data = {**(_api_error_data(exc) or {}), **({"hint": exc.hint} if exc.hint else {})}
                 error = str(exc)
                 if gpu:
-                    error += f". Ask providers for it: lium request {gpu}" + (f" -n {count}" if count else "")
+                    error += f". {sold_out_tip(gpu, count, bool(country or ports or min_cpus))}"
                 return ActionResult(ok=False, data=data, error=error)
             return ActionResult(
                 ok=True,
@@ -144,7 +145,7 @@ class ResolveExecutorAction:
                 filter_desc = ', '.join(filters) if filters else "specified filters"
                 error = f"No nodes available with {filter_desc}"
                 if gpu:
-                    error += f". Ask providers for it: lium request {gpu}" + (f" -n {count}" if count else "")
+                    error += f". {sold_out_tip(gpu, count, bool(country or ports or min_cpus))}"
                 return ActionResult(ok=False, data={}, error=error)
 
             from lium.cli.ls.display import sort_executors

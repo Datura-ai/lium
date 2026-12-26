@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from click.testing import CliRunner
 
 from lium.cli.cli import cli
@@ -79,7 +81,7 @@ def _run_ls(monkeypatch, fleet: list[ExecutorInfo], *args: str):
             return result
 
     monkeypatch.setattr(ls_command_module, "Lium", _FakeLium)
-    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors: None)
+    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors, count=None: None)
     return CliRunner().invoke(cli, ["ls", *args]), _FakeLium
 
 
@@ -131,3 +133,17 @@ def test_nvlink_and_reliable_no_match_names_both_filters(monkeypatch):
     assert result.exit_code == 0, result.output
     assert "NVLink between every GPU pair and rents that rarely fail to start" in " ".join(result.output.split())
     assert "--reliable" in result.output
+
+
+@pytest.mark.parametrize("args, order", [
+    (["--gpu", "H200"], "lium request H200 -n 1 --auto-rent --max-price <USD per GPU-hour> [--hours <hours>]"),
+    (["--gpu", "H200", "--count", "8"], "lium request H200 -n 8 --auto-rent --max-price <USD per GPU-hour> [--hours <hours>]"),
+    (["--gpu", "H200", "--count", "8", "--min-cpus", "64"], None),  # the order knows no such filter
+    (["--gpu", "H200", "--tier", "secure"], None),
+])
+def test_a_sold_out_gpu_names_the_order_that_rents_by_itself(monkeypatch, args, order):
+    result, _ = _run_ls(monkeypatch, [], *args)
+
+    assert result.exit_code == 0, result.output
+    output = " ".join(result.output.split())
+    assert order in output if order else "lium request" not in output

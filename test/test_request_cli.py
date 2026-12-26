@@ -8,7 +8,13 @@ from click.testing import CliRunner
 from lium.cli.cli import cli
 from lium.sdk import Lium
 
-CATALOG = ["NVIDIA B300 SXM6 AC", "NVIDIA H100 80GB HBM3", "NVIDIA H100 NVL"]
+CATALOG = [
+    "NVIDIA A100-PCIE-40GB",
+    "NVIDIA A100-SXM4-80GB",
+    "NVIDIA B300 SXM6 AC",
+    "NVIDIA H100 80GB HBM3",
+    "NVIDIA H100 NVL",
+]
 
 
 class _Answer:
@@ -40,13 +46,33 @@ def test_request_machine_resolves_a_short_type_to_its_catalog_name(monkeypatch):
     assert answer["provider_notified_count"] == 4
 
 
-def test_request_machine_refuses_a_short_type_covering_several_names(monkeypatch):
+def test_request_machine_refuses_a_short_type_with_two_memory_sizes(monkeypatch):
     sent = []
     _lium(monkeypatch, sent)
 
-    with pytest.raises(ValueError, match="NVIDIA H100 NVL"):
-        Lium().request_machine("H100")
+    with pytest.raises(ValueError, match="NVIDIA A100-SXM4-80GB"):
+        Lium().request_machine("A100")
     assert sent == []
+
+
+def test_request_asks_for_every_model_of_a_short_type_in_the_tier_given(monkeypatch):
+    from types import SimpleNamespace
+
+    sent = []
+    _lium(monkeypatch, sent)
+    monkeypatch.setattr(Lium, "config", SimpleNamespace(ssh_public_keys=["ssh-ed25519 AAAA me"]), raising=False)
+    auto = ["--auto-rent", "--max-price", "8.5", "--hours", "24"]
+
+    for args in (["H100"], ["H100", "-n", "8", "--tier", "secure", *auto], ["H100", "-n", "8", "--tier", "any", *auto]):
+        result = CliRunner().invoke(cli, ["request", *args])
+        assert result.exit_code == 0, result.output
+
+    plain, secure, any_tier = (payload for _, _, payload in sent)
+    assert plain == {"machine_name": "NVIDIA H100 80GB HBM3"}
+    assert secure["machine_names"] == ["NVIDIA H100 80GB HBM3", "NVIDIA H100 NVL"]
+    assert secure["machine_name"] == "NVIDIA H100 80GB HBM3"
+    assert secure["tier"] == "secure"
+    assert "tier" not in any_tier
 
 
 def test_request_command_prints_the_answer_as_json(monkeypatch):
@@ -98,6 +124,20 @@ def test_request_command_auto_rent_names_the_missing_flags(monkeypatch):
     assert result.exit_code == 2
     assert "--auto-rent needs --max-price" in result.output
     assert sent == []
+
+
+def test_request_command_auto_rent_without_hours_runs_until_deleted(monkeypatch):
+    from types import SimpleNamespace
+
+    sent = []
+    _lium(monkeypatch, sent)
+    monkeypatch.setattr(Lium, "config", SimpleNamespace(ssh_public_keys=["ssh-ed25519 AAAA me"]), raising=False)
+
+    result = CliRunner().invoke(cli, ["request", "B300", "-n", "8", "--auto-rent", "--max-price", "6.5"])
+
+    assert result.exit_code == 0, result.output
+    assert "bills until you delete it" in " ".join(result.output.split())
+    assert sent[0][2]["hours"] is None and sent[0][2]["auto_rent"] is True
 
 
 def test_request_machine_auto_rent_without_a_template_leaves_the_choice_to_the_server(monkeypatch):

@@ -32,7 +32,7 @@ def _stored_rows(monkeypatch, *args):
 
     _run_ls(monkeypatch, FLEET)  # installs the fake client
     stored = []
-    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors: stored.extend(executors))
+    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors, count=None: stored.extend(executors))
     assert CliRunner().invoke(cli, ["ls", *args]).exit_code == 0
     return [node.id for node in stored]
 
