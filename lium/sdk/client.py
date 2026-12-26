@@ -3014,8 +3014,8 @@ class Lium:
             The new pod as :meth:`up` returns it. It is still starting: pass it to :meth:`wait_ready`.
 
         Raises:
-            LiumRentOutcomeUnknownError: no usable answer, also not to a repeat; the pod may have moved. Ask again with
-                :meth:`repeat_move`.
+            LiumRentOutcomeUnknownError: no usable answer, also not to a repeat; the pod may have moved. Look at
+                :meth:`ps`, then see :meth:`repeat_move`.
         """
         target = self.pick_move_target(self.move_targets(pod)["targets"], executor_id)
         price = target["price_per_gpu"] if expected_price_per_gpu_hour is None else expected_price_per_gpu_hour
@@ -3030,11 +3030,14 @@ class Lium:
     ) -> Dict[str, Any]:
         """Send a :meth:`move` whose outcome is unknown again, with the same values.
 
-        ``lium.repeat_move(pod.id, **error.payload)`` after a :class:`LiumRentOutcomeUnknownError`. The API moves a pod
-        only once: it answers with the pod it already rented, and deletes the old pod if that had failed, whatever state
-        the new one is in: look at :meth:`ps` first. This works also when the new pod took the last free machine or the
-        old pod is gone from :meth:`ps`. If the first request never arrived, this one makes the move, and nothing here
-        checks the machine: use :meth:`move` for a first move.
+        ``lium.repeat_move(pod.id, **error.payload)`` after a :class:`LiumRentOutcomeUnknownError`. Look at :meth:`ps`
+        first. If it lists a new pod, call this only when that pod is RUNNING and its restored files are complete
+        (:meth:`restore_logs`), as before removing the old pod yourself: a repeat deletes the old pod whatever state the
+        new one is in. If the new pod or its restore failed, keep both and write to support@lium.io.
+
+        The API moves a pod only once and answers with the pod it already rented, also when that took the last free
+        machine or the old pod is gone from :meth:`ps`. If the first request never arrived, this one makes the move,
+        and nothing here checks the machine: use :meth:`move` for a first move.
 
         Args:
             pod: The pod that was moved, or its full ID.

@@ -647,7 +647,13 @@ Files changed after the last backup are lost, a pod without a backup needs `allo
 
 The new pod has a new id and SSH address: `lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. `lium.move_targets(pod)` lists the machines and prices without changing anything.
 
-If a move raises `LiumRentOutcomeUnknownError`, look at `lium.ps()` first. If it lists a new pod that failed to start, keep both pods and write to support@lium.io with `error.request_id`. Otherwise ask again with the same values, `lium.repeat_move(pod.id, **error.payload)`: the API answers with the pod it already rented, and deletes the old one if that had failed, whatever state the new one is in. This works also when the old pod is gone from `lium.ps()`, so keep both values if your script may stop. Before you remove the old pod yourself, check that the new one runs and its restored files are complete.
+If a move raises `LiumRentOutcomeUnknownError`, look at `lium.ps()` first:
+
+- Only the old pod is listed: ask again with the same values, `lium.repeat_move(pod.id, **error.payload)`. The API moves a pod only once, so this never rents a second one.
+- A new pod is listed: keep the old one until the new one is `RUNNING` and its restored files are complete (`lium.restore_logs(new)`). Only then remove the old one, with `lium.repeat_move(pod.id, **error.payload)` or `lium.down(old)`. A repeat deletes the old pod whatever state the new one is in, so do not send it earlier.
+- The new pod failed to start, or its restore failed: keep both and write to support@lium.io with `error.request_id`.
+
+`repeat_move` works also when the old pod is gone from `lium.ps()`, so keep both values if your script may stop.
 
 A server or a training run should outlive the call that starts it. `run_background()` starts it detached with a PID file, an exit-code file and a log on the pod (plus the process's boot id and start time in a `.id` file, so `status()` and `kill()` never take a PID reused after a pod restart for the job; a job without that file reads `gone` and is not signalled), and the returned `Job` knows how to wait for it:
 
