@@ -497,6 +497,12 @@ def _loop_file_target(
     if not _kernel_safe_for_image_file(platform.release()):
         package, build = "linux-generic-hwe-24.04", "7.0.0-56 or a later 7.0.0 build"
         match = UBUNTU_KERNEL_RELEASE.match(platform.release())
+        if match and (*map(int, match[1].split(".")), int(match[2])) >= (7, 0, 0, 56):
+            # such as 7.0.0-1028-nvidia: GRUB boots the highest version, so the host would stay on this kernel
+            raise RuntimeError(
+                f"An image file is not safe on kernel {platform.release()}: its disk can hang. Use a spare disk. "
+                f"Installing {package} does not help here: this host would keep booting its own, higher kernel version"
+            )
         # a 6.8 host stays on its own 6.8 kernel: 7.0 can leave an NVIDIA driver without DKMS behind. The -6.8 in the name
         # matters: plain linux-aws is a 7.0 kernel by now
         if match and match[1] == "6.8.0" and (match[1], match[3]) in IMAGE_FILE_MIN_KERNEL:

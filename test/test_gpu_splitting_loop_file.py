@@ -176,7 +176,6 @@ def test_harden_loop_device_only_warns_when_direct_io_is_refused(monkeypatch):
         ("6.8.0-1070-nvidia-lowlatency", "linux-nvidia-lowlatency-6.8"),
         ("6.8.0-1073-aws", "linux-aws-6.8"),
         ("6.8.0-1076-aws-64k", None),
-        ("7.0.0-1028-nvidia", "linux-generic-hwe-24.04"),
         ("6.12.113+deb13-amd64", "linux-generic-hwe-24.04"),
     ],
 )
@@ -187,6 +186,15 @@ def test_an_image_file_only_on_a_kernel_with_the_fix(monkeypatch, release, packa
     if package:
         with pytest.raises(RuntimeError, match=f"install {package},"):
             gpu_splitting._loop_file_target(SimpleNamespace(), None, 200)
+
+
+@pytest.mark.parametrize("release", ["7.0.0-1021-aws", "7.0.0-1028-nvidia", "7.0.0-1028-nvidia-64k", "7.3.0-1006-oem"])
+def test_a_kernel_above_the_fixed_one_is_only_sent_to_a_spare_disk(monkeypatch, release):
+    monkeypatch.setattr(gpu_splitting.platform, "release", lambda: release)
+
+    with pytest.raises(RuntimeError, match="Use a spare disk") as refused:
+        gpu_splitting._loop_file_target(SimpleNamespace(), None, 200)
+    assert "apt install" not in str(refused.value)
 
 
 def test_loop_file_target_passes_the_summed_gpu_vram_to_the_plan(monkeypatch):
