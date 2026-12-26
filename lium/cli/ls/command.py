@@ -14,6 +14,7 @@ from lium.cli.utils import (
     console,
     handle_errors,
     resolve_output_format,
+    sold_out_tip,
     store_executor_selection,
 )
 from lium.cli.completion import get_gpu_completions
@@ -213,9 +214,13 @@ def ls_command(
         if server_filters:
             ui.error(f"No available node matches {', '.join(server_filters)}")
             ui.info(f"Tip: loosen a filter, or {ui.styled('lium ls', 'success')} to see everything")
+            if gpu_type and server_filters == ["--count"] and not filters.active:
+                ui.info(sold_out_tip(gpu_type, gpu_count))
             return
         if gpu_type:
             ui.error(f"All {gpu_type} GPUs are currently rented out")
+            if not filters.active:
+                ui.info(sold_out_tip(gpu_type, None))
             ui.info(f"Tip: {ui.styled('lium ls', 'success')}")
         else:
             ui.error("All GPUs are currently rented out")

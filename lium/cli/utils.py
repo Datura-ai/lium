@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import traceback
 from pathlib import Path
@@ -75,6 +76,18 @@ def browsing_client(lium_cls: type[Lium] = Lium) -> tuple[Lium, bool]:
 
 
 SIGNUP_NUDGE = "Browsing without an account. To rent: lium signup --email you@example.com (or lium init with a key)"
+
+
+def sold_out_tip(gpu: str, count: Optional[int], other_filters: bool = False) -> str:
+    """The next step when no node is free. A request knows no country, port or CPU filter, so with those it only asks:
+    an order that rents by itself could take a node the search had ruled out."""
+    request = f"lium request {shlex.quote(gpu)}"
+    if other_filters:
+        return f"Ask providers for it: {request}" + (f" -n {count}" if count else "")
+    return (
+        f"To start one by itself as soon as it is free: {request} -n {count or 1} "
+        "--auto-rent --max-price <USD per GPU-hour> --hours <hours>"
+    )
 
 
 def mid_ellipsize(s: str, width: int = 28) -> str:
