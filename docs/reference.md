@@ -640,13 +640,13 @@ for pod in lium.ps():
 Then move the pod you chose:
 
 ```python
-old = lium.pod_by_name("<pod id>")
+old = next(pod for pod in lium.ps() if pod.id == "<pod id>")   # by ID: a name can belong to another pod
 new = lium.move(old)   # cheapest machine, latest backup, old pod deleted
 ```
 
-The old pod is deleted as soon as the new one is rented, before the files are restored. If the new pod does not start or the restore fails, the files are only in the backup: restore it again before its retention ends (`lium.restore`; the ID is `backup_id` in `lium.restore_logs(new)`), or write to support@lium.io. If the new pod was removed, `lium.backup_logs(old)` still lists the old pod's backups; restore one to a working pod. Files changed after the last backup are lost, a pod without a backup needs `allow_empty=True`, and moving ends any reserved term on the pod and may forfeit its deposit.
+The old pod is deleted as soon as the new one is rented, before the files are restored. If the new pod does not start or the restore fails, the files are only in the backup: restore it again before its retention ends, or write to support@lium.io. `lium.backup_logs(old)` still lists the old pod's backups after it is gone; `lium.restore` puts one on a working pod. In a workspace, do both with a key of the account that pays for the workspace, one that is not limited to its own pods: other members get an empty list. Files changed after the last backup are lost, a pod without a backup needs `allow_empty=True`, and moving ends any reserved term on the pod and may forfeit its deposit.
 
-The new pod has a new id and SSH address: `lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. `lium.move_targets(pod)` lists the machines and prices without changing anything.
+The new pod has a new id and SSH address: `ready = lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. For a new pod that does not get ready, pass `next(pod for pod in lium.ps() if pod.id == new["id"])` instead. `lium.move_targets(pod)` lists the machines and prices without changing anything.
 
 If a move raises `LiumRentOutcomeUnknownError`, the pod may have moved, and nothing was sent a second time. Remove no pod, do not move it again, and write to support@lium.io with the pod's ID and, if there is one, `error.request_id`.
 

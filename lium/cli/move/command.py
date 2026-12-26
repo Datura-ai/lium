@@ -87,7 +87,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
 
     new = ui.load(f"Moving {pod.huid}", lambda: lium.move(
         pod, machine["executor_id"], allow_empty=empty or not backup,
-        expected_price_per_gpu_hour=machine["price_per_gpu"],
+        expected_price_per_gpu_hour=machine["price_per_gpu"], expected_backup_completed_at=backup,
+        move_on_failed_start=node is None,
     ))
     if json_output:
         click.echo(json.dumps(new, sort_keys=True))

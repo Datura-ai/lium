@@ -68,13 +68,31 @@ def test_a_move_asks_for_the_cheapest_machine_at_its_listed_price(api):
     new = lium.move(pod)
 
     assert (new["id"], new["name"], new["status"], new["ssh_cmd"]) == ("pod-new", "train", "PENDING", None)
-    assert api.sent == [{"executor_id": "node-a", "expected_price_per_gpu_hour": 2.5, "allow_empty": False}]
+    assert api.sent == [{
+        "executor_id": "node-a", "expected_price_per_gpu_hour": 2.5, "allow_empty": False,
+        "backup_completed_at": "2026-01-02T00:00:00", "move_on_failed_start": True,
+    }]
 
 
 @pytest.mark.parametrize(
     "lost, support", [
         (requests.ConnectionError("reset"), "with pod ID pod-old"),
         (LiumServerError("bad gateway", request_id="req-1"), "with pod ID pod-old and request ID req-1"),
+        (KeyboardInterrupt(), "with pod ID pod-old"),
+        (
+            LiumError(
+                "API error 409: A move of this pod is already in progress, or its outcome is unknown; check your pod list.",
+                request_id="req-2",
+            ),
+            "and request ID req-2",
+        ),
+        (
+            LiumError(
+                "API error 409: Your new pod is starting; this pod's delete is still running. Press Move again in a "
+                "minute, or delete this pod yourself."
+            ),
+            "with pod ID pod-old",
+        ),
     ],
 )
 def test_a_move_without_an_answer_is_sent_once_and_goes_to_support(api, lost, support):
@@ -95,6 +113,42 @@ def test_a_rate_limited_move_is_a_refusal_and_is_not_sent_again(api):
     with pytest.raises(LiumRateLimitError):
         lium.move(pod)
     assert len(api.sent) == 1
+
+
+def test_a_refused_move_stays_a_plain_error(api):
+    api.answers = [LiumError("API error 409: The pod's node is up.")]
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    with pytest.raises(LiumError, match="node is up") as refused:
+        lium.move(pod)
+    assert refused.value.code != "rent_outcome_unknown"
+
+
+@pytest.mark.parametrize("left", ["2026-01-01T00:00:00", None])
+def test_a_move_is_refused_when_only_an_older_backup_or_none_is_left(api, left):
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    shown, api.backup = api.backup, left
+    with pytest.raises(LiumError) as refused:
+        lium.move(pod, allow_empty=True, expected_backup_completed_at=shown)
+    assert refused.value.code == "backup_gone" and not api.sent
+
+
+def test_cli_moves_nothing_when_the_shown_backup_is_gone_after_the_question(api, monkeypatch):
+    def answer(*args, **kwargs):
+        api.backup = "2026-01-01T00:00:00"
+        return True
+
+    monkeypatch.setattr("lium.cli.ui.confirm", answer)
+    result = CliRunner().invoke(cli, ["move", "train", "--json"])
+    assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "backup_gone" and not api.sent
+
+
+def test_cli_ctrl_c_during_the_move_names_the_pod_and_support(api):
+    api.answers = [KeyboardInterrupt()]
+    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    error = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert error["code"] == "rent_outcome_unknown" and "pod-old" in error["hint"] and len(api.sent) == 1
 
 
 def test_a_move_takes_only_a_listed_machine_also_with_a_full_id_and_a_price(api):
@@ -121,7 +175,10 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     assert "$3.00/h (now $2.00/h)" in result.stderr
     assert "may forfeit its deposit" in result.stderr
     assert "deleted before the files are restored" in " ".join(result.stderr.split())
-    assert api.sent == [{"executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False}]
+    assert api.sent == [{
+        "executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False,
+        "backup_completed_at": "2026-01-02T00:00:00", "move_on_failed_start": False,
+    }]
 
 
 def test_cli_without_a_backup_needs_empty(api):

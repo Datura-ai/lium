@@ -145,6 +145,8 @@ ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # checked with fullmatch: `$` 
 DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# in the 409s of ``POST /pods/{id}/move`` that are no refusal (they carry no code): an earlier move may still finish
+UNFINISHED_MOVE_TEXTS = ("already in progress, or its outcome is unknown", "this pod's delete is still running")
 # The rent answer's backup_notice repeated as a header (same text as the body field)
 BACKUP_NOTICE_HEADER = "X-Lium-Backup-Notice"
 # `request_same_origin` in `.utils` follows redirects for the credential-bearing HTTP paths of this package — renter SDK,
@@ -2993,6 +2995,8 @@ class Lium:
         allow_empty: bool = False,
         *,
         expected_price_per_gpu_hour: Optional[float] = None,
+        expected_backup_completed_at: Optional[str] = None,
+        move_on_failed_start: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Move a pod from a dead machine to another one with the same GPUs.
 
@@ -3010,28 +3014,52 @@ class Lium:
                 (:class:`LiumError` with code ``backup_gone``).
             expected_price_per_gpu_hour: The price you agreed to. The API refuses a price more than $0.01 per GPU-hour
                 above it (code ``price_changed``). Default: the price :meth:`move_targets` gives at the start of this call.
+            expected_backup_completed_at: The backup you agreed to: ``backup_completed_at`` of :meth:`move_targets`. When
+                only an older one or none is left, the pod is not moved (code ``backup_gone``). Default: the backup at
+                the start of this call.
+            move_on_failed_start: Start the new pod on another matching machine when this one fails to create it.
+                Default: only when you name no machine.
 
         Returns:
             The new pod as :meth:`up` returns it. It is still starting: pass it to :meth:`wait_ready`.
 
         Raises:
-            LiumRentOutcomeUnknownError: no usable answer. The request is sent once and the pod may have moved: remove
-                no pod, do not move it again, and write to support@lium.io with the pod's ID and ``request_id``.
+            LiumRentOutcomeUnknownError: no usable answer, Ctrl-C while waiting for it, or an earlier move of this pod is
+                not finished. The request is sent once and the pod may have moved: remove no pod, do not move it again,
+                and write to support@lium.io with the pod's ID and ``request_id``.
         """
-        target = self.pick_move_target(self.move_targets(pod)["targets"], executor_id)
+        options = self.move_targets(pod)
+        target = self.pick_move_target(options["targets"], executor_id)
+        backup = options["backup_completed_at"]
+        if expected_backup_completed_at and (
+            not backup or parse_api_timestamp(backup) < parse_api_timestamp(expected_backup_completed_at)
+        ):
+            raise LiumError(
+                f"The backup made {expected_backup_completed_at} is no longer available; the pod was not changed",
+                code="backup_gone", hint="Look at the pod's current backup, then decide again",
+            )
         price = target["price_per_gpu"] if expected_price_per_gpu_hour is None else expected_price_per_gpu_hour
         payload = {
             "executor_id": target["executor_id"],
             "expected_price_per_gpu_hour": price,
             "allow_empty": allow_empty,
+            "backup_completed_at": expected_backup_completed_at or backup,
+            "move_on_failed_start": executor_id is None if move_on_failed_start is None else move_on_failed_start,
         }
         try:
             # one call rents the new pod and deletes the old one, which can take longer than the 30 s default
             created = self._request("POST", f"/pods/{pod.id}/move", json=payload, retry=False, timeout=120).json()
-        except (requests.RequestException, LiumServerError) as e:
+        except (requests.RequestException, LiumError, KeyboardInterrupt) as e:
+            reason = f"{type(e).__name__}: {e}"
+            if isinstance(e, KeyboardInterrupt):
+                reason = "interrupted"
+            elif isinstance(e, LiumError) and not isinstance(e, LiumServerError):
+                if not any(text in str(e) for text in UNFINISHED_MOVE_TEXTS):
+                    raise
+                reason = "an earlier move of it is not finished"
             request_id = getattr(e, "request_id", None)
             raise LiumRentOutcomeUnknownError(
-                f"The move of pod {pod.id} could not be confirmed ({type(e).__name__}: {e}); a new pod may be running on "
+                f"The move of pod {pod.id} could not be confirmed ({reason}); a new pod may be running on "
                 f"machine {target['executor_id']} and the old one may still be billed",
                 executor_id=target["executor_id"],
                 code="rent_outcome_unknown",
