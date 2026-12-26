@@ -126,6 +126,20 @@ def test_request_command_auto_rent_names_the_missing_flags(monkeypatch):
     assert sent == []
 
 
+def test_request_command_auto_rent_without_hours_runs_until_deleted(monkeypatch):
+    from types import SimpleNamespace
+
+    sent = []
+    _lium(monkeypatch, sent)
+    monkeypatch.setattr(Lium, "config", SimpleNamespace(ssh_public_keys=["ssh-ed25519 AAAA me"]), raising=False)
+
+    result = CliRunner().invoke(cli, ["request", "B300", "-n", "8", "--auto-rent", "--max-price", "6.5"])
+
+    assert result.exit_code == 0, result.output
+    assert "bills until you delete it" in " ".join(result.output.split())
+    assert sent[0][2]["hours"] is None and sent[0][2]["auto_rent"] is True
+
+
 def test_request_machine_auto_rent_without_a_template_leaves_the_choice_to_the_server(monkeypatch):
     from types import SimpleNamespace
 

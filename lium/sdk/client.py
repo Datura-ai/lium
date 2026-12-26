@@ -3776,9 +3776,9 @@ class Lium:
         A short type that covers several catalog names asks for all of them, with ``auto_rent`` up to five.
 
         With ``auto_rent`` the server rents the cheapest matching node itself, once one lists at or below
-        ``max_price_per_gpu_hour`` within ``start_after``..``start_before`` (UTC), for ``hours``, with the
-        template (ID, HUID or name; default: the server picks one for the node's GPU and driver) and SSH
-        keys given (default: the configured keys). A node where your rental failed to start in the last
+        ``max_price_per_gpu_hour`` within ``start_after``..``start_before`` (UTC), for ``hours`` (default: until the
+        pod is deleted or the balance runs out), with the template (ID, HUID or name; default: the server picks
+        one for the node's GPU and driver) and SSH keys given (default: the configured keys). A node where your rental failed to start in the last
         24 hours comes last. It needs ``count``, a paid top-up on the account, the personal workspace and,
         through an API key, the ``rent`` scope.
 

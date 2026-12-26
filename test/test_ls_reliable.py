@@ -136,8 +136,8 @@ def test_nvlink_and_reliable_no_match_names_both_filters(monkeypatch):
 
 
 @pytest.mark.parametrize("args, order", [
-    (["--gpu", "H200"], "lium request H200 -n 1 --auto-rent --max-price <USD per GPU-hour> --hours <hours>"),
-    (["--gpu", "H200", "--count", "8"], "lium request H200 -n 8 --auto-rent --max-price <USD per GPU-hour> --hours <hours>"),
+    (["--gpu", "H200"], "lium request H200 -n 1 --auto-rent --max-price <USD per GPU-hour> [--hours <hours>]"),
+    (["--gpu", "H200", "--count", "8"], "lium request H200 -n 8 --auto-rent --max-price <USD per GPU-hour> [--hours <hours>]"),
     (["--gpu", "H200", "--count", "8", "--min-cpus", "64"], None),  # the order knows no such filter
     (["--gpu", "H200", "--tier", "secure"], None),
 ])

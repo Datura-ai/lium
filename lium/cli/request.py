@@ -23,7 +23,7 @@ UTC_TIME = click.DateTime(formats=["%Y-%m-%d", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M
 )
 @click.option("--auto-rent", is_flag=True, help="Rent a matching node as soon as one lists, cheapest first.")
 @click.option("--max-price", type=float, default=None, help="Auto-rent: highest USD per GPU-hour.")
-@click.option("--hours", type=click.IntRange(1, 720), default=None, help="Auto-rent: how long the pod runs.")
+@click.option("--hours", type=click.IntRange(1, 720), default=None, help="Auto-rent: stop the pod after this many hours (default: it runs until you delete it).")
 @click.option("--template", "-t", "template", default=None, help="Auto-rent: template ID, HUID or name (default: one that fits the node).")
 @click.option("--start-after", type=UTC_TIME, default=None, help="Earliest start, UTC (YYYY-MM-DD[THH:MM]).")
 @click.option("--start-before", type=UTC_TIME, default=None, help="Latest start, a future UTC time (YYYY-MM-DD[THH:MM]).")
@@ -39,8 +39,10 @@ def request_command(gpu: str, count, tier, auto_rent, max_price, hours, template
     With --auto-rent, Lium rents the cheapest node that matches within the
     window at or below --max-price, for --hours, with your configured SSH keys.
     A node where your rental failed to start in the last 24 hours comes last.
-    It needs --count, --max-price, --hours and a paid top-up. Without -t, Lium
-    picks a template that fits the node's GPU and driver.
+    It needs --count, --max-price and a paid top-up. With --hours, your balance
+    must cover the whole run. Without it, one hour is enough, and the pod runs
+    until you delete it or your balance runs out. Without -t, Lium picks a
+    template that fits the node's GPU and driver.
 
     \b
     Examples:
@@ -50,7 +52,7 @@ def request_command(gpu: str, count, tier, auto_rent, max_price, hours, template
       lium request B300 -n 8 --tier secure --auto-rent --max-price 8.5 --hours 24
     """
     if auto_rent:
-        missing = [flag for flag, value in (("--count", count), ("--max-price", max_price), ("--hours", hours)) if not value]
+        missing = [flag for flag, value in (("--count", count), ("--max-price", max_price)) if not value]
         if missing:
             raise click.UsageError(f"--auto-rent needs {', '.join(missing)}")
     answer = Lium().request_machine(
@@ -68,3 +70,5 @@ def request_command(gpu: str, count, tier, auto_rent, max_price, hours, template
         click.echo(json.dumps(answer, sort_keys=True))
         return
     ui.success(answer.get("confirmation") or f"Request sent to {answer.get('provider_notified_count') or 0} providers.")
+    if auto_rent and not hours:
+        ui.info("No --hours given: once it starts, the pod bills until you delete it or your balance runs out.")

@@ -86,7 +86,7 @@ def sold_out_tip(gpu: str, count: Optional[int], other_filters: bool = False) ->
         return f"Ask providers for it: {request}" + (f" -n {count}" if count else "")
     return (
         f"To start one by itself as soon as it is free: {request} -n {count or 1} "
-        "--auto-rent --max-price <USD per GPU-hour> --hours <hours>"
+        "--auto-rent --max-price <USD per GPU-hour> [--hours <hours>]"
     )
 
 
