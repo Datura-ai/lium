@@ -75,7 +75,7 @@ def test_finished_docker_storage_is_left_alone(monkeypatch, command, root, optio
         mount["options"] = options if args[-1] == root else "rw,prjquota"
         return CommandResult(args, json.dumps({"filesystems": [mount]}), "", 0)
 
-    def plan(*_):
+    def plan(*_, **__):
         raise RuntimeError("planned a new disk")
 
     monkeypatch.setattr(gpu_splitting, "timed_step_status", _no_spinner)
