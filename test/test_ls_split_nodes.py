@@ -1,4 +1,4 @@
-"""`lium ls --count N` with no exact match names the larger nodes that rent N, always with `-c N`."""
+"""`lium ls --count N` lists every node that rents N, and `lium up` on a listed one rents N, never the whole node."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _use_api(monkeypatch, rows: list[dict]) -> Lium:
     client._request = request  # type: ignore[method-assign]
     client.workspaces = SimpleNamespace(current=lambda: None)
     monkeypatch.setattr(ls_command_module, "browsing_client", lambda _: (client, False))
-    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors: None)
+    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors, count=None: None)
     return client
 
 
@@ -54,30 +54,23 @@ def test_include_split_adds_only_nodes_that_rent_the_count(monkeypatch):
     assert [e.id for e in client.ls(gpu_count=1, include_split=True)] == [SPLITS, ONE_FREE]
 
 
-def test_table_prints_the_rent_command_with_the_count(monkeypatch):
-    split = _use_api(monkeypatch, _split_rows()).ls(gpu_count=1, include_split=True)[0]
-
-    result = CliRunner().invoke(cli, ["ls", "--count", "1"])
-
-    assert result.exit_code == 0, result.output
-    assert f"lium up {SPLITS} -c 1  # {split.huid}, 7/8×H100, $2.00/h, secure, United States" in result.output
-    assert result.output.count("lium up ") == 1
-
-
-def test_json_stays_empty_so_a_script_cannot_rent_the_whole_node(monkeypatch):
-    _use_api(monkeypatch, _split_rows())
-
-    result = CliRunner().invoke(cli, ["ls", "--count", "1", "--format", "json"])
-
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout) == []
-    assert "-c 1" in result.stderr
-
-
-def test_an_exact_match_is_listed_as_before(monkeypatch):
+def test_count_lists_larger_nodes_with_the_price_of_the_count(monkeypatch):
     _use_api(monkeypatch, [*_split_rows(), _row(ONE_FREE, 1, None)])
 
     result = CliRunner().invoke(cli, ["ls", "--count", "1", "--format", "json"])
 
-    assert [node["id"] for node in json.loads(result.stdout)] == [ONE_FREE]
-    assert "larger nodes" not in result.stderr
+    rows = {row["id"]: row["price_per_hour_for_count"] for row in json.loads(result.stdout)}
+    assert rows == {SPLITS: 2.0, ONE_FREE: 2.0}
+
+
+def test_up_on_a_listed_node_rents_the_listed_count(monkeypatch, tmp_path):
+    from lium.cli import utils
+    from lium.cli.settings import config
+
+    monkeypatch.setattr(config, "config_dir", tmp_path)
+    node = _use_api(monkeypatch, _split_rows()).ls(gpu_count=1, include_split=True)[0]
+
+    utils.store_executor_selection([node], 1)
+    assert [utils.last_listed_count(name) for name in (SPLITS, node.huid, "1", "another-node")] == [1, 1, 1, None]
+    utils.store_executor_selection([node])  # a later `ls` without --count
+    assert utils.last_listed_count(SPLITS) is None

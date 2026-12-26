@@ -248,7 +248,7 @@ def test_cheapest_sort_survives_the_whole_ls_command(monkeypatch, sort_by):
             return [expensive_but_starred, cheap]
 
     monkeypatch.setattr(ls_command_module, "Lium", _FakeLsLium)
-    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors: None)
+    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors, count=None: None)
 
     result = CliRunner().invoke(cli, ["ls", "--sort", sort_by, "--format", "json"])
 
@@ -269,7 +269,7 @@ def test_default_ls_ordering_puts_the_cheapest_node_first(monkeypatch):
             return [cheap, expensive_but_starred]
 
     monkeypatch.setattr(ls_command_module, "Lium", _FakeLsLium)
-    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors: None)
+    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors, count=None: None)
 
     result = CliRunner().invoke(cli, ["ls", "--format", "json"])
 

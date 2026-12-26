@@ -839,12 +839,13 @@ def calculate_pareto_frontier(executors: List[ExecutorInfo]) -> List[bool]:
     return is_pareto
 
 
-def store_executor_selection(executors: List[ExecutorInfo]) -> None:
-    """Store the last executor selection for index-based selection."""
+def store_executor_selection(executors: List[ExecutorInfo], count: Optional[int] = None) -> None:
+    """Store the last executor selection for index-based selection; ``count`` is the N of `lium ls --count N`."""
     from lium.cli.settings import config
     
     selection_data = {
         'timestamp': datetime.now().isoformat(),
+        'count': count,
         'executors': []
     }
     
@@ -992,6 +993,13 @@ def parse_volume_spec(volume_spec: str) -> Tuple[Optional[str], Optional[Dict[st
 
     # Unknown format
     return None, None, f"Invalid volume format: '{spec}'. Use 'id:<HUID>' or 'new:name=<NAME>[,desc=<DESC>]'"
+
+
+def last_listed_count(node: str) -> Optional[int]:
+    """The N of the last `lium ls --count N` when it listed ``node`` (row number, id or HUID), else None."""
+    last = get_last_executor_selection() or {}
+    listed = node.isdigit() or any(node in (e.get('id'), e.get('huid')) for e in last.get('executors', []))
+    return last.get('count') if listed else None
 
 
 def resolve_executor_indices(indices: List[str]) -> Tuple[List[str], Optional[str]]:

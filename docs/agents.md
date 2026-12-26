@@ -5,7 +5,7 @@ One page for an LLM agent (or any unattended script) that has to rent a GPU pod,
 The rules of the road:
 
 1. **Authenticate from the environment.** `LIUM_API_KEY` wins over `~/.lium/config.ini`. Never run `lium init` from an agent.
-2. **Ask for JSON.** `--format json` on `ls`/`ps`, `--json` on `exec`/`describe`/`balance`: the result is on stdout and the exit code says whether it worked. On any of them a runtime error is one JSON object on stderr, the last line of stderr under `--wait` (`LIUM_OUTPUT=json` switches that on for every renter command); `lium provider` prints its error envelope on stdout under `--json` or `LIUM_OUTPUT=json` (§7). A usage error is click's plain text with exit 2 (§2).
+2. **Ask for JSON.** `--format json` on `ls`/`ps`, `--json` on `exec`/`describe`/`balance`: the result is on stdout and the exit code says whether it worked. On any of them a runtime error is one JSON object, the last line of stderr (`up` and `--wait` write progress above it: `2>err; tail -n 1 err | jq .error.code`) (`LIUM_OUTPUT=json` switches that on for every renter command); `lium provider` prints its error envelope on stdout under `--json` or `LIUM_OUTPUT=json` (§7). A usage error is click's plain text with exit 2 (§2).
 3. **Never let a command wait for a human.** Pass `--yes` to anything that would confirm (`up`, `rm`, `reset-gpu`); `reboot` and `gpu-clocks` never ask.
 4. **Always give a pod a lifetime** (`--ttl`) and always remove it when finished, including on failure.
 
@@ -48,7 +48,7 @@ SSH: the CLI and SDK use `LIUM_SSH_KEY_PATH` if set, else `[ssh] key_path` in `~
 
 Success: the JSON result is on **stdout**, exit code 0.
 
-Failure on a renter command that takes `--json` (`up`, `exec`, `describe`, `balance`, `request`, `whoami`, `audit`, `cp`, `init`; `fund`, `gpu-clocks`, `reset-gpu`, `signup`, `topup currencies`, `topup create`, `topup link`, `topup wait`, `topup card`, `transfer`, `keys create`, `keys list`, `keys show`, `keys scopes`, `keys budget`, `workspaces list` and `workspaces members` too): stdout is empty, the error is one JSON object on **stderr**, the exit code is non-zero. Under `--wait` (`topup link`, `topup create`, `topup card`) stderr may first carry the progress line (`"event": "handoff"`, `"invoice_created"` or `"charged"`, once the page, invoice or charge exists); the error object is always the **last line**: parse the last line of stderr, not the whole stream. After a card charge that timed out (`credit_not_seen`, exit 6, `data.charged: true`) the card was charged: do not run the charge again, keep waiting with `lium topup wait --above <data.balance_before>`. A repeat of `topup card` must carry that last line's `data.idempotency_key` and the same amount (`data.amount_usd`) within 24 h; the same key with a different amount is a new charge:
+Failure on a renter command that takes `--json` (`up`, `exec`, `describe`, `balance`, `request`, `whoami`, `audit`, `cp`, `init`; `fund`, `gpu-clocks`, `reset-gpu`, `signup`, `topup currencies`, `topup create`, `topup link`, `topup wait`, `topup card`, `transfer`, `keys create`, `keys list`, `keys show`, `keys scopes`, `keys budget`, `workspaces list` and `workspaces members` too): stdout is empty, the error is one JSON object on **stderr**, the exit code is non-zero. `up` first writes its progress lines to stderr, and under `--wait` (`topup link`, `topup create`, `topup card`) stderr may first carry the progress line (`"event": "handoff"`, `"invoice_created"` or `"charged"`, once the page, invoice or charge exists); the error object is always the **last line**: parse the last line of stderr, not the whole stream. After a card charge that timed out (`credit_not_seen`, exit 6, `data.charged: true`) the card was charged: do not run the charge again, keep waiting with `lium topup wait --above <data.balance_before>`. A repeat of `topup card` must carry that last line's `data.idempotency_key` and the same amount (`data.amount_usd`) within 24 h; the same key with a different amount is a new charge:
 
 ```json
 {"ok": false, "error": {"code": "pod_not_found", "message": "No pods match targets: train-1", "hint": "Run 'lium ps' to list pods; a name, huid, id or 1-based index is accepted", "exit_code": 5}}
@@ -84,7 +84,7 @@ if ! out=$(lium exec "$POD" --json "nvidia-smi -L" 2>err.json); then
     jq -r '.results[] | "\(.pod): exit \(.exit_code): \(.stderr)"' <<<"$out"
   else
     # the CLI itself failed (no such pod, the API refused): stdout is empty, the error is in err.json
-    code=$(jq -r .error.code err.json)
+    code=$(tail -n 1 err.json | jq -r .error.code)
   fi
   ...
 fi
@@ -103,7 +103,7 @@ fi
 lium ls --gpu H100 --count 1 --format json | jq -r '.[0].id'
 ```
 
-`ls` output is sorted cheapest $/GPU·h first, unpriced nodes last (the same order as the table; `--sort` picks another key), so `.[0]` is the cheapest matching node and `is_pareto: true` marks the nodes the table stars; each entry carries `id`, `huid`, `gpu_type`, `gpu_count`, `price_per_hour`, `vram_gb`, `disk_gb`, `max_cuda_version`, `country`. Index numbers (`1`, `2`) refer to the *last* `lium ls` run in this shell's config directory; a fresh agent should use the `id` (two nodes can share a `huid`). `--count N` lists only nodes with exactly N GPUs free: when there are none, stdout is `[]` and stderr carries a ready `lium up <id> -c N` line for each larger node that rents N. `lium up --gpu H100 -c 1` picks from both kinds itself.
+`ls` output is sorted cheapest $/GPU·h first, unpriced nodes last (the same order as the table; `--sort` picks another key), so `.[0]` is the cheapest matching node and `is_pareto: true` marks the nodes the table stars; each entry carries `id`, `huid`, `gpu_type`, `gpu_count`, `price_per_hour`, `vram_gb`, `disk_gb`, `max_cuda_version`, `country`. Index numbers (`1`, `2`) refer to the *last* `lium ls` run in this shell's config directory; a fresh agent should use the `id` (two nodes can share a `huid`). `--count N` lists every node that rents N GPUs, larger ones included, with `price_per_hour_for_count` for those N; `lium up <id>` on a node from that listing rents N. `lium up --gpu H100 -c 1` picks one itself.
 
 ### Rent it
 
@@ -113,7 +113,7 @@ lium ls --gpu H100 --count 1 --format json | jq -r '.[0].id'
 POD=$(lium up "$NODE" -c 1 --ttl 4h --yes --json | jq -r '.pod.huid')
 ```
 
-Without `-c` the rent takes, and bills, every GPU free on the node. `--yes` skips the price confirmation (behind a pipe it cannot be asked, and `up` fails with `confirmation_required` before renting), `--json` implies `--no-ssh`, `--ttl` is the safety net. `up` waits until SSH is reachable before printing. When `up` fails after the rent landed (`pod_not_ready`, `api_timeout`, …), the envelope's `data.pod_id` / `data.pod_name` name the pod that bills: `lium rm` it, do not run `up` again. Check the GPU count yourself before spending on the job:
+Without `-c` the rent takes the N of the last `lium ls --count N` that listed the node, else it takes, and bills, every GPU free on it. `--yes` skips the price confirmation (behind a pipe it cannot be asked, and `up` fails with `confirmation_required` before renting), `--json` implies `--no-ssh`, `--ttl` is the safety net. `up` waits until SSH is reachable before printing. When `up` fails after the rent landed (`pod_not_ready`, `api_timeout`, …), the envelope's `data.pod_id` / `data.pod_name` name the pod that bills: `lium ps <pod_name>` shows when it is RUNNING, `lium rm` removes it, do not run `up` again. Check the GPU count yourself before spending on the job:
 
 ```bash
 lium exec "$POD" --json "nvidia-smi -L | wc -l"    # must equal gpu_count from `lium ps --format json`

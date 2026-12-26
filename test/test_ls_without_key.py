@@ -37,7 +37,7 @@ def test_ls_without_key_lists_nodes_and_says_how_to_rent(monkeypatch, error, env
             return [NODE]
 
     monkeypatch.setattr(ls_module, "Lium", KeylessLium)
-    monkeypatch.setattr(ls_module, "store_executor_selection", lambda executors: None)
+    monkeypatch.setattr(ls_module, "store_executor_selection", lambda executors, count=None: None)
 
     result = CliRunner().invoke(cli, ["ls"], env={"COLUMNS": "400", **env})
 

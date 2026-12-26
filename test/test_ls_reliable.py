@@ -79,7 +79,7 @@ def _run_ls(monkeypatch, fleet: list[ExecutorInfo], *args: str):
             return result
 
     monkeypatch.setattr(ls_command_module, "Lium", _FakeLium)
-    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors: None)
+    monkeypatch.setattr(ls_command_module, "store_executor_selection", lambda executors, count=None: None)
     return CliRunner().invoke(cli, ["ls", *args]), _FakeLium
 
 
