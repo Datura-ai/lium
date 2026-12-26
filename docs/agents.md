@@ -60,7 +60,7 @@ All four keys are always there: `error.hint` is the next command or option to tr
 
 A usage error on any command — an unknown option, a missing argument — is click's plain-text `Usage: … Error: No such option '--bogus'` on stderr with exit 2, not the envelope: read exit 2 with non-JSON stderr as "fix the invocation".
 
-Failure on `ls --format json` / `ps --format json`: the same envelope on **stderr**, stdout empty — `lium ps no-such-pod --format json` exits 5 with `{"ok": false, "error": {"code": "pod_not_found", …}}` on stderr. `LIUM_OUTPUT=json` in the environment turns the envelope on for every renter command's failures, flag or no flag; success output stays JSON only where `--format json`/`--json` asks for it. `lium provider` is the exception: there `LIUM_OUTPUT=json` acts like `--json`, success output is JSON too and the error envelope is on stdout (§7).
+Failure on `ls --format json` / `ps --format json`: the same envelope on **stderr**, stdout empty — `lium ps no-such-pod --format json` exits 5 with `{"ok": false, "error": {"code": "pod_not_found", …}}` on stderr. `LIUM_OUTPUT=json` in the environment turns the envelope on for every renter command's failures, flag or no flag; success output stays JSON only where `--format json`/`--json` asks for it. `lium provider` is the exception: there `LIUM_OUTPUT=json` acts like `--json`, success output is JSON too and the error envelope is on stdout (§7). For `lium move`, `LIUM_OUTPUT=json` also selects JSON on success; failures go to stderr.
 
 Exit codes:
 

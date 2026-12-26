@@ -3027,7 +3027,7 @@ class Lium:
         }
         try:
             # one call rents the new pod and deletes the old one, which can take longer than the 30 s default
-            created = self._request("POST", f"/pods/{pod.id}/move", json=payload, timeout=120).json()
+            created = self._request("POST", f"/pods/{pod.id}/move", json=payload, retry=False, timeout=120).json()
         except (requests.RequestException, LiumServerError) as e:
             request_id = getattr(e, "request_id", None)
             raise LiumRentOutcomeUnknownError(

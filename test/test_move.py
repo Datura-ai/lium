@@ -8,7 +8,7 @@ from click.testing import CliRunner
 
 from lium.cli.cli import cli
 from lium.cli.utils import EXIT_CONFIGURATION_ERROR, EXIT_GENERAL_ERROR
-from lium.sdk import Config, Lium, LiumError, LiumRentOutcomeUnknownError, LiumServerError
+from lium.sdk import Config, Lium, LiumError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError
 from lium.sdk import client as client_module
 
 POD = {
@@ -86,6 +86,15 @@ def test_a_move_without_an_answer_is_sent_once_and_goes_to_support(api, lost, su
     assert len(api.sent) == 1
     assert failed.value.code == "rent_outcome_unknown" and failed.value.executor_id == "node-a"
     assert "Remove no pod and do not move it again" in failed.value.hint and failed.value.hint.endswith(support)
+
+
+def test_a_rate_limited_move_is_a_refusal_and_is_not_sent_again(api):
+    api.answers = [LiumRateLimitError("Rate limit exceeded"), LiumServerError("bad gateway")]
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    with pytest.raises(LiumRateLimitError):
+        lium.move(pod)
+    assert len(api.sent) == 1
 
 
 def test_a_move_takes_only_a_listed_machine_also_with_a_full_id_and_a_price(api):

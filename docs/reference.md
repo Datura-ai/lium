@@ -640,10 +640,11 @@ for pod in lium.ps():
 Then move the pod you chose:
 
 ```python
-new = lium.move(lium.pod_by_name("<pod id>"))   # cheapest machine, latest backup, old pod deleted
+old = lium.pod_by_name("<pod id>")
+new = lium.move(old)   # cheapest machine, latest backup, old pod deleted
 ```
 
-The old pod is deleted as soon as the new one is rented, before the files are restored. If the new pod does not start or the restore fails, the files are only in the backup: restore it again before its retention ends (`lium.restore`; the ID is `backup_id` in `lium.restore_logs`), or write to support@lium.io. Files changed after the last backup are lost, a pod without a backup needs `allow_empty=True`, and moving ends any reserved term on the pod and may forfeit its deposit.
+The old pod is deleted as soon as the new one is rented, before the files are restored. If the new pod does not start or the restore fails, the files are only in the backup: restore it again before its retention ends (`lium.restore`; the ID is `backup_id` in `lium.restore_logs(new)`), or write to support@lium.io. If the new pod was removed, `lium.backup_logs(old)` still lists the old pod's backups; restore one to a working pod. Files changed after the last backup are lost, a pod without a backup needs `allow_empty=True`, and moving ends any reserved term on the pod and may forfeit its deposit.
 
 The new pod has a new id and SSH address: `lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. `lium.move_targets(pod)` lists the machines and prices without changing anything.
 
