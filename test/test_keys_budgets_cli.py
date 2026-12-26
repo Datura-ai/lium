@@ -1239,9 +1239,20 @@ def test_a_403_naming_the_missing_scope_is_a_scope_error():
     tagged = permission_error(
         "API key 'agent-1' does not have the 'read' scope",
         code="forbidden",
+        hint="Check the account.",
         request_id="r2",
     )
-    assert isinstance(tagged, LiumScopeError) and tagged.code == "missing_scope"
+    assert isinstance(tagged, LiumScopeError) and tagged.code == "missing_scope" and tagged.hint is None
+
+
+def test_a_pod_visibility_refusal_keeps_the_servers_hint():
+    """`missing_scope` without a scope in the message: the key's pod visibility refused, and no added scope helps."""
+    error = permission_error(
+        "API key 'agent-1' pod visibility is 'own'", code="missing_scope", hint="Make a key with --pod-visibility account."
+    )
+
+    assert isinstance(error, LiumScopeError) and error.scope is None
+    assert error.hint == "Make a key with --pod-visibility account."
 
 
 def test_other_403s_are_still_plain_permission_errors():
