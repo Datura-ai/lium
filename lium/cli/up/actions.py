@@ -5,6 +5,7 @@ import time
 from lium.cli.actions import ActionResult
 from lium.sdk import ExecutorInfo, Template, PodInfo, Lium, LiumError, LiumRateLimitError
 from lium.sdk.client import RENT_BY_SPEC
+from lium.sdk.models import SPOT_OFFER_SUFFIX
 from lium.sdk.client import paramiko  # the lazy stand-in (DAH-3053): `paramiko.SSHException` below resolves when the except runs, not at import
 from lium.cli.utils import (
     _api_error_data,
@@ -269,7 +270,7 @@ class RentPodAction:
         requested_gpu_count: Optional[int] = ctx.get("gpu_count")
 
         if not name:
-            name = executor.huid
+            name = executor.huid.removesuffix(SPOT_OFFER_SUFFIX)
 
         rental = dict(
             name=name,

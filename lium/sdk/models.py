@@ -1,8 +1,12 @@
 """Datamodels used across the Lium SDK."""
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 import re
 from typing import Any, Dict, List, Optional
+
+
+# ends the id and HUID of a Secure node's Spot offer: `lium up <id>:spot` rents the node as Spot, `<id>` as Secure
+SPOT_OFFER_SUFFIX = ":spot"
 
 
 class _Serializable:
@@ -105,6 +109,27 @@ class ExecutorInfo(_Serializable):
     # for its first ``intro_hours`` hours, then ``price_per_gpu``. None = the node has no intro price.
     intro_price_per_gpu: Optional[float] = None
     intro_hours: Optional[int] = None
+    # A Secure node its provider also offers as Spot: the Spot price (USD per GPU-hour) and the GPUs free to a Spot
+    # rent, which unlike a Secure rent ends no other rental. None = no Spot offer. See :meth:`spot_offer`.
+    spot_price_per_gpu: Optional[float] = None
+    spot_available_gpu_count: Optional[int] = None
+
+    def spot_offer(self) -> Optional["ExecutorInfo"]:
+        """This Secure node as its provider's Spot offer: tier ``spot``, the Spot price, and an ``id`` ending in
+        ``:spot``, which :meth:`Lium.up` rents as Spot. None without an offer or with no GPU free for it."""
+        if self.tier != "secure" or not self.spot_price_per_gpu or not self.spot_available_gpu_count:
+            return None
+        return replace(
+            self,
+            id=self.id + SPOT_OFFER_SUFFIX,
+            huid=self.huid + SPOT_OFFER_SUFFIX,
+            tier="spot",
+            price_per_gpu=self.spot_price_per_gpu,
+            price_per_hour=self.spot_price_per_gpu * self.gpu_count,
+            available_gpu_count=self.spot_available_gpu_count,
+            intro_price_per_gpu=None,  # the intro price is for a Secure rent
+            intro_hours=None,
+        )
 
     @property
     def notice_warning(self) -> Optional[str]:
