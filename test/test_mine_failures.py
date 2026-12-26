@@ -8,6 +8,7 @@
   advertises `SSH_PUBLIC_PORT or SSH_PORT`, so validators were sent to a port nothing listens on.
 """
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -355,11 +356,56 @@ def test_the_storage_question_needs_a_yes_and_goes_on_without_an_answer(monkeypa
     assert "[y/N]" in capsys.readouterr().out
 
 
+def test_an_enter_typed_before_the_storage_question_does_not_answer_it(monkeypatch):
+    keyboard, terminal = os.openpty()
+    os.write(keyboard, b"\n")
+    monkeypatch.setattr(mine, "_STORAGE_QUESTION_SECS", 5)
+    monkeypatch.setattr(mine.console, "info", lambda text: os.write(keyboard, b"y\n"))
+    with os.fdopen(terminal) as stdin:
+        monkeypatch.setattr("sys.stdin", stdin)
+        assert mine._says_yes_in_time("Set it up now?") is True
+    os.close(keyboard)
+
+
 def test_the_storage_step_alone_installs_nothing_else(monkeypatch):
     calls = _storage_host(monkeypatch)
     monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: pytest.fail("installed"))
     result = CliRunner().invoke(mine.mine_command, ["--storage-step", "--dir", "/srv/node", "--storage", "/dev/sdb"])
     assert result.exit_code == 0 and calls == [("plan", "/dev/sdb"), ("execute", "plan")]
+
+
+@pytest.mark.parametrize("error,code", [
+    (OSError("No space left on device"), mine._STORAGE_STEP_FAILED),
+    (KeyboardInterrupt(), mine._STORAGE_STEP_STOPPED),
+])
+def test_a_storage_step_that_fails_or_is_stopped_has_its_own_exit_code(monkeypatch, error, code):
+    _storage_host(monkeypatch, execute_error=error)
+    result = CliRunner().invoke(mine.mine_command, ["--storage-step", "--storage", "/dev/sdb"])
+    assert result.exit_code == code
+    assert str(error) in result.output
+
+
+@pytest.mark.parametrize("code", [mine._STORAGE_STEP_STOPPED, -signal.SIGINT])
+def test_ctrl_c_in_the_sudo_storage_step_stops_the_install(monkeypatch, code):
+    _storage_host(monkeypatch, root=False)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr("subprocess.run", lambda argv, **kw: SimpleNamespace(returncode=code))
+    with pytest.raises(KeyboardInterrupt):
+        mine._setup_docker_storage()
+
+
+@pytest.mark.parametrize("code,said,unsaid", [
+    (0, "", "Docker storage"),
+    (1, "sudo did not start it", "did not finish"),
+    (mine._STORAGE_STEP_FAILED, "did not finish", "needs root"),
+])
+def test_only_a_refusing_sudo_is_reported_as_missing_root(monkeypatch, capsys, code, said, unsaid):
+    _storage_host(monkeypatch, root=False)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr("subprocess.run", lambda argv, **kw: SimpleNamespace(returncode=code))
+    mine._setup_docker_storage()
+    out = " ".join(capsys.readouterr().out.split())
+    assert said in out and unsaid not in out
 
 
 @pytest.mark.parametrize("choice", [None, "file"])

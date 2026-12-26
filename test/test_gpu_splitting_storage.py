@@ -461,6 +461,24 @@ def test_every_disk_under_an_mdraid_root_is_protected():
     assert verdicts["/dev/sdc"] == "blank_whole_disk"
 
 
+def test_a_usb_disk_that_reports_itself_as_fixed_is_no_spare_disk(monkeypatch):
+    monkeypatch.setattr(storage, "_device_node_exists", lambda device: True)
+    usb = {"rm": False, "tran": "usb"}
+    runner = _lsblk([
+        _dev("nvme1n1", "disk"),
+        {**_dev("sda", "disk"), **usb},
+        {**_dev("sdb", "disk", [_dev("sdb1", "part", pkname="sdb")]), **usb},
+    ])
+    devices = storage.load_block_devices(runner)
+    root = MountInfo(target="/", source="/dev/vda1", fstype="ext4", options=["rw"])
+
+    rows = {row.path: row for row in storage.evaluate_candidates(runner, devices, root, root)}
+
+    assert [path for path, row in rows.items() if row.allowed] == ["/dev/nvme1n1"]
+    assert rows["/dev/sda"].details == rows["/dev/sdb1"].details == "attached over usb, not a local disk"
+    assert auto_select_target(runner, devices, root, root).resolved_target == "/dev/nvme1n1"
+
+
 def test_a_disk_with_a_mounted_partition_is_never_offered_for_a_new_partition():
     runner = _lsblk([
         _dev("nvme0n1", "disk", [_dev("nvme0n1p1", "part", mount="/", pkname="nvme0n1")]),

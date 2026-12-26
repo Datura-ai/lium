@@ -334,13 +334,18 @@ def _docker_storage_limited() -> bool:
 
 
 _STORAGE_QUESTION_SECS = 5 * 60
+_STORAGE_STEP_FAILED = 70   # the root process's own failure: sudo exits 1 when it refuses
+_STORAGE_STEP_STOPPED = 130   # Ctrl+C there: under sudo's use_pty only the root process gets it
 
 
 def _says_yes_in_time(question: str) -> bool:
     """False too when nobody answers: a person who pasted the portal's command may have walked away."""
     import select
     import sys
+    import termios
 
+    if sys.stdin.isatty():
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)   # an Enter typed during the install steps is not an answer
     console.info(f"{question} \\[y/N] (without an answer the install goes on in {_STORAGE_QUESTION_SECS // 60} min)")
     if not select.select([sys.stdin], [], [], _STORAGE_QUESTION_SECS)[0]:
         return False
@@ -398,8 +403,13 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
         lium = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(sys.argv[0])]
         argv = ["sudo", *lium, "mine", "--storage-step"]
         argv += (["--dir", str(mine_dir)] if mine_dir else []) + (["--storage", choice] if choice else [])
-        if not _exists("sudo") or subprocess.run(argv, env=_subprocess_env()).returncode != 0:
-            console.warning(f"Docker storage was not set up: that needs root.\n{manual}")
+        code = subprocess.run(argv, env=_subprocess_env()).returncode if _exists("sudo") else 1
+        if code in (_STORAGE_STEP_STOPPED, -signal.SIGINT):
+            raise KeyboardInterrupt
+        if code == 1:
+            console.warning(f"Docker storage was not set up: that needs root, and sudo did not start it.\n{manual}")
+        elif code:
+            console.warning(f"Docker storage setup did not finish, see the message above.\n{manual}")
         return
     try:
         preflight = _preflight()
@@ -1519,7 +1529,12 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         click.echo(ctx.get_help())
         raise SystemExit(0)   # not ctx.exit(): handle_errors would report click's Exit as an unexpected error
     if storage_step:
-        _setup_docker_storage(mine_dir=Path(dir_).absolute(), choice=storage)
+        try:
+            handle_errors(_setup_docker_storage)(mine_dir=Path(dir_).absolute(), choice=storage)
+        except SystemExit:
+            raise SystemExit(_STORAGE_STEP_FAILED)
+        except KeyboardInterrupt:
+            raise SystemExit(_STORAGE_STEP_STOPPED)
         return
     # Extra args go to the preflight image at step 6; a stray word there fails only after the install.
     # --debug is the image's one flag; every other --name takes the next word as its value.
