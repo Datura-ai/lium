@@ -1517,7 +1517,8 @@ class Lium:
         Args:
             executor_id: Target node ID string.
             name: Human-friendly pod name (defaults to ``"Your Pod"``).
-            template_id: Template ID. Defaults to the node's default template.
+            template_id: Template ID, or the name or HUID of one of your templates. Defaults to the node's
+                default template.
                 Mutually exclusive with ``image`` and ``dockerfile_content``.
             image: Docker image to run, passed to the backend whole
                 (``"repo/name:tag"``, ``"registry:5000/team/img"``,
@@ -1684,6 +1685,7 @@ class Lium:
         if not ssh_material:
             raise ValueError("No SSH keys found")
 
+        template_id = self._resolve_template_id(template_id)
         if image is not None:
             template_id = self.create_template(
                 name=f"ephemeral-{hashlib.md5(image.encode()).hexdigest()[:8]}",
@@ -2238,7 +2240,8 @@ class Lium:
             gpu_count: GPUs to rent (default 1). Server-side this also admits a split of a
                 larger node when its provider allows one; client-side it is the node's size.
             name: Pod name.
-            template_id: Template to run. Omitted: the node's recommended image.
+            template_id: Template to run: its ID, or the name or HUID of one of your templates.
+                Omitted: the node's recommended image.
                 Mutually exclusive with ``dockerfile_content``.
             dockerfile_content: Build the image from this Dockerfile instead (see :meth:`up`).
             build_context_sha256: The build context of ``dockerfile_content`` (see :meth:`up`).
@@ -2306,6 +2309,7 @@ class Lium:
             "interconnect": interconnect,
         }
         spec = {key: value for key, value in spec.items() if value is not None}
+        template_id = self._resolve_template_id(template_id)
         if enable_volume_encryption is None and (template_id is not None or dockerfile_content is not None):
             enable_volume_encryption = self._template_offers_volume_encryption(template_id)
         # with no template, None stays: _rent_on_server defaults it, up() reads the default template
@@ -3481,6 +3485,22 @@ class Lium:
             return max(runnable, key=lambda t: (cuda_of(t), torch_of(t)))
         return min(official, key=lambda t: (cuda_of(t), tuple(-v for v in torch_of(t))))
 
+    def _resolve_template_id(self, template_id: Optional[str]) -> Optional[str]:
+        """A rent takes only a template's UUID: a name or HUID is looked up as :meth:`get_template` does."""
+        if template_id is None:
+            return None
+        try:
+            uuid.UUID(str(template_id))
+            return template_id
+        except ValueError:
+            template = self.get_template(template_id)
+        if template is None:
+            raise LiumNotFoundError(
+                f"Could not look up template {template_id!r}: none of your templates has that name. "
+                "A public template is chosen by its ID ('lium templates' lists them)."
+            )
+        return template.id
+
     def _template_offers_volume_encryption(
         self, template_id: Optional[str], template: Optional[Template] = None
     ) -> bool:
@@ -4325,6 +4345,7 @@ class Lium:
         log_path: Optional[str] = None,
         output_tail_bytes: Optional[int] = None,
         max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+        on_output: Optional[Callable[[str, bytes], None]] = None,
     ) -> Dict[str, Any]:
         """Execute a shell command on a pod over SSH.
 
@@ -4364,6 +4385,8 @@ class Lium:
                 and more when a wider character such as an emoji makes the text
                 take up to 4 bytes per character. Past the limit the channel is
                 closed and :class:`OutputLimitExceeded` is raised.
+            on_output: Called with ``"stdout"`` or ``"stderr"`` and the raw bytes as they arrive,
+                from one thread per stream; it must not raise. Not used with ``output_tail_bytes``.
 
         Returns:
             Dict containing stdout, stderr, exit_code, and success flag; with
@@ -4400,7 +4423,7 @@ class Lium:
             # remote command, which then never sends the exit status waited for below.
             total, over, lock = [0], threading.Event(), threading.Lock()
 
-            def drain(read) -> bytearray:
+            def drain(read, stream) -> bytearray:
                 # ``read`` returns as soon as any bytes arrive (paramiko's ``stream.read(n)`` waits for
                 # n of them), so the limit is checked per chunk and a slow trickle cannot outrun it.
                 # One bytearray per stream, returned as is: no list of parts, no join or bytes() copy.
@@ -4417,12 +4440,14 @@ class Lium:
                             channel.close()
                             return b""
                     buf += chunk
+                    if on_output:
+                        on_output(stream, chunk)
 
             raw = hasattr(channel, "recv_stderr")
             read_out = channel.recv if raw else stdout.read
             read_err = channel.recv_stderr if raw else stderr.read
             readers = ThreadPoolExecutor(max_workers=2)
-            out, err = readers.submit(drain, read_out), readers.submit(drain, read_err)
+            out, err = readers.submit(drain, read_out, "stdout"), readers.submit(drain, read_err, "stderr")
             readers.shutdown(wait=False)
             if timeout is not None:
                 deadline = time.monotonic() + timeout

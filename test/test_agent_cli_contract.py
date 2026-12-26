@@ -9,6 +9,7 @@ cheapest node" hands back the most expensive one.
 """
 
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -76,7 +77,10 @@ class _FakeLium:
     def ps(self):
         return [_pod()]
 
-    def exec(self, pod, command=None, env=None, max_output_bytes=None):
+    def exec(self, pod, command=None, env=None, max_output_bytes=None, on_output=None):
+        for stream in ("stdout", "stderr"):
+            if on_output and self.result.get(stream):
+                on_output(stream, str(self.result[stream]).encode())
         return dict(self.result)
 
 
@@ -104,7 +108,17 @@ def test_exec_keeps_stdout_when_the_remote_command_fails(monkeypatch):
         {"success": False, "exit_code": 3, "stdout": "VISIBLE_STDOUT\n", "stderr": ""},
     )
 
-    assert "VISIBLE_STDOUT" in result.output
+    assert result.output.count("VISIBLE_STDOUT") == 1  # shown while it ran, not again at the end
+
+
+def test_exec_output_whose_reader_left_does_not_stop_the_command(monkeypatch):
+    """`lium exec pod cmd | head`: head closes the pipe while the command still writes."""
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    with os.fdopen(write_end, "wb") as out:
+        monkeypatch.setattr(exec_module.click, "get_binary_stream", lambda name: out)
+        exec_module.show_output("stdout", b"late")
+        exec_module.show_output("stdout", b"later")
 
 
 def test_exec_exits_with_the_remote_exit_code(monkeypatch):
@@ -843,19 +857,49 @@ def test_a_failure_under_the_spinner_is_reported_once(monkeypatch):
     assert result.output.count("502") == 1
 
 
+class _PodWithPorts(_FakeLium):
+    def ps(self):
+        pod = _pod()
+        pod.status = "running"
+        pod.ports = {"22": 30022}
+        pod.executor = SimpleNamespace(ip="1.2.3.4")
+        return [pod]
+
+    def ssh_argv(self, pod):
+        return ["ssh", "-p", "30022", "root@1.2.3.4"]
+
+
+@pytest.mark.parametrize(("ssh_ends", "exit_code"), [(255, EXIT_SSH_ERROR), (KeyboardInterrupt(), 0)])
+def test_port_forward_reaches_an_unpublished_port_over_ssh(monkeypatch, ssh_ends, exit_code):
+    """A server on 127.0.0.1 in the pod has no public port; `ssh -L` reached it while port-forward refused."""
+    from lium.cli.port_forward import command as port_forward_module
+
+    ran = []
+
+    def fake_run(argv, **kwargs):
+        ran.append(argv)
+        if isinstance(ssh_ends, BaseException):
+            raise ssh_ends
+        return SimpleNamespace(returncode=ssh_ends)
+
+    monkeypatch.setattr(port_forward_module, "Lium", _PodWithPorts)
+    monkeypatch.setattr(port_forward_module.shutil, "which", lambda name: "/usr/bin/ssh")
+    monkeypatch.setattr(port_forward_module.subprocess, "run", fake_run)
+
+    result = CliRunner().invoke(cli, ["port-forward", "my-pod", "8000", "-l", "3000"])
+
+    assert result.exit_code == exit_code, result.output
+    [argv] = ran
+    assert argv[:4] == ["ssh", "-N", "-L", "127.0.0.1:3000:localhost:8000"]
+    assert argv[-3:] == ["-p", "30022", "root@1.2.3.4"]
+
+
 def test_port_forward_lists_the_ports_it_has_below_the_error(monkeypatch):
     """The hint explains the error, so it must not be printed above it."""
     from lium.cli.port_forward import command as port_forward_module
 
-    class _PodWithPorts(_FakeLium):
-        def ps(self):
-            pod = _pod()
-            pod.status = "running"
-            pod.ports = {"22": 30022}
-            pod.executor = SimpleNamespace(ip="1.2.3.4")
-            return [pod]
-
     monkeypatch.setattr(port_forward_module, "Lium", _PodWithPorts)
+    monkeypatch.setattr(port_forward_module.shutil, "which", lambda name: None)  # no ssh client: no tunnel
 
     result = CliRunner().invoke(cli, ["port-forward", "my-pod", "8000"])
 

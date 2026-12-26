@@ -464,6 +464,22 @@ def test_up_json_gpu_dry_run_image_refusal_names_the_image_not_gpu_supply(monkey
     assert envelope["data"] == {"request_id": "req-img"}
 
 
+@pytest.mark.parametrize(("code", "shown_code", "exit_code", "asks_providers"), [
+    ("no_executor_matches_spec", "node_selection_failed", EXIT_GENERAL_ERROR, True),
+    ("validation_error", "validation_error", EXIT_API_ERROR, False),
+    (None, "lium_error", EXIT_API_ERROR, False),  # a template name that matches nothing, before the dry run
+])
+def test_up_json_gpu_dry_run_sends_the_renter_to_providers_only_when_no_node_matched(
+        monkeypatch, code, shown_code, exit_code, asks_providers):
+    result, calls = _run_up(monkeypatch, resolve_error=LiumError("API error: refused", code=code))
+
+    assert result.exit_code == exit_code
+    assert ("rent",) not in calls
+    error = json.loads(result.stderr.strip().splitlines()[-1])["error"]
+    assert error["code"] == shown_code
+    assert ("lium request A6000" in error["message"]) is asks_providers
+
+
 def test_up_json_ttl_retry_refused_by_the_api_still_says_the_ttl_is_not_set(monkeypatch):
     """A 5xx at the `--ttl` retry took the `LiumError` branch of `_post_rent_failure`, which dropped the
     note: the text reader was told to 'Retry' and not that auto-termination is still to be scheduled."""

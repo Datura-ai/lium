@@ -20,11 +20,11 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium spend [--format json]` - Hourly burn, estimated spend per pod, balance and runway
 - `lium record <pod> [--format json]` - What a run ran on (GPU, image, driver/CUDA, interconnect) and what it cost; works after removal with the pod UUID
 - `lium quote <node> --hours N [--gpus N] [--volume-gb N] [--backup-gb N] [--format json]` - A job's compute, volume and backup cost on a node at billing's rates, before renting
-- `lium describe <POD>` - Full manifest of one pod: ports, GPU, template, billing, last lifecycle event (why it is REBOOT_FAILED/BROKEN) and the node's disk health (add `--json` for machine-readable output). A deleted pod can still be described by its id: you get the events the backend kept for it and the reason it went away.
+- `lium describe <POD>` - Full manifest of one pod: ports, SSH command, GPU, template, billing, last lifecycle event (why it is REBOOT_FAILED/BROKEN) and the node's disk health (add `--json` for machine-readable output). A deleted pod can still be described by its id: you get the events the backend kept for it and the reason it went away.
 - `lium ssh <POD>` - SSH into a pod
-- `lium exec <POD> <COMMAND>` - Execute command on pod (`--json` for stdout/stderr/exit_code; `-d/--detach` starts it in the background and returns immediately; `--max-output-bytes N` sets the output limit, default 64 MiB)
+- `lium exec <POD> <COMMAND>` - Execute command on pod and show its output as it arrives (`--json` for stdout/stderr/exit_code; `-d/--detach` starts it in the background and returns immediately; `--max-output-bytes N` sets the output limit, default 64 MiB)
 - `lium logs <POD>` - Stream a pod's container logs
-- `lium port-forward <POD> <PORT>` - Forward a local port to a pod port
+- `lium port-forward <POD> <PORT>` - Forward a local port to a pod port (a published port over plain TCP; any other, also one bound to `127.0.0.1` in the pod, over SSH)
 - `lium scp <POD> <LOCAL_FILE> [REMOTE_PATH]` - Copy files to pods (add `-d` to download from pods)
 - `lium rsync <POD> <LOCAL_DIR> [REMOTE_PATH]` - Sync directories to pods (`--bwlimit`, `--exclude`, `--delete`, `--progress`; resumes on re-run)
 - `lium cp <SRC_POD>:<PATH> <DST_POD>:<PATH>` - Copy files from one pod to another over SSH
@@ -248,7 +248,7 @@ lium exec my-pod "python train.py"
 # Start a long job in the background and return immediately (prints PID and log path)
 lium exec my-pod -d "python train.py"                      # log: /workspace/logs/exec-<timestamp>-<id>.log
 lium exec my-pod -d --log /workspace/train.log --script train.sh
-lium exec my-pod "tail -n 200 /workspace/train.log"        # exec returns output when the command exits, so read a bounded slice
+lium exec my-pod "tail -n 200 /workspace/train.log"        # a bounded slice; `tail -f` runs until Ctrl-C
 
 # Copy files to and from pods
 lium scp my-pod ./script.py                    # Copy to /root/script.py
