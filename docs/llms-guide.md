@@ -336,7 +336,7 @@ The trap removes the pod in every case. To keep a failed pod for a look, drop th
 |---|---|---|
 | 1 | general failure, or part of a batch failed | read `error.message`; the message names the failed pods |
 | 2 | bad arguments, no key, `confirmation_required`, `stale_pod_index` | fix the command |
-| 3 | API refused or failed: 401, 404, 429, 5xx | 401: `lium whoami`, fix the key. Others: wait, retry a few times. After a rent check `lium ps` first |
+| 3 | API refused or failed: 401, 404, 429, 5xx | 401: `lium whoami`, fix the key. Others: wait, retry a few times. After a rent check `lium ps` first. After `rent_outcome_unknown` from `lium move` do not retry and remove no pod: the old one may hold the only copy of the files. Write to support@lium.io with the pod's ID |
 | 4 | SSH does not answer | the pod may still boot: retry |
 | 5 | pod not found | `lium ps`; `lium describe POD_ID` for a removed pod |
 | 6 | not allowed: `insufficient_balance`, `missing_scope`, `API_KEY_BUDGET_EXCEEDED` | stop and tell the user. Never repeat a `transfer_outcome_unknown` |
