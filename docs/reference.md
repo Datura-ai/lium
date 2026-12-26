@@ -30,7 +30,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium cp <SRC_POD>:<PATH> <DST_POD>:<PATH>` - Copy files from one pod to another over SSH
 - `lium rm <POD>` - Remove/stop a pod (`--name-only` to refuse `lium ps` row numbers in scripts; `--format json` prints what was removed with its estimated spend; `--rating 1-5 --feedback "..."` rates the node in the same call)
 - `lium reboot <POD>` - Reboot a pod
-- `lium move <POD> [--to NODE] [--empty] [--yes] [--json]` - Move a pod from a dead machine to another one with the same GPUs (default: the cheapest): rents it with the same template, name and SSH keys, restores the latest backup into `<volume>/restored` and deletes the old pod. Shows the machine, both prices and the age of the backup, then asks. A pod without a backup loses its files and needs `--empty` next to `--yes`. Works only while the machine or its container runtime is down, or after a failed reboot. Moving ends any reserved term on the pod and may forfeit its deposit
+- `lium move <POD> [--to NODE] [--empty] [--yes] [--json]` - Move a pod from a dead machine to another one with the same GPUs (default: the cheapest): rents it with the same template, name and SSH keys, restores the latest backup into `<volume>/restored` and deletes the old pod. The old pod is deleted before the files are restored: if the new pod does not start or the restore fails, they are only in the backup. Shows the machine, both prices and the age of the backup, then asks. A pod without a backup loses its files and needs `--empty` next to `--yes`. Works only while the machine or its container runtime is down, or after a failed reboot. Moving ends any reserved term on the pod and may forfeit its deposit
 - `lium reset-gpu <POD> [--gpu N ...]` - Reset a pod's hung GPUs; stops the pod's processes, keeps its files; waits 1-2 min for the result
 - `lium gpu-clocks <POD> --lock MIN,MAX | --reset [--gpu N ...]` - Lock a pod's GPU core clocks to a MHz range, or reset them to the default; the pod keeps running
 - `lium audit [--pod POD] [--since 24h] [--key ID]` - Who did what to the account's pods, and when: every rent, reboot, edit and delete with the session or API key that requested it (add `--json` for machine-readable output)
@@ -643,17 +643,11 @@ Then move the pod you chose:
 new = lium.move(lium.pod_by_name("<pod id>"))   # cheapest machine, latest backup, old pod deleted
 ```
 
-Files changed after the last backup are lost, a pod without a backup needs `allow_empty=True`, and moving ends any reserved term on the pod and may forfeit its deposit.
+The old pod is deleted as soon as the new one is rented, before the files are restored. If the new pod does not start or the restore fails, the files are only in the backup: restore it again before its retention ends (`lium.restore`; the ID is `backup_id` in `lium.restore_logs`), or write to support@lium.io. Files changed after the last backup are lost, a pod without a backup needs `allow_empty=True`, and moving ends any reserved term on the pod and may forfeit its deposit.
 
 The new pod has a new id and SSH address: `lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. `lium.move_targets(pod)` lists the machines and prices without changing anything.
 
-If a move raises `LiumRentOutcomeUnknownError`, look at `lium.ps()` first. A repeat, `lium.repeat_move(pod.id, **error.payload)`, does not rent a second pod while the first new one exists, but it deletes the old pod if that is still there, whatever state the new one is in:
-
-- **The old pod is gone:** the repeat answers with the new pod.
-- **The old pod still exists and a new one is listed:** wait until the new one is `RUNNING` and its restored files are complete (`lium.restore_logs(new)`). Only then remove the old one, with the repeat or with `lium.down(old)`.
-- **Anything else**, also when no new pod is listed, or when the new pod or its restore failed: keep the old pod, do not repeat the move, and write to support@lium.io with `error.request_id`.
-
-Keep `pod.id` and `error.payload` if your script may stop.
+If a move raises `LiumRentOutcomeUnknownError`, the pod may have moved, and nothing was sent a second time. Remove no pod, do not move it again, and write to support@lium.io with the pod's ID and, if there is one, `error.request_id`.
 
 A server or a training run should outlive the call that starts it. `run_background()` starts it detached with a PID file, an exit-code file and a log on the pod (plus the process's boot id and start time in a `.id` file, so `status()` and `kill()` never take a PID reused after a pod restart for the job; a job without that file reads `gone` and is not signalled), and the returned `Job` knows how to wait for it:
 

@@ -1301,13 +1301,25 @@ def parse_targets(targets: str, all_pods: List[PodInfo], *, allow_index: Optiona
 
 
 def one_pod(target: str, all_pods: List[PodInfo], command: str) -> PodInfo:
-    """The one pod TARGET names, for a command that acts on a single pod (``reset-gpu``, ``gpu-clocks``)."""
-    selected = parse_targets(target, all_pods) if all_pods else []
-    if not selected:
+    """The one pod TARGET names, for a command that acts on a single pod (``reset-gpu``, ``gpu-clocks``, ``move``).
+
+    A full ID wins over a name; a name or huid that several pods share is refused.
+    """
+    matches = resolve_targets(target, all_pods) if all_pods else []
+    if not matches:
         raise CliFailure("pod_not_found", f"No pods match targets: {target}", EXIT_POD_NOT_FOUND)
-    if len(selected) > 1:
+    if len(matches) > 1:
         raise CliFailure("invalid_arguments", f"{command} takes one pod", EXIT_CONFIGURATION_ERROR)
-    return selected[0]
+    (match,) = matches
+    if match.via_index:
+        return match.pod
+    same = [p for p in all_pods if p.id == match.target] or [p for p in all_pods if match.target in (p.name, p.huid)]
+    if len(same) > 1:
+        raise CliFailure(
+            "invalid_arguments", f"'{match.target}' names {len(same)} pods: {', '.join(p.id for p in same)}",
+            EXIT_CONFIGURATION_ERROR, hint="Pass the full ID of the one you want",
+        )
+    return (same or [match.pod])[0]  # none for "all" on an account with one pod
 
 
 def wait_for_pod_ready(

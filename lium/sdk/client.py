@@ -2997,10 +2997,11 @@ class Lium:
         """Move a pod from a dead machine to another one with the same GPUs.
 
         Rents the machine with the pod's template, name, SSH keys and scheduled termination, restores the latest backup
-        into ``restored`` under the pod's volume, and deletes the old pod. The API allows it only while the pod's
-        machine is down (:attr:`PodInfo.node_offline`) or its container runtime is (:attr:`PodInfo.node_runtime_down`),
-        or after a failed reboot. A refused move leaves the pod as it is. Moving ends any reserved term on this pod and
-        may forfeit its deposit.
+        into ``restored`` under the pod's volume, and deletes the old pod. The old pod is deleted as soon as the new one
+        is rented, before the files are restored: if the new pod does not start or the restore fails, the files are only
+        in the backup. The API allows a move only while the pod's machine is down (:attr:`PodInfo.node_offline`) or its
+        container runtime is (:attr:`PodInfo.node_runtime_down`), or after a failed reboot. A refused move leaves the pod
+        as it is. Moving ends any reserved term on this pod and may forfeit its deposit.
 
         Args:
             pod: Pod to move.
@@ -3014,74 +3015,30 @@ class Lium:
             The new pod as :meth:`up` returns it. It is still starting: pass it to :meth:`wait_ready`.
 
         Raises:
-            LiumRentOutcomeUnknownError: no usable answer, also not to a repeat; the pod may have moved. Look at
-                :meth:`ps`, then see :meth:`repeat_move`.
+            LiumRentOutcomeUnknownError: no usable answer. The request is sent once and the pod may have moved: remove
+                no pod, do not move it again, and write to support@lium.io with the pod's ID and ``request_id``.
         """
         target = self.pick_move_target(self.move_targets(pod)["targets"], executor_id)
         price = target["price_per_gpu"] if expected_price_per_gpu_hour is None else expected_price_per_gpu_hour
-        return self.repeat_move(pod, target["executor_id"], price, allow_empty)
-
-    def repeat_move(
-        self,
-        pod: Union[PodInfo, str],
-        executor_id: str,
-        expected_price_per_gpu_hour: float,
-        allow_empty: bool = False,
-    ) -> Dict[str, Any]:
-        """Send a :meth:`move` whose outcome is unknown again, with the same values.
-
-        ``lium.repeat_move(pod.id, **error.payload)`` after a :class:`LiumRentOutcomeUnknownError`. Look at :meth:`ps`
-        first. While the old pod exists, call this only when the new one is RUNNING and its restored files are complete
-        (:meth:`restore_logs`), as before removing the old pod yourself: a repeat deletes the old pod whatever state the
-        new one is in. In any other case, also when no new pod is listed, keep the old pod and write to
-        support@lium.io.
-
-        The API moves a pod only once and answers with the pod it already rented, also when that took the last free
-        machine or the old pod is gone. Nothing here checks the machine: use :meth:`move` for a first move.
-
-        Args:
-            pod: The pod that was moved, or its full ID.
-            executor_id: The node ID of the first request.
-            expected_price_per_gpu_hour: The price of the first request.
-            allow_empty: As in the first request.
-
-        Returns:
-            The new pod, as :meth:`move` returns it.
-
-        Raises:
-            LiumRentOutcomeUnknownError: again no usable answer.
-        """
-        pod_id = pod if isinstance(pod, str) else pod.id
         payload = {
-            "executor_id": executor_id,
-            "expected_price_per_gpu_hour": expected_price_per_gpu_hour,
+            "executor_id": target["executor_id"],
+            "expected_price_per_gpu_hour": price,
             "allow_empty": allow_empty,
         }
-
-        def send() -> Dict[str, Any]:
-            # one call rents the new pod and deletes the old one, which can take longer than the 30 s default
-            return self._request("POST", f"/pods/{pod_id}/move", json=payload, timeout=120).json()
-
         try:
-            created = send()
-        except (requests.RequestException, LiumServerError) as first:
-            time.sleep(RENT_CONFIRMED_RESEND_DELAY_S)
-            try:
-                created = send()
-            except (requests.RequestException, LiumError) as second:
-                request_id = getattr(second, "request_id", None) or getattr(first, "request_id", None)
-                raise LiumRentOutcomeUnknownError(
-                    f"The move of pod {pod_id} could not be confirmed ({type(second).__name__}: {second}); the new pod "
-                    "may be running and the old one may still be billed",
-                    executor_id=executor_id,
-                    payload=payload,
-                    code="rent_outcome_unknown",
-                    hint="Look at 'lium ps' before you remove anything. Once the new pod is RUNNING and its restored "
-                    f"files are complete, remove the old one with 'lium rm {pod_id}'. In any other case, also when no "
-                    "new pod is listed, keep the old one, do not move it again and write to "
-                    f"support@lium.io with {f'request ID {request_id}' if request_id else f'pod ID {pod_id}'}",
-                    request_id=request_id,
-                ) from second
+            # one call rents the new pod and deletes the old one, which can take longer than the 30 s default
+            created = self._request("POST", f"/pods/{pod.id}/move", json=payload, timeout=120).json()
+        except (requests.RequestException, LiumServerError) as e:
+            request_id = getattr(e, "request_id", None)
+            raise LiumRentOutcomeUnknownError(
+                f"The move of pod {pod.id} could not be confirmed ({type(e).__name__}: {e}); a new pod may be running on "
+                f"machine {target['executor_id']} and the old one may still be billed",
+                executor_id=target["executor_id"],
+                code="rent_outcome_unknown",
+                hint=f"Remove no pod and do not move it again: write to support@lium.io with pod ID {pod.id}"
+                + (f" and request ID {request_id}" if request_id else ""),
+                request_id=request_id,
+            ) from e
         forget_host_key(pod)
         self._release_ssh(pod)
         return {

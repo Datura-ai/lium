@@ -7,7 +7,7 @@ import requests
 from click.testing import CliRunner
 
 from lium.cli.cli import cli
-from lium.cli.utils import EXIT_CONFIGURATION_ERROR
+from lium.cli.utils import EXIT_CONFIGURATION_ERROR, EXIT_GENERAL_ERROR
 from lium.sdk import Config, Lium, LiumError, LiumRentOutcomeUnknownError, LiumServerError
 from lium.sdk import client as client_module
 
@@ -37,17 +37,16 @@ def api(monkeypatch, tmp_path):
     """The API behind `requests.request`: ``sent`` collects the move bodies, ``answers`` scripts the move's replies."""
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LIUM_API_KEY", "test")
-    monkeypatch.setattr(client_module.time, "sleep", lambda seconds: None)
 
     class Api:
-        backup, answers, targets = "2026-01-02T00:00:00", [_Resp(NEW)], TARGETS
+        backup, answers, pods = "2026-01-02T00:00:00", [_Resp(NEW)], [POD]
 
     state = Api()
     state.sent = []
 
     def request(method, url, **kwargs):
         if url.endswith("/move-targets"):
-            return _Resp({"pod_id": "pod-old", "targets": state.targets, "backup_completed_at": state.backup})
+            return _Resp({"pod_id": "pod-old", "targets": TARGETS, "backup_completed_at": state.backup})
         if url.endswith("/pods/pod-old/move"):
             state.sent.append(kwargs["json"])
             answer = state.answers[len(state.sent) - 1]
@@ -55,14 +54,13 @@ def api(monkeypatch, tmp_path):
                 raise answer
             return answer
         assert method == "GET" and url.endswith("/pods"), (method, url)
-        return _Resp([POD])
+        return _Resp(state.pods)
 
     monkeypatch.setattr(client_module.requests, "request", request)
     return state
 
 
-def test_a_lost_answer_is_repeated_and_gives_the_new_pod(api):
-    api.answers = [requests.ConnectionError("reset"), _Resp(NEW)]
+def test_a_move_asks_for_the_cheapest_machine_at_its_listed_price(api):
     lium = Lium(Config(api_key="test"))
     (pod,) = lium.ps()
     assert pod.node_offline is True
@@ -70,23 +68,24 @@ def test_a_lost_answer_is_repeated_and_gives_the_new_pod(api):
     new = lium.move(pod)
 
     assert (new["id"], new["name"], new["status"], new["ssh_cmd"]) == ("pod-new", "train", "PENDING", None)
-    # the cheapest machine at the price it was listed for, and the repeat asks for the same machine
-    assert api.sent == [{"executor_id": "node-a", "expected_price_per_gpu_hour": 2.5, "allow_empty": False}] * 2
+    assert api.sent == [{"executor_id": "node-a", "expected_price_per_gpu_hour": 2.5, "allow_empty": False}]
 
 
-def test_an_unknown_move_is_repeated_by_id_when_no_machine_is_free_and_the_old_pod_is_gone(api):
-    api.answers = [requests.ConnectionError("reset"), LiumServerError("bad gateway", request_id="req-1"), _Resp(NEW)]
+@pytest.mark.parametrize(
+    "lost, support", [
+        (requests.ConnectionError("reset"), "with pod ID pod-old"),
+        (LiumServerError("bad gateway", request_id="req-1"), "with pod ID pod-old and request ID req-1"),
+    ],
+)
+def test_a_move_without_an_answer_is_sent_once_and_goes_to_support(api, lost, support):
+    api.answers = [lost, _Resp(NEW)]
     lium = Lium(Config(api_key="test"))
     (pod,) = lium.ps()
     with pytest.raises(LiumRentOutcomeUnknownError) as failed:
         lium.move(pod)
-    assert failed.value.code == "rent_outcome_unknown"
-    assert "lium rm pod-old" in failed.value.hint and "request ID req-1" in failed.value.hint
-    assert "do not move it again" in failed.value.hint  # a new pod that is being removed is not listed
-
-    api.targets = []  # the new pod took the last one
-    assert lium.repeat_move("pod-old", **failed.value.payload)["id"] == "pod-new"
-    assert api.sent == [{"executor_id": "node-a", "expected_price_per_gpu_hour": 2.5, "allow_empty": False}] * 3
+    assert len(api.sent) == 1
+    assert failed.value.code == "rent_outcome_unknown" and failed.value.executor_id == "node-a"
+    assert "Remove no pod and do not move it again" in failed.value.hint and failed.value.hint.endswith(support)
 
 
 def test_a_move_takes_only_a_listed_machine_also_with_a_full_id_and_a_price(api):
@@ -112,6 +111,7 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     assert json.loads(result.stdout)["id"] == "pod-new"
     assert "$3.00/h (now $2.00/h)" in result.stderr
     assert "may forfeit its deposit" in result.stderr
+    assert "deleted before the files are restored" in " ".join(result.stderr.split())
     assert api.sent == [{"executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False}]
 
 
@@ -123,3 +123,32 @@ def test_cli_without_a_backup_needs_empty(api):
     moved = CliRunner().invoke(cli, ["move", "train", "--yes", "--empty"])
     assert moved.exit_code == 0, moved.output
     assert api.sent[0]["allow_empty"] is True
+
+
+def test_cli_under_lium_output_json_keeps_stdout_for_the_new_pod(api, monkeypatch):
+    monkeypatch.setenv("LIUM_OUTPUT", "json")
+    moved = CliRunner().invoke(cli, ["move", "train", "--yes"])
+    assert moved.exit_code == 0 and json.loads(moved.stdout)["id"] == "pod-new", moved.output
+
+    api.backup = None
+    refused = CliRunner().invoke(cli, ["move", "train", "--yes"])
+    assert refused.exit_code == EXIT_CONFIGURATION_ERROR and refused.stdout == ""
+    assert json.loads(refused.stderr.splitlines()[-1])["error"]["code"] == "confirmation_required"
+
+
+def test_cli_a_no_under_json_is_a_failure(api, monkeypatch):
+    monkeypatch.setattr("lium.cli.ui.confirm", lambda *args, **kwargs: False)
+    result = CliRunner().invoke(cli, ["move", "train", "--json"])
+    assert result.exit_code == EXIT_GENERAL_ERROR and result.stdout == "" and not api.sent
+    assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "cancelled"
+
+
+def test_cli_a_name_of_two_pods_is_refused_and_a_full_id_wins_over_a_name(api):
+    api.pods = [{**POD, "id": "pod-other"}, POD]
+    refused = CliRunner().invoke(cli, ["move", "train", "--yes"])
+    assert refused.exit_code == EXIT_CONFIGURATION_ERROR and not api.sent
+    assert "pod-other, pod-old" in " ".join(refused.output.split())
+
+    api.pods = [{**POD, "id": "pod-other", "pod_name": "pod-old"}, POD]
+    moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes"])
+    assert moved.exit_code == 0 and len(api.sent) == 1, moved.output  # the API double answers only for pod-old
