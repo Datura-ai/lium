@@ -2830,6 +2830,7 @@ class Lium:
                 local_volume_path=d.get("local_volume_path"),
                 billing_paused=d.get("billing_paused") is True,
                 node_offline=d.get("node_offline") is True,
+                node_runtime_down=d.get("node_runtime_down") is True,
             ))
 
         return pods
@@ -2962,9 +2963,19 @@ class Lium:
     @staticmethod
     def pick_move_target(targets: List[Dict[str, Any]], executor_id: Optional[str] = None) -> Dict[str, Any]:
         """The entry of :meth:`move_targets` with this node ID or HUID, the first (cheapest) one without it."""
-        for target in targets:
-            if executor_id in (None, target["executor_id"], generate_huid(target["executor_id"])):
-                return target
+        if executor_id is None:
+            matches = targets[:1]
+        else:
+            matches = [t for t in targets if t["executor_id"] == executor_id] or [
+                t for t in targets if generate_huid(t["executor_id"]) == executor_id
+            ]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise LiumError(
+                f"'{executor_id}' names {len(matches)} machines: {', '.join(t['executor_id'] for t in matches)}",
+                code="no_move_target", hint="Pass the full ID of the one you want",
+            )
         if targets:
             raise LiumError(
                 f"The pod cannot move to '{executor_id}': it is not among the cheapest free machines with the pod's GPUs",
@@ -2987,15 +2998,19 @@ class Lium:
 
         Rents the machine with the pod's template, name, SSH keys and scheduled termination, restores the latest backup
         into ``restored`` under the pod's volume, and deletes the old pod. The API allows it only while the pod's
-        machine is down (:attr:`PodInfo.node_offline`) or after a failed reboot. A refused move leaves the pod as it is.
+        machine is down (:attr:`PodInfo.node_offline`) or its container runtime is (:attr:`PodInfo.node_runtime_down`),
+        or after a failed reboot. A refused move leaves the pod as it is. Moving ends any reserved term on this pod and
+        may forfeit its deposit.
 
         Args:
             pod: Pod to move.
-            executor_id: Node ID or HUID from :meth:`move_targets`. Default: the cheapest one.
+            executor_id: Node ID or HUID from :meth:`move_targets`. Default: the cheapest one. With a node ID and a price
+                the request goes out without a look at the free machines, so a move whose outcome is unknown can be
+                repeated with the same values: the API answers with the pod it already rented.
             allow_empty: Also move a pod that has no backup; its files are lost. Without it the API refuses
                 (:class:`LiumError` with code ``backup_gone``).
-            expected_price_per_gpu_hour: The price you agreed to; the API refuses a node that now asks more (code
-                ``price_changed``). Default: the price :meth:`move_targets` gives at the start of this call.
+            expected_price_per_gpu_hour: The price you agreed to. The API refuses a price more than $0.01 per GPU-hour
+                above it (code ``price_changed``). Default: the price :meth:`move_targets` gives at the start of this call.
 
         Returns:
             The new pod as :meth:`up` returns it. It is still starting: pass it to :meth:`wait_ready`.
@@ -3003,11 +3018,16 @@ class Lium:
         Raises:
             LiumRentOutcomeUnknownError: no usable answer, also not to a repeat; the pod may have moved.
         """
-        target = self.pick_move_target(self.move_targets(pod)["targets"], executor_id)
-        price = target["price_per_gpu"] if expected_price_per_gpu_hour is None else expected_price_per_gpu_hour
-        payload = {
-            "executor_id": target["executor_id"], "expected_price_per_gpu_hour": price, "allow_empty": allow_empty,
-        }
+        price = expected_price_per_gpu_hour
+        try:
+            node_id = str(uuid.UUID(executor_id)) if price is not None else None
+        except (TypeError, ValueError):
+            node_id = None
+        if node_id is None:
+            target = self.pick_move_target(self.move_targets(pod)["targets"], executor_id)
+            node_id = target["executor_id"]
+            price = target["price_per_gpu"] if price is None else price
+        payload = {"executor_id": node_id, "expected_price_per_gpu_hour": price, "allow_empty": allow_empty}
 
         def send() -> Dict[str, Any]:
             # one call rents the new pod and deletes the old one, which can take longer than the 30 s default
@@ -3026,9 +3046,10 @@ class Lium:
                     f"The move of pod {pod.huid} could not be confirmed ({type(second).__name__}: {second}); the new pod "
                     "may be running and the old one may still be billed",
                     pod_name=pod.name,
-                    executor_id=target["executor_id"],
+                    executor_id=node_id,
                     code="rent_outcome_unknown",
-                    hint="Check 'lium ps'. If the old pod is still there, move it again: that never rents a second pod",
+                    hint=f"Check 'lium ps'. If it lists both pods, delete the old one with 'lium rm {pod.id}'. If it "
+                    "lists only the old one, move it again: that never rents a second pod",
                     request_id=getattr(second, "request_id", None),
                 ) from second
         forget_host_key(pod)

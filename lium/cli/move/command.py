@@ -22,12 +22,14 @@ from lium.sdk.utils import generate_huid
 @click.argument("target")
 @click.option(
     "--to", "node", metavar="NODE",
-    help="Node to move to (id or name from 'lium ls'), with the same GPUs. Default: the cheapest one.",
+    help="Node to move to (id or name): one of the 10 cheapest free nodes with the same GPUs. "
+    "Default: the cheapest one.",
 )
 @click.option("--empty", is_flag=True, help="Move the pod even if it has no backup; its files are lost.")
 @click.option(
     "--yes", "-y", is_flag=True,
-    help="Skip the confirmation prompt; required when stdin is not a terminal (scripts, pipes).",
+    help="Skip the confirmation prompt; required when stdin is not a terminal (scripts, pipes). "
+    "Moving ends any reserved term on this pod and may forfeit its deposit.",
 )
 @click.option("--json", "json_output", is_flag=True, help="Print the new pod as JSON")
 @handle_errors
@@ -36,8 +38,9 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     """Move a pod from a dead machine to another one.
 
     Rents a machine with the same GPUs, template, name and SSH keys, restores the latest
-    backup there and deletes the old pod. Works only while the pod's machine is down or
-    after a failed reboot.
+    backup there and deletes the old pod. Works only while the pod's machine or its
+    container runtime is down, or after a failed reboot. Moving ends any reserved term on
+    this pod and may forfeit its deposit.
 
     \b
     Examples:
@@ -66,6 +69,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
                 EXIT_CONFIGURATION_ERROR, hint="Re-run with --empty to move it without its files",
             )
 
+    ui.warning("Moving ends any reserved term on this pod and may forfeit its deposit")
     if not yes:
         question = f"Move {pod.huid} there and delete the old pod?"
         hint = "pass --yes to move without a prompt" if backup else "pass --yes --empty to move without its files"

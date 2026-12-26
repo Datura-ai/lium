@@ -8,7 +8,7 @@ from click.testing import CliRunner
 
 from lium.cli.cli import cli
 from lium.cli.utils import EXIT_CONFIGURATION_ERROR
-from lium.sdk import Config, Lium
+from lium.sdk import Config, Lium, LiumError, LiumRentOutcomeUnknownError
 from lium.sdk import client as client_module
 
 POD = {
@@ -40,14 +40,14 @@ def api(monkeypatch, tmp_path):
     monkeypatch.setattr(client_module.time, "sleep", lambda seconds: None)
 
     class Api:
-        backup, answers = "2026-01-02T00:00:00", [_Resp(NEW)]
+        backup, answers, targets = "2026-01-02T00:00:00", [_Resp(NEW)], TARGETS
 
     state = Api()
     state.sent = []
 
     def request(method, url, **kwargs):
         if url.endswith("/move-targets"):
-            return _Resp({"pod_id": "pod-old", "targets": TARGETS, "backup_completed_at": state.backup})
+            return _Resp({"pod_id": "pod-old", "targets": state.targets, "backup_completed_at": state.backup})
         if url.endswith("/pods/pod-old/move"):
             state.sent.append(kwargs["json"])
             answer = state.answers[len(state.sent) - 1]
@@ -74,11 +74,35 @@ def test_a_lost_answer_is_repeated_and_gives_the_new_pod(api):
     assert api.sent == [{"executor_id": "node-a", "expected_price_per_gpu_hour": 2.5, "allow_empty": False}] * 2
 
 
+def test_an_unknown_move_is_repeated_with_the_same_values_when_no_machine_is_free_any_more(api):
+    node = "11111111-1111-4111-8111-111111111111"
+    api.targets = [{**TARGETS[0], "executor_id": node}]
+    api.answers = [requests.ConnectionError("reset"), requests.ConnectionError("reset"), _Resp(NEW)]
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    with pytest.raises(LiumRentOutcomeUnknownError) as failed:
+        lium.move(pod)
+    assert failed.value.code == "rent_outcome_unknown" and "lium rm pod-old" in failed.value.hint
+
+    api.targets = []  # the new pod took the last one
+    assert lium.move(pod, failed.value.executor_id, expected_price_per_gpu_hour=2.5)["id"] == "pod-new"
+    assert api.sent == [{"executor_id": node, "expected_price_per_gpu_hour": 2.5, "allow_empty": False}] * 3
+
+
+def test_a_huid_of_two_machines_is_refused_and_a_full_id_is_not(monkeypatch):
+    monkeypatch.setattr(client_module, "generate_huid", lambda value: "cosmic-hawk-f2")
+    with pytest.raises(LiumError, match="node-a, node-b") as refused:
+        Lium.pick_move_target(TARGETS, "cosmic-hawk-f2")
+    assert refused.value.code == "no_move_target"
+    assert Lium.pick_move_target(TARGETS, "node-b") is TARGETS[1]
+
+
 def test_cli_moves_to_the_named_machine_and_prints_json(api):
     result = CliRunner().invoke(cli, ["move", "train", "--to", "node-b", "--yes", "--json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["id"] == "pod-new"
     assert "$3.00/h (now $2.00/h)" in result.stderr
+    assert "may forfeit its deposit" in result.stderr
     assert api.sent == [{"executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False}]
 
 

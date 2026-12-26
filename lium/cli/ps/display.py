@@ -190,6 +190,7 @@ def compact_pod(pod: PodInfo, index: Optional[int] = None, billed: Optional[Dict
         "name": pod.name,
         "status": pod.status.upper() if pod.status else None,
         "node_offline": getattr(pod, "node_offline", False),  # the machine is down: `lium move`
+        "node_runtime_down": getattr(pod, "node_runtime_down", False),  # its container runtime is: `lium move` too
         "gpu_type": executor.gpu_type if executor else None,
         "gpu_count": pod_gpu_count(pod),
         "config": _gpu_config(pod),

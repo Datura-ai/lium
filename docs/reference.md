@@ -30,7 +30,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium cp <SRC_POD>:<PATH> <DST_POD>:<PATH>` - Copy files from one pod to another over SSH
 - `lium rm <POD>` - Remove/stop a pod (`--name-only` to refuse `lium ps` row numbers in scripts; `--format json` prints what was removed with its estimated spend; `--rating 1-5 --feedback "..."` rates the node in the same call)
 - `lium reboot <POD>` - Reboot a pod
-- `lium move <POD> [--to NODE] [--empty] [--yes] [--json]` - Move a pod from a dead machine to another one with the same GPUs (default: the cheapest): rents it with the same template, name and SSH keys, restores the latest backup into `<volume>/restored` and deletes the old pod. Shows the machine, both prices and the age of the backup, then asks. A pod without a backup loses its files and needs `--empty` next to `--yes`. Works only while the machine is down or after a failed reboot
+- `lium move <POD> [--to NODE] [--empty] [--yes] [--json]` - Move a pod from a dead machine to another one with the same GPUs (default: the cheapest): rents it with the same template, name and SSH keys, restores the latest backup into `<volume>/restored` and deletes the old pod. Shows the machine, both prices and the age of the backup, then asks. A pod without a backup loses its files and needs `--empty` next to `--yes`. Works only while the machine or its container runtime is down, or after a failed reboot. Moving ends any reserved term on the pod and may forfeit its deposit
 - `lium reset-gpu <POD> [--gpu N ...]` - Reset a pod's hung GPUs; stops the pod's processes, keeps its files; waits 1-2 min for the result
 - `lium gpu-clocks <POD> --lock MIN,MAX | --reset [--gpu N ...]` - Lock a pod's GPU core clocks to a MHz range, or reset them to the default; the pod keeps running
 - `lium audit [--pod POD] [--since 24h] [--key ID]` - Who did what to the account's pods, and when: every rent, reboot, edit and delete with the session or API key that requested it (add `--json` for machine-readable output)
@@ -620,22 +620,27 @@ with lium.rental(executor_id=node.id, name="eval", termination_hours=2) as pod:
 
 `lium.pod_by_name("job")` finds a pod by name, huid or id.
 
-A machine can die under a pod. `PodInfo.node_offline` (also in `lium ps --format json`) is then true, whatever `status` says; a pod that only reboots is `REBOOT_PENDING` with `node_offline` false. Run this every few minutes to put such pods on another machine with the same GPUs:
+A machine can die under a pod. `PodInfo.node_offline` (also in `lium ps --format json`) is then true, whatever `status` says; `node_runtime_down` is true when the machine answers but its container runtime does not. `node_offline` means Lium currently sees the node as unavailable, and a machine that only reboots can read so for some minutes. Confirm the outage and review the backup before moving an explicitly selected pod. Run this every few minutes to hear of it:
 
 ```python
-from lium.sdk import Lium, LiumError
+from lium.sdk import Lium
 
 lium = Lium()
 for pod in lium.ps():
-    if pod.node_offline:
-        try:
-            new = lium.move(pod)      # cheapest machine, latest backup, old pod deleted
-            print(pod.huid, "->", new["huid"])
-        except LiumError as e:        # no free machine, or no backup: allow_empty=True moves without the files
-            print(pod.huid, e)
+    if pod.node_offline or pod.node_runtime_down:
+        options = lium.move_targets(pod)   # changes nothing
+        print(pod.id, "last backup:", options["backup_completed_at"], "machines:", len(options["targets"]))
 ```
 
-The new pod has a new id and SSH address: `lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. `lium.move_targets(pod)` lists the machines and prices without changing anything.
+Then move the pod you chose:
+
+```python
+new = lium.move(lium.pod_by_name("<pod id>"))   # cheapest machine, latest backup, old pod deleted
+```
+
+Files changed after the last backup are lost, a pod without a backup needs `allow_empty=True`, and moving ends any reserved term on the pod and may forfeit its deposit.
+
+The new pod has a new id and SSH address: `lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. `lium.move_targets(pod)` lists the machines and prices without changing anything. If a move raises `LiumRentOutcomeUnknownError`, repeat it with the same node ID and price, `lium.move(pod, error.executor_id, expected_price_per_gpu_hour=price)`: the API answers with the pod it already rented.
 
 A server or a training run should outlive the call that starts it. `run_background()` starts it detached with a PID file, an exit-code file and a log on the pod (plus the process's boot id and start time in a `.id` file, so `status()` and `kill()` never take a PID reused after a pod restart for the job; a job without that file reads `gone` and is not signalled), and the returned `Job` knows how to wait for it:
 

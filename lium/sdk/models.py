@@ -265,6 +265,8 @@ class PodInfo(_Serializable):
     # The machine under the pod is down (the /pods row's ``node_offline``), whatever ``status`` says: such a pod can still
     # read RUNNING. A rebooting pod is REBOOT_PENDING with this False. :meth:`Lium.move` puts the pod on another machine.
     node_offline: bool = False
+    # The machine answers but its container runtime is down: a reboot is refused, :meth:`Lium.move` works.
+    node_runtime_down: bool = False
 
     def eta_hint(self) -> Optional[str]:
         """One line for a pod that is still starting, e.g. ``est. ready in ~18 s (phase: pulling image)``.
