@@ -11,6 +11,7 @@ Subcommands:
 - ``update-price <id>``       -- set price-per-GPU.
 - ``intro-price <id>``        -- set or clear the intro price of a renter's first rental of the node.
 - ``update-gpu <id>``         -- change GPU type/count.
+- ``set-tier <id> <tier>``    -- set the tier: secure, flex or spot.
 - ``address <id> <ip> <port>`` -- move a node to a new ip:port, keeping its id.
 - ``min-gpu set/unset <id>``  -- min GPU count for rental.
 - ``pods <id>``               -- rented pods on the node.
@@ -18,7 +19,7 @@ Subcommands:
 - ``notice-period set/unset`` -- create/delete a notice period.
 - ``notify-added <id>``       -- post /machine-added for a request.
 
-Mutating commands (add/rm/update-*/address/min-gpu set-unset/notice-period
+Mutating commands (add/rm/update-*/set-tier/address/min-gpu set-unset/notice-period
 set-unset/notify-added) call the persona gate. ``--yes`` and
 ``LIUM_PROVIDER_ACK=1`` short-circuit the prompt.
 
@@ -304,6 +305,9 @@ def _node_with_blocking(client, node_id: str) -> tuple[dict | None, bool]:
     return node, _attach_blocking(client, node)
 
 
+_TIER = click.Choice(["secure", "flex", "spot"], case_sensitive=False)
+
+
 @node_command.command("add", short_help="Queue a new node addition.")
 @click.option("--gpu-type", required=True, help="GPU model (e.g. H100, RTX 4090).")
 @click.option("--ip", "ip_address", required=True, help="Node IPv4 address.")
@@ -327,6 +331,11 @@ def _node_with_blocking(client, node_id: str) -> tuple[dict | None, bool]:
 @click.option(
     "--gpu-count", type=int, default=1, show_default=True, help="Number of GPUs."
 )
+@click.option(
+    "--tier",
+    type=_TIER,
+    help="Node tier. If omitted: spot, or the old tier of a node re-added at the same IP and port within 7 days.",
+)
 @with_provider_overrides
 @click.pass_context
 def add_node(
@@ -336,6 +345,7 @@ def add_node(
     port: int,
     price_per_gpu: float | None,
     gpu_count: int,
+    tier: str | None,
 ) -> None:
     require_hotkey(ctx, group="node")
     require_persona_ack(ctx)
@@ -359,6 +369,7 @@ def add_node(
             port=port,
             price_per_gpu=price_per_gpu,
             gpu_count=gpu_count,
+            tier=tier,
         )
     except ProviderError as e:
         ctx.exit(handle_provider_error(ctx, e))
@@ -366,7 +377,7 @@ def add_node(
     render(
         ctx,
         body,
-        summary=f"queued add node {gpu_count}x{gpu_type} @ {ip_address}:{port}",
+        summary=f"queued add node {gpu_count}x{gpu_type} @ {ip_address}:{port}" + (f" ({tier})" if tier else ""),
     )
 
 
@@ -463,6 +474,24 @@ def update_gpu(
         body,
         summary=f"gpu updated: {node_id} -> {gpu_count}x{gpu_type}",
     )
+
+
+@node_command.command("set-tier", short_help="Set the node's tier: secure, flex or spot.")
+@click.argument("node_id", required=True)
+@click.argument("tier", type=_TIER, required=True)
+@with_provider_overrides
+@click.pass_context
+def set_tier(ctx: click.Context, node_id: str, tier: str) -> None:
+    """A node can change tier once every 24 hours. A rented node cannot move to spot until the rental ends."""
+    require_hotkey(ctx, group="node")
+    require_persona_ack(ctx)
+    client = build_client(ctx)
+    try:
+        body = client.set_node_tier(node_id, tier)
+    except ProviderError as e:
+        ctx.exit(handle_provider_error(ctx, e))
+        return
+    render(ctx, body, summary=f"tier set: {node_id} -> {tier}")
 
 
 @node_command.command("address", short_help="Change a node's IP and port.")

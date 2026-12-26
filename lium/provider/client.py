@@ -56,6 +56,7 @@ from lium.provider._routes import (
     UPDATE_ADDRESS,
     UPDATE_GPU,
     UPDATE_PRICE,
+    UPDATE_TIER,
 )
 from lium.provider.auth import LocalKeypairSigner, Signer, build_login_payload
 from lium.provider.chain_stack import missing_chain_stack_message
@@ -90,6 +91,7 @@ from lium.provider.models import (
     UpdateAddressPayload,
     UpdateGpuPayload,
     UpdatePricePayload,
+    UpdateTierPayload,
     ValidatorWeight,
 )
 from lium.provider.portal_http import DEFAULT_PORTAL_URL, PortalHTTP
@@ -709,6 +711,7 @@ class ProviderClient:
         port: int,
         price_per_gpu: float,
         gpu_count: int,
+        tier: str | None = None,
     ) -> dict[str, Any]:
         """``POST /executors`` -- queue an add-node request to the miner.
 
@@ -723,7 +726,10 @@ class ProviderClient:
             port=port,
             price_per_gpu=price_per_gpu,
             gpu_count=gpu_count,
+            tier=tier,
         )
+        if tier is None:
+            del payload["tier"]  # not sent, the portal picks: Spot, or the tier a node re-added within 7 days had
         return self._http.post(EXECUTORS, json_body=payload)
 
     def delete_node(self, node_id: str) -> dict[str, Any]:
@@ -764,6 +770,14 @@ class ProviderClient:
         )
         return self._http.post(
             UPDATE_GPU.format(id=_safe_id(node_id, label="node_id")),
+            json_body=payload,
+        )
+
+    def set_node_tier(self, node_id: str, tier: str) -> dict[str, Any]:
+        """``POST /executors/{id}/update-tier`` -- secure, flex or spot; the portal allows one change per 24 hours."""
+        payload = _build_payload(UpdateTierPayload, tier=tier)
+        return self._http.post(
+            UPDATE_TIER.format(id=_safe_id(node_id, label="node_id")),
             json_body=payload,
         )
 

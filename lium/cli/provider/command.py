@@ -4,7 +4,7 @@ Subcommands:
 
 - ``lium provider portal {login,logout,whoami}`` -- portal session management.
 - ``lium provider status`` -- aggregated provider snapshot.
-- ``lium provider node {list,get,add,rm,update-price,update-gpu,
+- ``lium provider node {list,get,add,rm,update-price,update-gpu,set-tier,
   min-gpu,pods,machine-requests,notice-period,notify-added}``
   -- node lifecycle on the portal.
 - ``lium provider config {show,opt-in,opt-out,set-email,set-subscriptions}``
