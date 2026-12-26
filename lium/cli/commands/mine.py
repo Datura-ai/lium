@@ -340,12 +340,12 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
         _refuse_container_host,
         run_command,
     )
-    from ..mine.storage import evaluate_candidates, get_device_by_path
+    from ..mine.storage import evaluate_candidates, get_device_by_path, joinable_disks
 
     reason = "Docker cannot limit a container's disk on this host (needs xfs with pquota)."
     manual = (
-        "Set it up with: sudo lium gpu-splitting setup --device <spare disk>, or without --device for an XFS "
-        "image file on a single-disk host\n"
+        "Set it up with: sudo lium gpu-splitting setup --device <spare disk>, or without --device to join blank disks "
+        "of one size (RAID0) or, on a single-disk host, for an XFS image file\n"
         f"Guide: {_STORAGE_GUIDE}"
     )
     try:
@@ -380,6 +380,16 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
     lines = [reason, f"Validators will soon score such nodes 0. Guide: {_STORAGE_GUIDE}", ""]
     lines += ["Disks that can be formatted for Docker storage:"]
     lines += [row(c, c.details) for c in offered] or ["  (none)"]
+    targets = {c.path: c.path for c in offered}
+    blank = [get_device_by_path(preflight.block_devices, c.path) for c in offered if c.classification == "blank_whole_disk"]
+    joined = joinable_disks(blank)
+    if joined:
+        targets["raid0"] = None   # the plan without a named disk joins them
+        size = get_device_by_path(preflight.block_devices, joined[0]).size_bytes * len(joined) // 1024**3
+        lines += [
+            f"  raid0: join {', '.join(joined)} as one volume, {size} GiB and as fast as all of them together. "
+            "If one of these disks fails, all of Docker's data is lost."
+        ]
     rejected = [c for c in candidates if not c.allowed]
     if rejected:
         lines += ["", "Not offered:"] + [row(c, c.details) for c in rejected]
@@ -388,11 +398,11 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
         return
     if choice:
         typed = choice
-        if typed not in {c.path for c in offered}:
+        if typed not in targets:
             console.warning("\n".join(lines) + f"\n\n--storage {typed} is not one of the disks listed; nothing was changed.\n{manual}")
             return
         try:
-            _execute_setup(_build_setup_plan(preflight, typed, mine_dir=mine_dir, progress=console.dim))
+            _execute_setup(_build_setup_plan(preflight, targets[typed], mine_dir=mine_dir, progress=console.dim))
         except RuntimeError as exc:
             console.warning(f"Docker storage was not set up: {exc}\n{manual}")
         return
@@ -402,15 +412,18 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
         "and start Docker again.",
     ]
     console.info("\n".join(lines))
-    typed = Prompt.ask("Type the disk path to format it, or press Enter to skip", default="").strip()
+    join = f"Type `raid0` to erase and join the {len(joined)} disks, or one disk path to format only that one"
+    typed = Prompt.ask(
+        f"{join if joined else 'Type the disk path to format it'}, or press Enter to skip", default=""
+    ).strip()
     if not typed:
         console.warning(f"Skipped. {manual}")
         return
-    if typed not in {c.path for c in offered}:
+    if typed not in targets:
         console.warning(f"{typed} is not one of the disks listed above; nothing was changed.\n{manual}")
         return
     try:
-        _execute_setup(_build_setup_plan(preflight, typed, mine_dir=mine_dir, progress=console.dim))
+        _execute_setup(_build_setup_plan(preflight, targets[typed], mine_dir=mine_dir, progress=console.dim))
     except RuntimeError as exc:
         # a refusal (containers running, Docker down, no backup space, target checks) stops only the storage setup
         console.warning(f"Docker storage was not set up: {exc}\n{manual}")
@@ -1404,10 +1417,10 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
 @click.option(
     "--storage",
     default=None,
-    metavar="file|DISK",
+    metavar="file|raid0|DISK",
     help="Set up Docker storage on xfs with pquota without asking (also under --register): `file` for an XFS image "
-    "file on this host's disk, or the path of a spare disk to FORMAT (erases it). Only used when Docker cannot cap "
-    "a container's disk yet; off by default.",
+    "file on this host's disk, the path of a spare disk to FORMAT (erases it), or `raid0` to ERASE and join the blank "
+    "disks of one size. Only used when Docker cannot cap a container's disk yet; off by default.",
 )
 @click.option(
     "--host-tuning",

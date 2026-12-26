@@ -337,7 +337,19 @@ def test_storage_setup_formats_only_the_typed_listed_disk_with_no_second_prompt(
     assert calls == ["asked", ("plan", "/dev/sdb"), ("execute", "plan")]
 
 
-@pytest.mark.parametrize("typed", ["/dev/nvme0n1", "yes", "/dev/sdz"])
+@pytest.mark.parametrize("tty", [True, False])
+def test_storage_setup_offers_to_join_blank_disks_of_one_size(monkeypatch, capsys, tty):
+    # typed at the terminal, or --storage raid0 without one; the plan without a named disk is the one that joins them
+    calls = _storage_host(monkeypatch, tty=tty, typed="raid0")
+    monkeypatch.setattr("lium.cli.mine.storage.joinable_disks", lambda disks: [d.path for d in disks])
+    mine._setup_docker_storage(choice=None if tty else "raid0")
+    assert calls[:-1] == (["asked"] if tty else []) + [("plan", None)] and calls[-1][0] == "execute"
+    if tty:
+        out = " ".join(capsys.readouterr().out.split())
+        assert "raid0: join /dev/nvme1n1, /dev/sdb as one volume, 7152 GiB" in out
+
+
+@pytest.mark.parametrize("typed", ["/dev/nvme0n1", "yes", "/dev/sdz", "raid0"])
 def test_storage_setup_anything_but_a_listed_disk_changes_nothing(monkeypatch, typed):
     calls = _storage_host(monkeypatch, typed=typed)
     mine._setup_docker_storage()

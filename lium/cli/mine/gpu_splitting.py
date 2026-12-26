@@ -8,7 +8,7 @@ import platform
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import wraps
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,6 +98,7 @@ class _SetupExecutionState:
     docker_root_moved: bool = False
     loop_file_created: bool = False
     loop_file_removed: bool = False
+    raid_created: bool = False
 
 
 # Planning (step 2) runs only read-only commands; each gets this long before it counts as hung.
@@ -435,6 +436,11 @@ def _destructive_actions(preflight: PreflightResult, target: TargetPlan, loop_fi
             f"create the XFS image file {target.resolved_target}: {target.loop_file_size_bytes // gib} GiB on "
             f"{target.loop_file_mountpoint}, {target.loop_file_reserve_bytes // gib} GiB stay free for the system"
         )
+    if target.raid_disks:
+        destructive_actions.append(
+            f"erase and join {', '.join(target.raid_disks)} as one volume (RAID0): if one of these disks fails, "
+            "all of Docker's data is lost"
+        )
     if target.needs_new_gpt:
         destructive_actions.append(f"create GPT label on {target.parent_disk}")
     if target.needs_partition_creation:
@@ -550,7 +556,20 @@ def _check_target_device(preflight: PreflightResult, target):
     """Refuse a target that is removable, not local, too small or carries a signature lsblk did not name.
 
     Command run: `wipefs --no-act --noheadings -O TYPE <target>` for a blank disk or a partition without a filesystem.
+    Every disk of a joined volume is checked as a blank disk.
     """
+    if target.raid_disks:
+        if shutil.which("mdadm") is None:
+            raise RuntimeError(
+                "Joining disks needs mdadm: run `sudo apt install --no-install-recommends mdadm`, then this setup again, "
+                "or pick one disk with --device"
+            )
+        for path in target.raid_disks:
+            _check_target_device(
+                preflight,
+                replace(target, resolved_target=path, parent_disk=path, classification="blank_whole_disk", raid_disks=[]),
+            )
+        return
     device, disk = _target_disk(preflight, target)
     path = target.resolved_target
     if device.is_removable or disk.is_removable:
@@ -893,8 +912,17 @@ def _detect_new_partition(parent_disk: str, before_paths: set[str]) -> str:
 
 
 def _prepare_partition(plan: SetupPlan, existing_partition_paths: set[str]) -> str:
-    """Create the planned partition (`parted mklabel` / `mkpart`, `partprobe`) and return the target path."""
+    """Create the planned partition (`parted mklabel` / `mkpart`, `partprobe`) or volume (`mdadm --create`) and return
+    the target path."""
     target_partition = _target_partition_path(plan)
+    disks = plan.target.raid_disks
+    if disks:
+        console.dim(f"Joining {', '.join(disks)} as {target_partition}")
+        run_command(
+            ["mdadm", "--create", target_partition, "--run", "--level=0", f"--raid-devices={len(disks)}", *disks], True, True
+        )
+        run_command(["udevadm", "settle"], True, True)
+        return target_partition
     if plan.target.needs_new_gpt:
         console.dim(f"Creating GPT label on {plan.target.parent_disk}")
         run_command(["parted", "-s", plan.target.parent_disk, "mklabel", "gpt"], True, True)
@@ -920,6 +948,13 @@ def _prepare_partition(plan: SetupPlan, existing_partition_paths: set[str]) -> s
     else:
         console.dim(f"Skipping partition creation for {target_partition}")
     return target_partition
+
+
+def _take_raid_apart(plan: SetupPlan):
+    # blank again, so that the next run offers the disks again; a volume still in use refuses the stop and keeps its data
+    if os.path.exists(plan.target.resolved_target):
+        run_command(["mdadm", "--stop", plan.target.resolved_target], True, True)
+    run_command(["mdadm", "--zero-superblock", *plan.target.raid_disks], True, True)
 
 
 def _ensure_xfs_compliant(target_path: str):
@@ -990,18 +1025,20 @@ def _check_mounted_root_free_after_restore(docker_root: str, free_floor_bytes: i
 
 def _print_action_details(plan: SetupPlan):
     console.print(_plan_table(plan))
-    device = get_device_by_path(plan.preflight.block_devices, plan.target.parent_disk)
     if plan.target.classification == "loop_file":
         console.print(
             f"Image file {plan.target.resolved_target}: {plan.target.loop_file_size_bytes / 1024**3:.0f} GiB on "
             f"{plan.target.loop_file_mountpoint}, {plan.target.loop_file_reserve_bytes / 1024**3:.0f} GiB stay free "
             "for the system"
         )
-    elif device is not None:
-        console.print(
-            f"Target disk {device.path}: {device.model or 'unknown model'}, serial {device.serial or 'unknown'}, "
-            f"{device.size_bytes / 1024**3:.0f} GiB"
-        )
+    else:
+        for path in plan.target.raid_disks or [plan.target.parent_disk]:
+            device = get_device_by_path(plan.preflight.block_devices, path)
+            if device is not None:
+                console.print(
+                    f"Target disk {device.path}: {device.model or 'unknown model'}, serial {device.serial or 'unknown'}, "
+                    f"{device.size_bytes / 1024**3:.0f} GiB"
+                )
     console.print(
         Panel(
             "\n".join(f"- {action}" for action in plan.destructive_actions),
@@ -1011,28 +1048,39 @@ def _print_action_details(plan: SetupPlan):
     )
 
 
-def _confirm_plan(plan: SetupPlan, yes: bool, explicit_device: bool = False):
+def _confirm_plan(plan: SetupPlan, yes: bool, explicit_device: bool = False) -> Optional[str]:
     """Print the destructive plan and gate execution behind confirmation.
 
     No system commands run here. This is intentionally the last stop before the
     setup path starts issuing host-changing commands such as `systemctl stop`,
     `parted`, `mkfs.xfs`, and `mount`. Consent is the operator typing the target's
     path at a terminal, or `--yes` with the disk named by `--device`. An image file
-    formats nothing that exists, so `--yes` alone is enough for it.
+    formats nothing that exists, so `--yes` alone is enough for it; so it is for joining blank disks. Returns the one
+    disk the operator picked instead of joining them.
     """
     _print_action_details(plan)
     loop_file = plan.target.classification == "loop_file"
+    disks = plan.target.raid_disks
     if yes:
-        if not explicit_device and not loop_file:
+        if not explicit_device and not loop_file and not disks:
             raise RuntimeError("--yes formats a disk without asking, so it needs --device naming that disk")
-        return
+        return None
     if not sys.stdin.isatty():
         console.warning("Confirming needs an interactive terminal (or --device <disk> --yes).")
         raise click.Abort()
+    if disks:
+        typed = Prompt.ask(
+            f"Type `raid0` to erase and join these {len(disks)} disks, or the path of one of them to use only that one",
+            default="",
+        ).strip()
+        if typed != "raid0" and typed not in disks:
+            raise click.Abort()
+        return None if typed == "raid0" else typed
     what = "image file path to create it" if loop_file else "target device path to format it"
     typed = Prompt.ask(f"Type the {what} ({plan.target.resolved_target})", default="")
     if typed.strip() != plan.target.resolved_target:
         raise click.Abort()
+    return None
 
 
 def _mount_command_for_mount_info(mount_info: MountInfo, target: str) -> list[str]:
@@ -1150,6 +1198,12 @@ def _rollback_setup(plan: SetupPlan, state: _SetupExecutionState, target_partiti
             else:
                 state.loop_file_removed = _rollback_attempt(errors, f"remove {target_partition}", lambda: os.unlink(target_partition))
 
+    if state.raid_created:
+        if unmounted:
+            _rollback_attempt(errors, f"take {target_partition} apart", lambda: _take_raid_apart(plan))
+        else:
+            errors.append(f"take {target_partition} apart: skipped, it may still be mounted at {docker_root}")
+
     if state.docker_restart_owed:
         # Docker may come back only with its data under docker_root and no fstab line left to mount the new
         # filesystem over it at boot; otherwise it is masked again (step 10 may have unmasked before the failure)
@@ -1216,6 +1270,8 @@ def _irreversible_note(plan: SetupPlan, state: _SetupExecutionState) -> str:
         if state.loop_file_created:
             return f"The XFS image file {plan.target.resolved_target} was kept; see the rollback errors before removing it."
         return "No XFS image file was created."
+    if plan.target.raid_disks:
+        return "The disks are separate again, unless a rollback error says otherwise."
     return "Disk partitioning and filesystem formatting were not rolled back."
 
 
@@ -1301,6 +1357,7 @@ def _execute_setup(plan: SetupPlan):
        - optional `parted -s <disk> mkpart primary xfs <start> <end>`
        - optional `partprobe <disk>`, then `udevadm settle`
        - `lsblk --json -o PATH,PKNAME,TYPE` before/after via helper
+       - or `mdadm --create /dev/md/lium-docker --run --level=0 ...` over the blank disks, then `udevadm settle`
        - or an exclusive create + `posix_fallocate` of the image file (mode 0600); the backup path must not exist
 
     4. Format / validate filesystem metadata
@@ -1382,6 +1439,7 @@ def _execute_setup(plan: SetupPlan):
                     target_partition, plan.target.loop_file_size_bytes, lambda: setattr(state, "loop_file_created", True)
                 )
             else:
+                state.raid_created = bool(plan.target.raid_disks)
                 target_partition = _prepare_partition(plan, existing_partition_paths)
 
         with timed_step_status(4, total_steps, "Formatting XFS"):
@@ -1595,7 +1653,9 @@ def gpu_splitting_setup_command(
         )
 
     try:
-        _confirm_plan(plan, yes, explicit_device=device is not None)
+        one_disk = _confirm_plan(plan, yes, explicit_device=device is not None)
+        if one_disk:
+            plan = _build_setup_plan(preflight, one_disk)
     except click.Abort:
         console.warning("Aborted before making changes")
         return

@@ -26,6 +26,8 @@ XFS_OVERHEAD_FIXED_BYTES = 1024**3
 XFS_OVERHEAD_FRACTION = 0.01
 # Docker storage must outlive a cable pull or a network blip
 NON_LOCAL_TRANSPORTS = {"usb", "iscsi", "fc", "mmc"}
+# fstab names the filesystem's UUID, so the volume may come back under another name after a reboot
+RAID_DEVICE = "/dev/md/lium-docker"
 # filesystems that may hold the XFS image file: local ones on a block device, never network or overlay;
 # never btrfs or zfs, where copy-on-write makes posix_fallocate reserve no blocks
 LOOP_FILE_HOST_FSTYPES = {"ext2", "ext3", "ext4", "xfs", "f2fs"}
@@ -508,6 +510,16 @@ def _parent_disk_path(devices: list[BlockDevice], device: BlockDevice) -> str:
     return device.path
 
 
+def joinable_disks(blank_disks: list[BlockDevice]) -> list[str]:
+    """The disks of one size to join into one volume (RAID0): the size with the most space in all, two disks or more."""
+    by_size: dict[int, dict[str, str]] = {}
+    for disk in blank_disks:
+        # a drive seen twice (two paths, two namespaces) shows one serial and must not be joined with itself
+        by_size.setdefault(disk.size_bytes, {}).setdefault(disk.serial or disk.path, disk.path)
+    paths = max(by_size.items(), key=lambda item: item[0] * len(item[1]), default=(0, {}))[1].values()
+    return sorted(paths) if len(paths) > 1 else []
+
+
 def auto_select_target(
     runner: Runner,
     devices: list[BlockDevice],
@@ -527,7 +539,7 @@ def auto_select_target(
 
     Auto-selection is intentionally conservative:
 
-    - prefer blank whole disks
+    - prefer blank whole disks, joined when there are several of one size
     - then disks with exactly one free region
     - then empty partitions
     - then empty compliant XFS partitions
@@ -575,7 +587,22 @@ def auto_select_target(
         if not items:
             continue
         if len(items) > 1:
-            raise RuntimeError("Multiple equally safe storage targets were found; rerun with --device")
+            disks = [get_device_by_path(devices, item.resolved_target) for item in items]
+            joined = joinable_disks(disks) if priority == priorities["blank_whole_disk"] else []
+            if not joined:
+                raise RuntimeError("Multiple equally safe storage targets were found; rerun with --device")
+            return TargetPlan(
+                selection_mode="auto",
+                requested_device=None,
+                resolved_target=RAID_DEVICE,
+                parent_disk=RAID_DEVICE,
+                classification="raid0",
+                needs_partition_creation=False,
+                needs_format=True,
+                existing_fs_type=None,
+                selection_reason=f"{len(joined)} blank disks of one size",
+                raid_disks=joined,
+            )
         return items[0]
 
     raise NoSafeTargetError("No safe storage target found; rerun with --device or attach additional storage")
