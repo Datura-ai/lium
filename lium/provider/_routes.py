@@ -43,6 +43,7 @@ EXECUTOR_BY_ID = "/executors/{id}"
 UPDATE_PRICE = "/executors/{id}/update-price"
 INTRO_PRICE = "/executors/{id}/intro-price"
 UPDATE_GPU = "/executors/{id}/update-gpu"
+UPDATE_TIER = "/executors/{id}/update-tier"
 UPDATE_ADDRESS = "/executors/{id}/update-address"
 EXECUTOR_PODS = "/executors/{id}/pods"
 EXECUTOR_NOTICE_PERIOD = "/executors/{id}/notice-period"
@@ -99,4 +100,5 @@ __all__ = [
     "UPDATE_GPU",
     "UPDATE_ADDRESS",
     "UPDATE_PRICE",
+    "UPDATE_TIER",
 ]
