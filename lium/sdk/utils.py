@@ -56,7 +56,7 @@ def generate_huid(id_str: str) -> str:
     if not id_str:
         return "invalid"
 
-    digest = hashlib.md5(id_str.encode()).hexdigest()
+    digest = hashlib.md5(id_str.encode(), usedforsecurity=False).hexdigest()
     adj = ADJECTIVES[int(digest[:4], 16) % len(ADJECTIVES)]
     noun = NOUNS[int(digest[4:8], 16) % len(NOUNS)]
     return f"{adj}-{noun}-{digest[-2:]}"
