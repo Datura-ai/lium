@@ -230,7 +230,7 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
 )
 @click.option(
     "--json", "json_output", is_flag=True,
-    help="Print the ready pod as machine-readable JSON on stdout (implies --no-ssh); progress goes to stderr, "
+    help="Print the ready pod as machine-readable JSON on stdout (implies --no-ssh), its id in .pod.id; progress goes to stderr, "
          "a failure is the JSON error envelope, the last line of stderr (2>err; tail -n 1 err | jq .error.code)",
 )
 @handle_errors

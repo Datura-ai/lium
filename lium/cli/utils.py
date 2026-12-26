@@ -355,6 +355,9 @@ _HINTS_BY_CODE: Dict[str, str] = {
                          "the provider to reboot the host, or " + _OTHER_NODE + _KEEPS_BILLING,
     "rate_limited": "Wait a few seconds and retry; back off if it repeats",
     "server_error": "Retry; if it persists, re-run with LIUM_DEBUG=1 and report the request",
+    # the pod has no container yet, never got one, or its node is unreachable
+    "logs_stream_failed": "Run it again once 'lium ps' shows the pod RUNNING. A CREATION_FAILED pod gets no more logs: "
+                          "fix the cause above and rent again",
     "api_timeout": "Check the network (or LIUM_BASE_URL) and retry; if the command changes something "
                    "(a rent, a removal, a top-up), check 'lium ps' or 'lium balance' first",
     # Raised by the non-interactive guard (lium/cli/ui.py confirm/prompt, DAH-2883).

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from lium.cli.logs.actions import StreamLogsAction
-from lium.cli.utils import CliFailure, EXIT_API_ERROR
+from lium.cli.utils import CliFailure, EXIT_API_ERROR, default_hint
 
 
 def test_an_error_frame_fails_the_command_with_the_server_reason():
@@ -16,6 +16,7 @@ def test_an_error_frame_fails_the_command_with_the_server_reason():
         next(lines)
     assert failed.value.exit_code == EXIT_API_ERROR
     assert failed.value.message == "Node is not reachable right now, try again shortly"
+    assert "CREATION_FAILED pod gets no more logs" in default_hint(failed.value.code, failed.value.exit_code)
 
 
 def test_lium_up_image_names_the_billing_pod_when_the_stream_errors(monkeypatch):

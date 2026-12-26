@@ -184,3 +184,9 @@ def test_bk_show_names_the_default_path_when_the_api_returns_none(monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert "path=/root," in result.output
+
+
+def test_bk_create_is_bk_now():
+    now, create = (CliRunner().invoke(cli, ["bk", name, "--help"]) for name in ("now", "create"))
+    assert create.exit_code == 0, create.output
+    assert create.output == now.output.replace("bk now", "bk create")
