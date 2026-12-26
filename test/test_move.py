@@ -50,7 +50,7 @@ def api(monkeypatch, tmp_path):
         if url.endswith("/pods/pod-old/move"):
             state.sent.append(kwargs["json"])
             answer = state.answers[len(state.sent) - 1]
-            if isinstance(answer, Exception):
+            if isinstance(answer, BaseException):
                 raise answer
             return answer
         assert method == "GET" and url.endswith("/pods"), (method, url)
