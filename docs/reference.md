@@ -195,8 +195,9 @@ lium mine --auto --renting-port-range 40000-40100
 lium mine --auto --hotkey <NEW_HOTKEY>
 
 # Opt-in host setup in the same run (off by default): Docker storage on xfs/pquota in an image file
-# (or --storage /dev/<spare disk> to FORMAT that disk, or --storage raid0 to ERASE and join blank disks of one size), NTP on and the driver/Docker/containerd packages held
+# (or --storage /dev/<spare disk> to FORMAT that disk), NTP on and the driver/Docker/containerd packages held
 curl -fsSL https://lium.io/mine.sh | bash -s -- --register <TOKEN> --storage file --host-tuning
+# --storage raid0 ERASES the blank disks of one size and joins them into one volume for Docker's data
 
 # Provider-portal automation (same surface as the portal frontend)
 lium config set provider.coldkey miner-prod        # one-time: persist wallet identity
