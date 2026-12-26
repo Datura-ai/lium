@@ -338,6 +338,17 @@ def test_the_storage_question_needs_a_yes_and_goes_on_without_an_answer(monkeypa
     assert "[y/N]" in capsys.readouterr().out
 
 
+def test_an_enter_typed_before_the_storage_question_does_not_answer_it(monkeypatch):
+    keyboard, terminal = os.openpty()
+    os.write(keyboard, b"\n")
+    monkeypatch.setattr(mine, "_STORAGE_QUESTION_SECS", 5)
+    monkeypatch.setattr(mine.console, "info", lambda text: os.write(keyboard, b"y\n"))
+    with os.fdopen(terminal) as stdin:
+        monkeypatch.setattr("sys.stdin", stdin)
+        assert mine._says_yes_in_time("Set it up now?") is True
+    os.close(keyboard)
+
+
 def test_the_storage_step_alone_installs_nothing_else(monkeypatch):
     calls = _storage_host(monkeypatch)
     monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: pytest.fail("installed"))

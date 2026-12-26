@@ -329,7 +329,10 @@ def _says_yes_in_time(question: str) -> bool:
     """False too when nobody answers: a person who pasted the portal's command may have walked away."""
     import select
     import sys
+    import termios
 
+    if sys.stdin.isatty():
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)   # an Enter typed during the install steps is not an answer
     console.info(f"{question} \\[y/N] (without an answer the install goes on in {_STORAGE_QUESTION_SECS // 60} min)")
     if not select.select([sys.stdin], [], [], _STORAGE_QUESTION_SECS)[0]:
         return False
