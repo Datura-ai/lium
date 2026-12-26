@@ -227,8 +227,9 @@ def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
     if not _has_sysbox():
         raise Exception(
             "Sysbox runtime not found in Docker (required by validators).\n"
-            f"Install it with: {_SYSBOX_SETUP_COMMAND}\n"
-            "then run `lium mine` again." + (f"\n{failure}" if failure else "")
+            + (f"Its setup stopped, fix this first:\n{failure}\n" if failure else "")
+            + f"Install it with: {_SYSBOX_SETUP_COMMAND}\n"
+            "then run `lium mine` again."
         )
     if failure:
         # the installer registers the runtime before its GPU checks, so a late failure still leaves sysbox-runc
@@ -286,6 +287,18 @@ def _install_sysbox(compute_dir: Path) -> str:
     except RuntimeError as exc:
         return str(exc)[-2000:]
     return ""
+
+
+def _setup_advice(compute_dir: Path) -> str:
+    """The setup script's FIX lines for what Sysbox installs without but the node is not listed or paid for: a driver
+    below the validators' minimum, a disk too small for idle pay. Empty when there are none."""
+    script = compute_dir / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
+    if not script.exists():
+        return ""
+    checks = f". {shlex.quote(str(script))}; check_nvidia_driver || true; check_total_disk_for_vram || true"
+    out = _run(["env", "SYSBOX_SETUP_LIB=1", "bash", "-c", checks], check=False, timeout=_QUICK_CHECK_SECS)[0]
+    results = re.split(r"\n(?=  (?:PASS|FIX|SKIP) )", "\n" + re.sub(r"\x1b\[[0-9;]*m", "", out))
+    return "\n".join(r for r in results if r.startswith("  FIX "))
 
 
 def _wait_for_dpkg(sudo: str, waiter: str) -> None:
@@ -1042,7 +1055,7 @@ def _check_renting_ports_apart(answers: dict, mappings: str = "") -> None:
         clash = sorted({p for pair in json.loads(mappings) for p in pair} & taken)
         if clash:
             raise click.UsageError(
-                f"RENTING_PORT_MAPPINGS in the saved .env uses {', '.join(map(str, clash))}, which the node's service "
+                f"RENTING_PORT_MAPPINGS uses {', '.join(map(str, clash))}, which the node's service "
                 "or SSH port would use; pick another service or SSH port."
             )
     elif answers["port_range"]:
@@ -1346,6 +1359,20 @@ def _renting_ports(value: str) -> set[int]:
     return ports
 
 
+def _renting_port_mappings(ctx, param, value: str | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        pairs = json.loads(value)
+        ok = len(pairs) >= 3 and all(len(p) == 2 and all(type(n) is int and 1 <= n <= 65535 for n in p) for p in pairs)
+    except (ValueError, TypeError):
+        ok = False
+    if not ok:
+        raise click.BadParameter(
+            f"{value!r}: give at least 3 [host port, outside port] pairs, e.g. '[[40001,50001],[40002,50002],[40003,50003]]'.")
+    return value
+
+
 def _renting_port_range(ctx, param, value: str | None) -> str | None:
     if value is None:
         return None
@@ -1424,11 +1451,25 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
     "public IP needs its own, e.g. 2201.",
 )
 @click.option(
+    "--ssh-public-port",
+    type=click.IntRange(1, 65535),
+    default=None,
+    help="Outside port the router or firewall forwards to --ssh-port, when the two differ (SSH_PUBLIC_PORT).",
+)
+@click.option(
     "--renting-port-range",
     callback=_renting_port_range,
     default=None,
     help="Ports rented pods are published on (RENTING_PORT_RANGE), e.g. 41000-41100 or 41000,41001,41002 "
     "(default: all ports). A second node behind the same public IP needs a range of its own.",
+)
+@click.option(
+    "--renting-port-mappings",
+    callback=_renting_port_mappings,
+    default=None,
+    metavar="JSON",
+    help="[host port, outside port] pairs for a router or firewall that forwards to other port numbers "
+    "(RENTING_PORT_MAPPINGS), e.g. '[[40001,50001],[40002,50002],[40003,50003]]'. Used instead of a range.",
 )
 @click.option(
     "--storage",
@@ -1449,8 +1490,8 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
 @click.pass_context
 @handle_errors
 def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token, portal_url, price, gpu_type,
-                 wait_minutes, ip, internal_port, external_port, ssh_port, renting_port_range, storage, storage_step,
-                 host_tuning):
+                 wait_minutes, ip, internal_port, external_port, ssh_port, ssh_public_port, renting_port_range,
+                 renting_port_mappings, storage, storage_step, host_tuning):
     """Set up this host as a Lium provider node: clone, configure, start and validate the executor.
 
     Before `docker compose up`, the service and SSH ports are checked on this host: a port
@@ -1548,6 +1589,10 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         external_port = external_port or int(saved["EXTERNAL_PORT"])
     ssh_port = ssh_port or (int(saved["SSH_PORT"]) if saved["SSH_PORT"].isdigit() else None)
     ssh_public = saved["SSH_PUBLIC_PORT"] if saved["SSH_PUBLIC_PORT"] != saved["SSH_PORT"] else ""  # equal: follows SSH_PORT
+    if ssh_public_port:
+        ssh_public = str(ssh_public_port)
+    if renting_port_mappings:
+        parsed["RENTING_PORT_MAPPINGS"] = renting_port_mappings
     renting_port_range = renting_port_range or saved["RENTING_PORT_RANGE"] or None
     # a rerun on an installed node keeps its hotkey: after --register it is the portal's, which the provider never saw
     hotkey = hotkey or parsed.get("MINER_HOTKEY_SS58_ADDRESS") or None
@@ -1562,7 +1607,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         raise click.UsageError(f"The service port and the public SSH port are both {int(public_ssh)}; pick different ports.")
     # NAT forwards win over the range in the validator: kept as written unless a different range replaces them
     mappings = ""
-    if parsed.get("RENTING_PORT_MAPPINGS") and answers["port_range"] == saved["RENTING_PORT_RANGE"].replace(" ", ""):
+    if renting_port_mappings or (
+            parsed.get("RENTING_PORT_MAPPINGS") and answers["port_range"] == saved["RENTING_PORT_RANGE"].replace(" ", "")):
         # the value dotenv parsed (spaces around =, quotes, several lines), written back as one line of JSON
         try:
             mappings = json.dumps(json.loads(parsed["RENTING_PORT_MAPPINGS"]), separators=(",", ":"))
@@ -1591,6 +1637,11 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         if not storage_ok:
             # outside the spinner: it prints the plan and may ask to confirm
             _setup_docker_storage(auto and not ask_storage, target_dir, storage, registering=ask_storage)
+        advice = _setup_advice(target_dir)
+        if advice:
+            from rich.markup import escape
+
+            console.warning(f"This node still needs, while no rental runs on it:\n{escape(advice)}")
         if host_tuning:
             _host_tuning()
         _check_free_disk(target_dir / "neurons" / "executor")

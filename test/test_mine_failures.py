@@ -178,6 +178,24 @@ def test_a_late_sysbox_installer_failure_with_the_runtime_present_is_printed_as_
     assert len(warnings) == 1 and "kernel too old" in warnings[0]
 
 
+def test_the_setup_scripts_driver_and_disk_fixes_reach_the_provider(tmp_path):
+    script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        '[ -n "$SYSBOX_SETUP_LIB" ] || exit 9\nset -e\n'
+        "check_nvidia_driver() { echo -e '  \\033[31mFIX\\033[0m  driver 570 is below 580'; echo '         sudo apt-get install x'; return 1; }\n"
+        "check_total_disk_for_vram() { echo -e '  \\033[32mPASS\\033[0m disk'; }\n"
+    )
+
+    assert mine._setup_advice(tmp_path) == "  FIX  driver 570 is below 580\n         sudo apt-get install x"
+
+
+@pytest.mark.parametrize("value", ["[[41000,51000]]", "41000:51000", "[[1,2],[3,4],[5,70000]]", "[1,2,3]"])
+def test_renting_port_mappings_must_be_three_port_pairs(value):
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--renting-port-mappings", value])
+    assert result.exit_code == 2 and "at least 3 [host port, outside port] pairs" in " ".join(result.output.split())
+
+
 _DENIED = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
 
 
@@ -662,6 +680,8 @@ _MAP_LINE = f"RENTING_PORT_MAPPINGS={_MAP}"
      _MAP_LINE),                                                                            # SSH change keeps the forwards
     (["--renting-port-range", "41000-41100"], False, "", "41000-41100",
      "docker compose up -d --force-recreate", _MAP_LINE),                                   # a chosen range replaces them
+    (["--renting-port-mappings", "[[42000, 52000], [42001, 52001], [42002, 52002]]"], False,
+     "[[42000,52000],[42001,52001],[42002,52002]]", "", "docker compose up -d --force-recreate", _MAP_LINE),
     (["--ssh-port", "2202"], True, _MAP, "", "docker compose up -d --no-recreate",
      _MAP_LINE),                                                                            # restart deferred under rentals
     (["--ssh-port", "2202"], False, _MAP, "", "docker compose up -d --force-recreate",
