@@ -39,7 +39,7 @@ def request_command(gpu: str, count, tier, auto_rent, max_price, hours, template
     With --auto-rent, Lium rents the cheapest node that matches within the
     window at or below --max-price, for --hours, with your configured SSH keys.
     A node where your rental failed to start in the last 24 hours comes last.
-    It needs --count, --max-price and a paid top-up. With --hours, your balance
+    It needs --count, --max-price and enough credit. With --hours, your balance
     must cover the whole run. Without it, one hour is enough, and the pod runs
     until you delete it or your balance runs out. Without -t, Lium picks a
     template that fits the node's GPU and driver.
