@@ -39,14 +39,17 @@ def api(monkeypatch, tmp_path):
     monkeypatch.setenv("LIUM_API_KEY", "test")
 
     class Api:
-        backup, answers, pods = "2026-01-02T00:00:00", [_Resp(NEW)], [POD]
+        backup, backup_id, answers, pods = "2026-01-02T00:00:00", "backup-1", [_Resp(NEW)], [POD]
 
     state = Api()
     state.sent = []
 
     def request(method, url, **kwargs):
         if url.endswith("/move-targets"):
-            return _Resp({"pod_id": "pod-old", "targets": TARGETS, "backup_completed_at": state.backup})
+            return _Resp({
+                "pod_id": "pod-old", "targets": TARGETS, "backup_completed_at": state.backup,
+                "backup_id": state.backup and state.backup_id,
+            })
         if url.endswith("/pods/pod-old/move"):
             state.sent.append(kwargs["json"])
             answer = state.answers[len(state.sent) - 1]
@@ -70,7 +73,7 @@ def test_a_move_asks_for_the_cheapest_machine_at_its_listed_price(api):
     assert (new["id"], new["name"], new["status"], new["ssh_cmd"]) == ("pod-new", "train", "PENDING", None)
     assert api.sent == [{
         "executor_id": "node-a", "expected_price_per_gpu_hour": 2.5, "allow_empty": False,
-        "backup_completed_at": "2026-01-02T00:00:00", "move_on_failed_start": True,
+        "backup_id": "backup-1", "move_on_failed_start": True,
     }]
 
 
@@ -91,6 +94,10 @@ def test_a_move_asks_for_the_cheapest_machine_at_its_listed_price(api):
                 "API error 409: Your new pod is starting; this pod's delete is still running. Press Move again in a "
                 "minute, or delete this pod yourself."
             ),
+            "with pod ID pod-old",
+        ),
+        (
+            LiumError("API error 409: Another SSH key change on this pod is in progress; try again shortly"),
             "with pod ID pod-old",
         ),
     ],
@@ -124,24 +131,32 @@ def test_a_refused_move_stays_a_plain_error(api):
     assert refused.value.code != "rent_outcome_unknown"
 
 
-@pytest.mark.parametrize("left", ["2026-01-01T00:00:00", None])
-def test_a_move_is_refused_when_only_an_older_backup_or_none_is_left(api, left):
+@pytest.mark.parametrize("left", ["backup-0", None])
+def test_a_move_is_refused_when_the_shown_backup_is_not_the_latest_any_more(api, left):
     lium = Lium(Config(api_key="test"))
     (pod,) = lium.ps()
-    shown, api.backup = api.backup, left
+    shown, api.backup_id = api.backup_id, left
     with pytest.raises(LiumError) as refused:
-        lium.move(pod, allow_empty=True, expected_backup_completed_at=shown)
+        lium.move(pod, allow_empty=True, expected_backup_id=shown)
     assert refused.value.code == "backup_gone" and not api.sent
 
 
 def test_cli_moves_nothing_when_the_shown_backup_is_gone_after_the_question(api, monkeypatch):
     def answer(*args, **kwargs):
-        api.backup = "2026-01-01T00:00:00"
+        api.backup_id = "backup-0"
         return True
 
     monkeypatch.setattr("lium.cli.ui.confirm", answer)
     result = CliRunner().invoke(cli, ["move", "train", "--json"])
     assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "backup_gone" and not api.sent
+
+
+def test_cli_moves_nothing_on_an_api_that_does_not_name_the_backup(api, monkeypatch):
+    monkeypatch.setattr(client_module.requests, "request", lambda method, url, **kwargs: _Resp(
+        {"targets": TARGETS, "backup_completed_at": api.backup} if url.endswith("/move-targets") else api.pods
+    ))
+    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "move_unavailable"
 
 
 def test_cli_ctrl_c_during_the_move_names_the_pod_and_support(api):
@@ -177,7 +192,7 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     assert "deleted before the files are restored" in " ".join(result.stderr.split())
     assert api.sent == [{
         "executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False,
-        "backup_completed_at": "2026-01-02T00:00:00", "move_on_failed_start": False,
+        "backup_id": "backup-1", "move_on_failed_start": False,
     }]
 
 

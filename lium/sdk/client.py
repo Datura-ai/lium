@@ -146,7 +146,11 @@ DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # in the 409s of ``POST /pods/{id}/move`` that are no refusal (they carry no code): an earlier move may still finish
-UNFINISHED_MOVE_TEXTS = ("already in progress, or its outcome is unknown", "this pod's delete is still running")
+UNFINISHED_MOVE_TEXTS = (
+    "already in progress, or its outcome is unknown",
+    "this pod's delete is still running",
+    "SSH key change on this pod is in progress",  # a move holds the same lock
+)
 # The rent answer's backup_notice repeated as a header (same text as the body field)
 BACKUP_NOTICE_HEADER = "X-Lium-Backup-Notice"
 # `request_same_origin` in `.utils` follows redirects for the credential-bearing HTTP paths of this package — renter SDK,
@@ -2958,9 +2962,16 @@ class Lium:
         Returns:
             The API's answer: ``targets``, up to 10 free machines with the pod's GPUs, cheapest first (``executor_id``,
             ``machine_name``, ``gpu_count``, ``price_per_gpu``, ``hourly_price``, ``tier``, ``country_code``, ...), and
-            ``backup_completed_at``, when the backup that a move restores was made (UTC), None without a backup.
+            ``backup_completed_at`` and ``backup_id``, when the backup that a move restores was made (UTC) and its ID,
+            None without a backup.
         """
-        return self._request("GET", f"/pods/{pod.id}/move-targets").json()
+        options = self._request("GET", f"/pods/{pod.id}/move-targets").json()
+        if "backup_id" not in options:  # an API version that does not take the arguments of `move` yet
+            raise LiumError(
+                "Moving a pod from the CLI and SDK is not available yet; the pod was not changed",
+                code="move_unavailable", hint="Move it on its page on lium.io, or write to support@lium.io",
+            )
+        return options
 
     @staticmethod
     def pick_move_target(targets: List[Dict[str, Any]], executor_id: Optional[str] = None) -> Dict[str, Any]:
@@ -2995,7 +3006,7 @@ class Lium:
         allow_empty: bool = False,
         *,
         expected_price_per_gpu_hour: Optional[float] = None,
-        expected_backup_completed_at: Optional[str] = None,
+        expected_backup_id: Optional[str] = None,
         move_on_failed_start: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Move a pod from a dead machine to another one with the same GPUs.
@@ -3014,9 +3025,9 @@ class Lium:
                 (:class:`LiumError` with code ``backup_gone``).
             expected_price_per_gpu_hour: The price you agreed to. The API refuses a price more than $0.01 per GPU-hour
                 above it (code ``price_changed``). Default: the price :meth:`move_targets` gives at the start of this call.
-            expected_backup_completed_at: The backup you agreed to: ``backup_completed_at`` of :meth:`move_targets`. When
-                only an older one or none is left, the pod is not moved (code ``backup_gone``). Default: the backup at
-                the start of this call.
+            expected_backup_id: The backup you agreed to: ``backup_id`` of :meth:`move_targets`. When it is not the
+                pod's latest one any more, the pod is not moved (code ``backup_gone``). Default: the backup at the start
+                of this call.
             move_on_failed_start: Start the new pod on another matching machine when this one fails to create it.
                 Default: only when you name no machine.
 
@@ -3030,12 +3041,10 @@ class Lium:
         """
         options = self.move_targets(pod)
         target = self.pick_move_target(options["targets"], executor_id)
-        backup = options["backup_completed_at"]
-        if expected_backup_completed_at and (
-            not backup or parse_api_timestamp(backup) < parse_api_timestamp(expected_backup_completed_at)
-        ):
+        backup_id = options["backup_id"]
+        if expected_backup_id and expected_backup_id != backup_id:
             raise LiumError(
-                f"The backup made {expected_backup_completed_at} is no longer available; the pod was not changed",
+                f"Backup {expected_backup_id} is no longer the pod's latest one; the pod was not changed",
                 code="backup_gone", hint="Look at the pod's current backup, then decide again",
             )
         price = target["price_per_gpu"] if expected_price_per_gpu_hour is None else expected_price_per_gpu_hour
@@ -3043,7 +3052,7 @@ class Lium:
             "executor_id": target["executor_id"],
             "expected_price_per_gpu_hour": price,
             "allow_empty": allow_empty,
-            "backup_completed_at": expected_backup_completed_at or backup,
+            "backup_id": backup_id,
             "move_on_failed_start": executor_id is None if move_on_failed_start is None else move_on_failed_start,
         }
         try:
