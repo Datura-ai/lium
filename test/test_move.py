@@ -82,6 +82,7 @@ def test_an_unknown_move_is_repeated_by_id_when_no_machine_is_free_and_the_old_p
         lium.move(pod)
     assert failed.value.code == "rent_outcome_unknown"
     assert "lium rm pod-old" in failed.value.hint and "request ID req-1" in failed.value.hint
+    assert "do not move it again" in failed.value.hint  # a new pod that is being removed is not listed
 
     api.targets = []  # the new pod took the last one
     assert lium.repeat_move("pod-old", **failed.value.payload)["id"] == "pod-new"

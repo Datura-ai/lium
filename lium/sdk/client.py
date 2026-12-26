@@ -3031,13 +3031,13 @@ class Lium:
         """Send a :meth:`move` whose outcome is unknown again, with the same values.
 
         ``lium.repeat_move(pod.id, **error.payload)`` after a :class:`LiumRentOutcomeUnknownError`. Look at :meth:`ps`
-        first. If it lists a new pod, call this only when that pod is RUNNING and its restored files are complete
+        first. While the old pod exists, call this only when the new one is RUNNING and its restored files are complete
         (:meth:`restore_logs`), as before removing the old pod yourself: a repeat deletes the old pod whatever state the
-        new one is in. If the new pod or its restore failed, keep both and write to support@lium.io.
+        new one is in. In any other case, also when no new pod is listed, keep the old pod and write to
+        support@lium.io.
 
         The API moves a pod only once and answers with the pod it already rented, also when that took the last free
-        machine or the old pod is gone from :meth:`ps`. If the first request never arrived, this one makes the move,
-        and nothing here checks the machine: use :meth:`move` for a first move.
+        machine or the old pod is gone. Nothing here checks the machine: use :meth:`move` for a first move.
 
         Args:
             pod: The pod that was moved, or its full ID.
@@ -3077,8 +3077,8 @@ class Lium:
                     payload=payload,
                     code="rent_outcome_unknown",
                     hint="Look at 'lium ps' before you remove anything. Once the new pod is RUNNING and its restored "
-                    f"files are complete, remove the old one with 'lium rm {pod_id}'. If only the old one is listed, "
-                    "move it again: that never rents a second pod. In any other case keep both and write to "
+                    f"files are complete, remove the old one with 'lium rm {pod_id}'. In any other case, also when no "
+                    "new pod is listed, keep the old one, do not move it again and write to "
                     f"support@lium.io with {f'request ID {request_id}' if request_id else f'pod ID {pod_id}'}",
                     request_id=request_id,
                 ) from second
