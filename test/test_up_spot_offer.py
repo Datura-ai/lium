@@ -1,5 +1,7 @@
 """A Secure node's Spot offer: `<id>:spot` rents it as Spot at the Spot price, the plain id as Secure."""
 
+from types import SimpleNamespace
+
 import pytest
 from click.testing import CliRunner
 
@@ -60,6 +62,8 @@ def test_a_node_without_an_offer_is_never_rented_as_secure_instead(sent):
 def test_cli_up_quotes_the_spot_price_and_warns_before_renting(monkeypatch, sent):
     monkeypatch.setattr(up_module, "ensure_config", lambda: None)
     monkeypatch.setattr(up_module, "Lium", lambda **kwargs: Lium(Config(api_key="test-key")))
+    monkeypatch.setattr(up_module, "show_workspace", lambda *args, **kwargs: None)
+    monkeypatch.setattr(Lium, "get_template", lambda self, template: SimpleNamespace(id="tpl-1"))
 
     result = CliRunner().invoke(cli, ["up", "offer:spot", "-t", "tpl-1"], input="n\n")
 
