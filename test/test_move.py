@@ -537,7 +537,8 @@ def test_cli_a_row_number_that_is_another_pods_name_is_refused(api, monkeypatch,
 
     api.pods = [{**POD, "pod_name": "1"}, {**POD, "id": "pod-other"}]  # row 1 and the pod named 1 are one pod
     CliRunner().invoke(cli, ["ps"])
-    moved = CliRunner().invoke(cli, ["move", "1", "--yes"])
+    monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
+    moved = CliRunner().invoke(cli, ["move", "1"], input="y\n")
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output
 
 
@@ -557,7 +558,8 @@ def test_cli_a_row_whose_pod_is_gone_never_moves_the_pod_named_like_it(api, monk
 
     monkeypatch.setattr(utils, "POD_INDEX_TTL_SECONDS", 600)
     api.pods = [{**named_1, "pod_name": "7"}]  # a number that was no row of the listing is only a name
-    moved = CliRunner().invoke(cli, ["move", "7", "--yes"])
+    monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
+    moved = CliRunner().invoke(cli, ["move", "7"], input="y\n")
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output
 
 
@@ -584,6 +586,24 @@ def test_cli_with_yes_takes_no_row_number(api, monkeypatch, tmp_path):
     monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
     asked = CliRunner().invoke(cli, ["move", "1"], input="y\n")  # the question names the pod
     assert asked.exit_code == 0 and len(api.sent) == 1, asked.output
+
+
+@pytest.mark.parametrize("rows_left", [["pod-old"], []])
+def test_cli_with_yes_never_moves_a_pod_named_like_the_row(api, monkeypatch, tmp_path, rows_left):
+    monkeypatch.setattr(utils.config, "config_dir", tmp_path)
+    api.pods = [{**POD, "id": "pod-other", "pod_name": "other"}, {**POD, "pod_name": "1"}]
+    listed = Lium.ps
+
+    def ps(self):  # while the move loads the pods, another 'lium ps' drops pod-other, the row 1 the caller saw
+        pods = listed(self)
+        utils.store_pod_selection([p for p in pods if p.id in rows_left])
+        return pods
+
+    monkeypatch.setattr(Lium, "ps", ps)
+    refused = CliRunner().invoke(cli, ["move", "1", "--yes", "--json"])
+    error = json.loads(refused.stderr.splitlines()[-1])["error"]
+    assert refused.exit_code == EXIT_CONFIGURATION_ERROR and error["code"] == "invalid_arguments" and not api.sent
+    assert "full ID" in error["hint"]
 
 
 def test_a_move_keeps_the_old_pods_host_key(api):

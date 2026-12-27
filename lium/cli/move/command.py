@@ -16,6 +16,8 @@ from lium.cli.utils import (
     json_output_requested,
     narrate_on_stderr_under_json,
     one_pod,
+    pod_indexes_allowed,
+    pod_row,
 )
 from lium.cli.workspaces.context import show_workspace
 from lium.sdk import Lium, LiumMoveInterruptedError
@@ -60,9 +62,10 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     lium = Lium()
     show_workspace(lium, acting=True, on_stderr=json_output)
     pod = one_pod(target, ui.load("Loading pods", lambda: lium.ps()), "move", literal=True)
-    if yes and target not in (pod.id, pod.name, pod.huid):  # another 'lium ps' in this shell can renumber the rows
+    # another 'lium ps' in this shell can renumber the rows, so even a pod named like the number may be the wrong one
+    if yes and pod_indexes_allowed() and pod_row(target) is not None:
         raise CliFailure(
-            "invalid_arguments", f"'{target}' is a row number, which can change. Nothing was moved.",
+            "invalid_arguments", f"'{target}' can be a row number, which can change. Nothing was moved.",
             EXIT_CONFIGURATION_ERROR, hint="With --yes, pass the pod's full ID from 'lium ps --json'",
         )
     options = ui.load("Looking for machines", lambda: lium.move_targets(pod))
