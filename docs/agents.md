@@ -78,7 +78,8 @@ Exit codes:
 
 - After `rent_outcome_unknown`, do not move again. Write to support@lium.io with the pod's ID.
 - After `move_interrupted`, do not move again. Wait for the pod in `data.id` to run. If the move used a backup, check `lium bk restore-logs <data.id>` for completion before using those files. If no logs appear for a workspace pod, ask the billing owner to check the new pod's Backups tab in the original workspace.
-- After a refusal the old pod is unchanged. Run `LIUM_NONINTERACTIVE=1 lium move <pod> --json` without `--yes`: stderr shows the current machine, price and backup, nothing moves, and it exits 2 (`confirmation_required`). Move again only after a new approval. Price and backup can change once more before the next run. To accept only what was approved, use `Lium.move(pod, executor_id=…, expected_price_per_gpu_hour=…, expected_backup_id=…)` with the values of `Lium.move_targets(pod)`.
+- After any refusal the old pod is unchanged. `move_unavailable` means the API does not take moves from the CLI and SDK yet, so the preview below fails with it too: move the pod on its page on lium.io, or write to support@lium.io.
+- After another refusal, look again before you decide. While the pod can be moved, `LIUM_NONINTERACTIVE=1 lium move <pod> --json` without `--yes` shows the current machine, price and backup on stderr, moves nothing and exits 2 (`confirmation_required`). Move again only after a new approval. Price and backup can change once more before the next run. To pin what was approved, use `Lium.move(pod, executor_id=…, expected_price_per_gpu_hour=…, expected_backup_id=…)` with the values of `Lium.move_targets(pod)`: it refuses another backup, and a price more than $0.01 per GPU-hour above the approved one.
 
 Pattern in a script:
 
