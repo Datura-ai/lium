@@ -29,13 +29,15 @@ def replace_command(target: str, max_price: float | None, off: bool, json_output
 
     With --max-price, Lium rents the same GPUs elsewhere once the pod's machine
     has been silent for an hour, or as soon as its provider takes it back, and
-    starts the pod there: same image, start command, SSH keys and volume, with
-    the last backup. You pay for the new pod from its start. If the old machine
-    comes back, the old pod runs and is billed again for up to 12 hours after
-    the new one started.
+    starts the pod there: same image, start command and SSH keys, with the last
+    backup. You pay for the new pod from its start. If the old machine comes
+    back, the old pod runs and is billed again for up to 12 hours after the new
+    one started.
 
-    Without an option it shows the setting. Deleting the pod or scheduling its
-    end turns it off. It needs a paid top-up and the personal workspace.
+    Without an option it shows the setting. Deleting the pod, scheduling its end
+    or attaching a volume turns it off. It needs a paid top-up and the personal
+    workspace, and does not work with an attached volume: two pods could write
+    to the same files.
 
     \b
     Examples:

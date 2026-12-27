@@ -3082,7 +3082,8 @@ class Lium:
         Returns:
             ``max_price_per_gpu_hour``: the limit you set, ``None`` when the switch is off;
             ``price_per_gpu_hour``: what the pod costs now; ``backup_completed_at``: the backup a new pod
-            gets in ``restore_path``, ``None`` when it starts empty; ``has_volume``: a volume comes along.
+            gets in ``restore_path``, ``None`` when it starts empty; ``has_volume``: a volume is
+            attached, so the switch cannot be turned on.
         """
         return self._request("GET", f"/pods/{pod.id}/keep-running").json()
 
@@ -3091,9 +3092,9 @@ class Lium:
 
         On: once the pod's machine has been silent for an hour, or as soon as its provider takes it back, Lium
         rents the same GPUs on another machine of the same tier at or below ``max_price_per_gpu_hour`` and starts
-        the pod there: same image, start command, SSH keys and volume, with the last backup. If the old machine
-        comes back, the old pod is billed again for up to 12 hours after the new one started. Deleting the pod or
-        scheduling its end turns it off.
+        the pod there: same image, start command and SSH keys, with the last backup. If the old machine comes
+        back, the old pod is billed again for up to 12 hours after the new one started. Deleting the pod,
+        scheduling its end or attaching a volume turns it off.
 
         Returns:
             The same answer as :meth:`automatic_replacement`.
