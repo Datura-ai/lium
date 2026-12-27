@@ -125,6 +125,16 @@ def test_prereqs_fail_without_a_sysbox_runc_runtime_and_print_the_official_insta
     assert mine._SYSBOX_SETUP_COMMAND in str(err.value)
 
 
+def test_prereqs_say_reboot_when_the_driver_was_updated_without_one(monkeypatch):
+    # nvidia-smi prints this on stdout and exits 18
+    script = "echo 'Failed to initialize NVML: Driver/library version mismatch'; exit 18; #"
+    run = mine._run
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: run(f"{script} {cmd}", **kw))
+    with pytest.raises(Exception, match="Reboot this server"):
+        mine._check_prereqs()
+
+
 def _sysbox_install_host(monkeypatch, tmp_path, *, install_ok: bool, registers_before_failing: bool = False,
                          toolkit_present: bool = True):
     script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"

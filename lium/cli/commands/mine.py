@@ -194,7 +194,15 @@ def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
         raise Exception("NVIDIA GPU driver not found (nvidia-smi missing)")
 
     show("nvidia-smi")
-    _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
+    try:
+        _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
+    except RuntimeError as e:
+        if "Driver/library version mismatch" not in str(e):
+            raise
+        raise Exception(
+            "The NVIDIA driver was updated, but the old version is still loaded, so the GPUs can't be read.\n"
+            "Reboot this server (if a rental is running on it, wait until it ends), then run the same command again."
+        ) from e
 
     # Validators reject a node whose Docker has no sysbox-runc runtime; without this check the
     # provider learns it from the preflight or a validator cycle later. The installer also installs the
