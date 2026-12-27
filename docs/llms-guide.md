@@ -238,9 +238,11 @@ lium rm "$POD" --in 30m -y                     # stop 30 minutes from now; run a
 lium rm "$POD" --at "tomorrow 01:00" -y        # local time
 lium schedules list                            # then cancel by its row number:
 lium schedules rm 1
-lium reboot "$POD"                             # new container, files kept, processes gone; no prompt
+lium reboot "$POD"                             # new container with all files of the old one, also /tmp; processes gone; no prompt
 lium reset-gpu "$POD" -y                       # hung GPU: stops all processes, keeps files
 ```
+
+If the node no longer has the old container, a reboot brings back only the pod's volume and `/mnt`; the pod's events say so. A template switch or an edit always starts from the image and keeps only those two.
 
 ## Storage
 
@@ -307,7 +309,7 @@ Copy your results first: removal cannot be undone. `lium rm -a -y` removes every
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
-NAME=job-$(date +%s)
+NAME=job-$(date +%s)-$$-$RANDOM                                         # unique: the trap removes the pod by this name
 trap 'lium rm "$NAME" --name-only -y >/dev/null 2>&1 || true' EXIT      # also after an error; results are copied before the end
 
 lium up --gpu H100 -c 1 --name "$NAME" --ttl 4h --verify-gpus --strict-gpus -y --json > pod.json

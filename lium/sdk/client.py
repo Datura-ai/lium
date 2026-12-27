@@ -2928,7 +2928,7 @@ class Lium:
         return self.down(pod, feedback=feedback, rating=rating)
 
     def reboot(self, pod: PodInfo, volume_id: Optional[str] = None) -> Dict[str, Any]:
-        """Reboot a pod.
+        """Reboot a pod: a new container with all files of the old one; running processes end.
 
         Args:
             pod: Pod to reboot.

@@ -26,7 +26,7 @@ from .actions import RebootPodsAction
 @click.option("--volume-id", help="Volume to attach when rebooting: its HUID (as `lium volumes` shows) or its ID")
 @handle_errors
 def reboot_command(targets: Optional[str], all: bool, volume_id: Optional[str]):
-    """Reboot GPU pods."""
+    """Reboot GPU pods: a new container with all files of the old one; running processes end."""
 
     # Validate
     valid, error = validation.validate(targets, all)
