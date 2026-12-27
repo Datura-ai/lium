@@ -8,7 +8,9 @@ from click.testing import CliRunner
 
 from lium.cli.cli import cli
 from lium.cli.utils import EXIT_CONFIGURATION_ERROR, EXIT_GENERAL_ERROR
-from lium.sdk import Config, Lium, LiumError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError
+from lium.sdk import (
+    Config, Lium, LiumError, LiumNotFoundError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError,
+)
 from lium.sdk import client as client_module
 
 POD = {
@@ -50,7 +52,7 @@ def api(monkeypatch, tmp_path):
                 "pod_id": "pod-old", "targets": TARGETS, "backup_completed_at": state.backup,
                 "backup_id": state.backup and state.backup_id,
             })
-        if url.endswith("/pods/pod-old/move"):
+        if url.endswith("/pods/pod-old/move/v2"):
             state.sent.append(kwargs["json"])
             answer = state.answers[len(state.sent) - 1]
             if isinstance(answer, BaseException):
@@ -75,6 +77,18 @@ def test_a_move_asks_for_the_cheapest_machine_at_its_listed_price(api):
         "executor_id": "node-a", "expected_price_per_gpu_hour": 2.5, "allow_empty": False,
         "backup_id": "backup-1", "move_on_failed_start": True,
     }]
+
+
+@pytest.mark.parametrize(
+    "answer, code", [("Resource not found: Not Found", "move_unavailable"), ("Resource not found: Pod not found", None)]
+)
+def test_a_server_without_the_v2_route_moves_nothing(api, answer, code):
+    api.answers = [LiumNotFoundError(answer)]
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    with pytest.raises(LiumError) as refused:
+        lium.move(pod)
+    assert refused.value.code == code and len(api.sent) == 1
 
 
 @pytest.mark.parametrize(

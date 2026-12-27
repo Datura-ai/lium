@@ -2967,11 +2967,15 @@ class Lium:
         """
         options = self._request("GET", f"/pods/{pod.id}/move-targets").json()
         if "backup_id" not in options:  # an API version that does not take the arguments of `move` yet
-            raise LiumError(
-                "Moving a pod from the CLI and SDK is not available yet; the pod was not changed",
-                code="move_unavailable", hint="Move it on its page on lium.io, or write to support@lium.io",
-            )
+            raise self._move_unavailable()
         return options
+
+    @staticmethod
+    def _move_unavailable() -> LiumError:
+        return LiumError(
+            "Moving a pod from the CLI and SDK is not available yet; the pod was not changed",
+            code="move_unavailable", hint="Move it on its page on lium.io, or write to support@lium.io",
+        )
 
     @staticmethod
     def pick_move_target(targets: List[Dict[str, Any]], executor_id: Optional[str] = None) -> Dict[str, Any]:
@@ -3056,8 +3060,13 @@ class Lium:
             "move_on_failed_start": executor_id is None if move_on_failed_start is None else move_on_failed_start,
         }
         try:
-            # one call rents the new pod and deletes the old one, which can take longer than the 30 s default
-            created = self._request("POST", f"/pods/{pod.id}/move", json=payload, retry=False, timeout=120).json()
+            # one call rents the new pod and deletes the old one, which can take longer than the 30 s default. During an
+            # API release a server without `backup_id` can still answer: it has no v2 route, so it changes nothing
+            created = self._request("POST", f"/pods/{pod.id}/move/v2", json=payload, retry=False, timeout=120).json()
+        except LiumNotFoundError as e:
+            if "pod not found" in str(e).lower():
+                raise
+            raise self._move_unavailable() from e
         except (requests.RequestException, LiumError, KeyboardInterrupt) as e:
             reason = f"{type(e).__name__}: {e}"
             if isinstance(e, KeyboardInterrupt):
