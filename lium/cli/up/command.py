@@ -830,13 +830,16 @@ def up_command(
         raise CliFailure(
             exc.code or "rent_rejected",
             f"Node {executor.huid} {'may or may not be rented' if exc.code == 'rent_outcome_unknown' else 'could not be rented'}: "
-            f"{exc}. Run 'lium ps' to check whether a pod was created. "
+            f"{str(exc).rstrip('.')}. Run 'lium ps' to check whether a pod was created. "
             f"Run 'lium ls --format json' for the nodes rentable now.{kept}",
             EXIT_API_ERROR,
             # the server's request_id (DAH-3057) next to the volume the rent leaves behind
             data={**(_api_error_data(exc) or {}), **created_volume} or None,
             # a price or intro that changed after the prompt: nothing was rented, the next run quotes the new one
-            hint=exc.hint or ("Run 'lium up' again to see the new price." if exc.code == "price_changed" else None),
+            hint=exc.hint or {
+                "price_changed": "Run 'lium up' again to see the new price.",
+                "node_rented_in_other_mode": "Pick another node from 'lium ls'",
+            }.get(exc.code),
         )
 
     pod_id = result.data["pod_id"]
@@ -1060,7 +1063,7 @@ def up_command(
             if isinstance(exc, (LiumError, requests.RequestException)):
                 raise _post_rent_failure(
                     exc, billing_pod, "installing Jupyter",
-                    note=f" Jupyter is NOT installed; add it with 'lium update {pod.huid} --jupyter <port>'.",
+                    note=f" Jupyter is NOT installed; add it with 'lium update {pod.huid} --jupyter'.",
                 )
             raise
 
@@ -1072,7 +1075,7 @@ def up_command(
                 EXIT_GENERAL_ERROR,
                 data=billing_pod,
                 # The pod exists and bills; running `up` again would rent a second one.
-                hint=f"The pod is up: add Jupyter with 'lium update {pod.huid} --jupyter <port>' "
+                hint=f"The pod is up: add Jupyter with 'lium update {pod.huid} --jupyter' "
                      "instead of running 'lium up' again",
             )
         # ``pod`` was fetched before the install; the JSON below must show the URL it produced.

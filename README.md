@@ -128,7 +128,7 @@ The [full reference](https://github.com/Datura-ai/lium/blob/main/docs/reference.
 | You want to | Look at |
 |---|---|
 | Know a job's cost before renting | `lium quote <node> --hours 2` |
-| Open Jupyter | `lium up 1 --jupyter`, or `lium update <pod> --jupyter 8888` |
+| Open Jupyter | `lium up 1 --jupyter`, or `lium update <pod> --jupyter` |
 | Keep data between pods | `lium volumes`, `lium bk` (backups) |
 | Rent several nodes on one fast network | `lium clusters` |
 | Share an account, or cap what a key may spend | `lium workspaces`, `lium keys` |

@@ -209,18 +209,20 @@ def test_a_stopped_container_the_node_could_not_start_gets_the_support_step(monk
 
     hint = json.loads(result.stderr)["error"]["hint"]
     assert "did not start or was not started, contact support with the pod name" in hint
+    assert "lium reboot <pod>" in hint and "still runs" not in hint
     assert "is not running" in message and "did not start" in message
 
 
-def test_a_reset_that_still_runs_gets_the_support_step_and_no_retry(monkeypatch):
+@pytest.mark.parametrize("error", [LiumError, LiumGpuOperationError])
+def test_a_reset_that_still_runs_says_only_to_wait(monkeypatch, error):
     # DAH-6741 review: the node's words when its host reset unit hangs; the pod is stopped and a retry would overlap
     message = "GPU reset failed: the container was not started again while the GPU reset still runs"
 
-    result, _ = _run(monkeypatch, ["my-pod", "--yes", "--json"], LiumError(message, code="reset_not_supported"))
+    result, _ = _run(monkeypatch, ["my-pod", "--yes", "--json"], error(message, code="reset_not_supported"))
 
     hint = json.loads(result.stderr)["error"]["hint"]
-    assert "was not started, contact support with the pod name" in hint
-    assert "If it says the GPU reset still runs, do not retry while it runs" in hint
+    assert hint.startswith("Wait for the GPU reset to finish; do not reset again or reboot")
+    assert "lium reboot" not in hint and "lium up" not in hint
 
 
 def test_a_refusal_before_the_pod_stopped_says_nothing_about_the_container(monkeypatch):

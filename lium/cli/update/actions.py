@@ -11,7 +11,9 @@ class InstallJupyterAction:
         """Execute Jupyter installation."""
         lium: Lium = ctx["lium"]
         pod: PodInfo = ctx["pod"]
-        port: int = ctx["port"]
+        port = ctx["port"] or next((int(p) for p in pod.ports or {} if int(p) != 22), None)
+        if port is None:
+            return ActionResult(ok=False, data={}, error="The pod exposes no port besides SSH")
 
         lium.install_jupyter(pod, jupyter_internal_port=port)
 

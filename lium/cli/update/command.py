@@ -19,7 +19,8 @@ from .actions import InstallJupyterAction
 
 @click.command("update")
 @click.argument("target")
-@click.option("--jupyter", type=int, help="Install Jupyter Notebook on specified internal port")
+@click.option("--jupyter", type=int, is_flag=False, flag_value=0, metavar="[PORT]",
+              help="Install Jupyter Notebook, on the pod's first exposed port besides SSH or on the PORT given")
 @handle_errors
 def update_command(target: str, jupyter: Optional[int]):
     """Update configuration of a running pod.
@@ -31,8 +32,8 @@ def update_command(target: str, jupyter: Optional[int]):
 
     \b
     Examples:
-      lium update 1 --jupyter 8888          # Install Jupyter on pod #1
-      lium update eager-wolf-aa --jupyter 8889  # Install Jupyter on specific pod
+      lium update 1 --jupyter                   # Install Jupyter on pod #1
+      lium update eager-wolf-aa --jupyter 8889  # On a port the pod exposes
     """
 
     # Validate
@@ -65,7 +66,7 @@ def update_command(target: str, jupyter: Optional[int]):
             "jupyter_install_failed",
             result.error or "Failed to install Jupyter Notebook",
             EXIT_GENERAL_ERROR,
-            hint=f"Check the pod is RUNNING in 'lium ps', then retry 'lium update {target} --jupyter {jupyter}'",
+            hint=f"Check the pod is RUNNING in 'lium ps', then retry 'lium update {target} --jupyter'",
         )
 
     jupyter_url = result.data.get("jupyter_url")
