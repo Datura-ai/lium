@@ -371,6 +371,19 @@ class LiumTransferInterruptedError(KeyboardInterrupt):
         self.request_id = None
 
 
+class LiumMoveInterruptedError(KeyboardInterrupt):
+    """Ctrl-C ended :meth:`Lium.move` after its POST: the pod may have moved. A ``KeyboardInterrupt``, so a loop with
+    ``except LiumError`` stops here and moves no other pod; ``code`` and ``hint`` as in the
+    :class:`LiumRentOutcomeUnknownError` of a move.
+    """
+
+    def __init__(self, message: str, *, executor_id: str, hint: str) -> None:
+        super().__init__(message)
+        self.code = "rent_outcome_unknown"
+        self.executor_id = executor_id
+        self.hint = hint
+
+
 class LiumRentOutcomeUnknownError(LiumError):
     """:meth:`Lium.up` could not confirm a rent's result; check ``ps()`` before renting again, a pod may be billing.
 

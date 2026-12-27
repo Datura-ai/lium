@@ -43,6 +43,7 @@ from .exceptions import (
     LiumBudgetExceededError,
     LiumCardTopUpError,
     LiumChargeOutcomeUnknownError,
+    LiumMoveInterruptedError,
     LiumTransferInterruptedError,
     LiumRentOutcomeUnknownError,
     LiumError,
@@ -145,11 +146,12 @@ ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # checked with fullmatch: `$` 
 DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# in the 409s of ``POST /pods/{id}/move`` that are no refusal (they carry no code): an earlier move may still finish
+# in the 409s of ``POST /pods/{id}/move`` that are no refusal (they carry no code): a move is not finished
 UNFINISHED_MOVE_TEXTS = (
     "already in progress, or its outcome is unknown",
     "this pod's delete is still running",
     "SSH key change on this pod is in progress",  # a move holds the same lock
+    "delete the new pod",  # its removal failed; both pods have the same name, so this advice can hit the old one
 )
 # The rent answer's backup_notice repeated as a header (same text as the body field)
 BACKUP_NOTICE_HEADER = "X-Lium-Backup-Notice"
@@ -3039,9 +3041,10 @@ class Lium:
             The new pod as :meth:`up` returns it. It is still starting: pass it to :meth:`wait_ready`.
 
         Raises:
-            LiumRentOutcomeUnknownError: no usable answer, Ctrl-C while waiting for it, or an earlier move of this pod is
-                not finished. The request is sent once and the pod may have moved: remove no pod, do not move it again,
-                and write to support@lium.io with the pod's ID and ``request_id``.
+            LiumRentOutcomeUnknownError: no usable answer, an earlier move of this pod is not finished, or the new pod of
+                a refused move could not be removed. The request is sent once and the pod may have moved: remove no pod,
+                do not move it again, and write to support@lium.io with the pod's ID and ``request_id``.
+            LiumMoveInterruptedError: Ctrl-C while waiting for the answer; a ``KeyboardInterrupt`` with the same hint.
         """
         options = self.move_targets(pod)
         target = self.pick_move_target(options["targets"], executor_id)
@@ -3080,15 +3083,18 @@ class Lium:
             elif isinstance(e, LiumError) and not isinstance(e, LiumServerError):
                 if not any(text in str(e) for text in UNFINISHED_MOVE_TEXTS):
                     raise
-                reason = "an earlier move of it is not finished"
+                reason = "a move of it is not finished"
             request_id = getattr(e, "request_id", None)
-            raise LiumRentOutcomeUnknownError(
+            message = (
                 f"The move of pod {pod.id} could not be confirmed ({reason}); a new pod may be running on "
-                f"machine {target['executor_id']} and the old one may still be billed",
-                executor_id=target["executor_id"],
-                code="rent_outcome_unknown",
-                hint=f"Remove no pod and do not move it again: write to support@lium.io with pod ID {pod.id}"
-                + (f" and request ID {request_id}" if request_id else ""),
+                f"machine {target['executor_id']} and the old one may still be billed"
+            )
+            hint = f"Remove no pod and do not move it again: write to support@lium.io with pod ID {pod.id}" + (
+                f" and request ID {request_id}" if request_id else "")
+            if isinstance(e, KeyboardInterrupt):
+                raise LiumMoveInterruptedError(message, executor_id=target["executor_id"], hint=hint) from e
+            raise LiumRentOutcomeUnknownError(
+                message, executor_id=target["executor_id"], code="rent_outcome_unknown", hint=hint,
                 request_id=request_id,
             ) from e
         forget_host_key(pod)

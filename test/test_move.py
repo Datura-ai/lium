@@ -102,7 +102,6 @@ def test_a_server_without_the_v2_route_moves_nothing(api, answer, code):
     "lost, support", [
         (requests.ConnectionError("reset"), "with pod ID pod-old"),
         (LiumServerError("bad gateway", request_id="req-1"), "with pod ID pod-old and request ID req-1"),
-        (KeyboardInterrupt(), "with pod ID pod-old"),
         (
             LiumError(
                 "API error 409: A move of this pod is already in progress, or its outcome is unknown; check your pod list.",
@@ -120,6 +119,13 @@ def test_a_server_without_the_v2_route_moves_nothing(api, answer, code):
         (
             LiumError("API error 409: Another SSH key change on this pod is in progress; try again shortly"),
             "with pod ID pod-old",
+        ),
+        (
+            LiumError(
+                "API error 409: That machine turned Spot while it was being rented; delete the new pod train yourself. "
+                "Your pod is untouched.", request_id="req-3",
+            ),
+            "with pod ID pod-old and request ID req-3",
         ),
     ],
 )
@@ -154,11 +160,15 @@ def test_a_rate_limited_move_is_a_refusal_and_is_not_sent_again(api):
     assert len(api.sent) == 1
 
 
-def test_a_refused_move_stays_a_plain_error(api):
-    api.answers = [LiumError("API error 409: The pod's node is up.")]
+@pytest.mark.parametrize("text", [
+    "The pod's node is up.",
+    "That machine turned Spot while it was being rented; the new pod is being removed. Your pod is untouched.",
+])
+def test_a_refused_move_stays_a_plain_error(api, text):
+    api.answers = [LiumError(f"API error 409: {text}")]
     lium = Lium(Config(api_key="test"))
     (pod,) = lium.ps()
-    with pytest.raises(LiumError, match="node is up") as refused:
+    with pytest.raises(LiumError, match=text) as refused:
         lium.move(pod)
     assert refused.value.code != "rent_outcome_unknown"
 
@@ -189,6 +199,20 @@ def test_cli_moves_nothing_on_an_api_that_does_not_name_the_backup(api, monkeypa
     ))
     result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
     assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "move_unavailable"
+
+
+def test_ctrl_c_during_a_move_ends_a_loop_that_catches_lium_errors(api):
+    api.answers = [KeyboardInterrupt(), _Resp(NEW)]
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    with pytest.raises(KeyboardInterrupt) as stopped:
+        for each in (pod, pod):
+            try:
+                lium.move(each)
+            except LiumError:
+                continue
+    assert len(api.sent) == 1 and stopped.value.executor_id == "node-a"
+    assert stopped.value.code == "rent_outcome_unknown" and stopped.value.hint.endswith("with pod ID pod-old")
 
 
 def test_cli_ctrl_c_during_the_move_names_the_pod_and_support(api):
@@ -278,4 +302,24 @@ def test_cli_a_row_number_that_is_another_pods_name_is_refused(api, monkeypatch,
     api.pods = [{**POD, "pod_name": "1"}, {**POD, "id": "pod-other"}]  # row 1 and the pod named 1 are one pod
     CliRunner().invoke(cli, ["ps"])
     moved = CliRunner().invoke(cli, ["move", "1", "--yes"])
+    assert moved.exit_code == 0 and len(api.sent) == 1, moved.output
+
+
+@pytest.mark.parametrize("old_listing", [False, True])
+def test_cli_a_row_whose_pod_is_gone_never_moves_the_pod_named_like_it(api, monkeypatch, tmp_path, old_listing):
+    monkeypatch.setattr(utils.config, "config_dir", tmp_path)
+    named_1 = {**POD, "pod_name": "1"}
+    api.pods = [{**POD, "id": "pod-other"}, named_1]
+    CliRunner().invoke(cli, ["ps"])
+    if old_listing:
+        monkeypatch.setattr(utils, "POD_INDEX_TTL_SECONDS", -1)
+    else:
+        api.pods = [named_1]
+    refused = CliRunner().invoke(cli, ["move", "1", "--yes", "--json"])
+    assert refused.exit_code == EXIT_CONFIGURATION_ERROR and not api.sent, refused.output
+    assert json.loads(refused.stderr.splitlines()[-1])["error"]["code"] == "stale_pod_index"
+
+    monkeypatch.setattr(utils, "POD_INDEX_TTL_SECONDS", 600)
+    api.pods = [{**named_1, "pod_name": "7"}]  # a number that was no row of the listing is only a name
+    moved = CliRunner().invoke(cli, ["move", "7", "--yes"])
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output

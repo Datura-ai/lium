@@ -8,6 +8,7 @@ import click
 from lium.cli import ui
 from lium.cli.utils import (
     CliFailure,
+    EXIT_API_ERROR,
     EXIT_CONFIGURATION_ERROR,
     EXIT_GENERAL_ERROR,
     format_date,
@@ -16,7 +17,7 @@ from lium.cli.utils import (
     narrate_on_stderr_under_json,
     one_pod,
 )
-from lium.sdk import Lium
+from lium.sdk import Lium, LiumMoveInterruptedError
 from lium.sdk.utils import generate_huid
 
 
@@ -85,11 +86,14 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             ui.warning("Nothing moved")
             return
 
-    new = ui.load(f"Moving {pod.huid}", lambda: lium.move(
-        pod, machine["executor_id"], allow_empty=empty or not backup,
-        expected_price_per_gpu_hour=machine["price_per_gpu"], expected_backup_id=options["backup_id"],
-        move_on_failed_start=node is None,
-    ))
+    try:
+        new = ui.load(f"Moving {pod.huid}", lambda: lium.move(
+            pod, machine["executor_id"], allow_empty=empty or not backup,
+            expected_price_per_gpu_hour=machine["price_per_gpu"], expected_backup_id=options["backup_id"],
+            move_on_failed_start=node is None,
+        ))
+    except LiumMoveInterruptedError as e:
+        raise CliFailure(e.code, str(e), EXIT_API_ERROR, hint=e.hint) from e
     if json_output:
         click.echo(json.dumps(new, sort_keys=True))
         return

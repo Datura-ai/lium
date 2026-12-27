@@ -1187,6 +1187,8 @@ class TargetMatch:
     pod: PodInfo
     target: str
     via_index: bool = False
+    # TARGET is also a row of the last `lium ps` that names no live pod any more: why that row was refused
+    stale_row: Optional[CliFailure] = None
 
 
 def _resolve_pod_index(
@@ -1277,12 +1279,13 @@ def resolve_targets(
         if allow_index:
             try:
                 pod = _resolve_pod_index(target, all_pods, snapshot, now)
-            except CliFailure:
+            except CliFailure as e:
                 # "42" with no usable listing may still be the pod literally named 42.
                 pod = _exact_match(target, all_pods)
                 if pod is None:
                     raise
-                matches.append(TargetMatch(pod, target))
+                was_a_row = snapshot is not None and int(target) <= len(snapshot["pods"])
+                matches.append(TargetMatch(pod, target, stale_row=e if was_a_row else None))
                 continue
             if pod is not None:
                 matches.append(TargetMatch(pod, target, via_index=True))
@@ -1304,7 +1307,7 @@ def one_pod(target: str, all_pods: List[PodInfo], command: str) -> PodInfo:
     """The one pod TARGET names, for a command that acts on a single pod (``reset-gpu``, ``gpu-clocks``, ``move``).
 
     A full ID wins over a name; a name or huid that several pods share is refused, and so is a row number of the last
-    ``lium ps`` that is another pod's name.
+    ``lium ps`` that is another pod's name, also when the listing is old or that row's pod is gone.
     """
     matches = resolve_targets(target, all_pods) if all_pods else []
     if not matches:
@@ -1312,6 +1315,8 @@ def one_pod(target: str, all_pods: List[PodInfo], command: str) -> PodInfo:
     if len(matches) > 1:
         raise CliFailure("invalid_arguments", f"{command} takes one pod", EXIT_CONFIGURATION_ERROR)
     (match,) = matches
+    if match.stale_row:
+        raise match.stale_row
     same = [p for p in all_pods if p.id == match.target] or [
         p for p in all_pods if match.target in (p.name, p.huid) or (match.via_index and p is match.pod)
     ]

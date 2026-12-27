@@ -650,7 +650,7 @@ The old pod is deleted as soon as the new one is rented, before the files are re
 
 The new pod has a new id and SSH address: `ready = lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. For a new pod that does not get ready, pass `next(pod for pod in lium.ps() if pod.id == new["id"])` instead. `lium.move_targets(pod)` lists the machines and prices without changing anything.
 
-If a move raises `LiumRentOutcomeUnknownError`, the pod may have moved, and nothing was sent a second time. Remove no pod, do not move it again, and write to support@lium.io with the pod's ID and, if there is one, `error.request_id`.
+If a move raises `LiumRentOutcomeUnknownError`, or `LiumMoveInterruptedError` after Ctrl-C, the pod may have moved, and nothing was sent a second time. Remove no pod, do not move it again, and write to support@lium.io with the pod's ID and, if there is one, `error.request_id`.
 
 A server or a training run should outlive the call that starts it. `run_background()` starts it detached with a PID file, an exit-code file and a log on the pod (plus the process's boot id and start time in a `.id` file, so `status()` and `kill()` never take a PID reused after a pod restart for the job; a job without that file reads `gone` and is not signalled), and the returned `Job` knows how to wait for it:
 
