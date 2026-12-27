@@ -267,7 +267,7 @@ lium reboot my-pod --volume-id <VOLUME_HUID>  # Reboot with a volume attached (H
 
 # The machine under a pod died: move the pod to another one with the same GPUs
 lium move my-pod                             # Shows machine, price and backup, then asks
-lium move <full pod ID> --to cosmic-hawk-f2 --yes   # A machine you picked, no question
+lium move 11111111-1111-4111-8111-111111111111 --to cosmic-hawk-f2 --yes   # A machine you picked, no question: full pod ID only
 
 # Sync directories to pods
 lium rsync my-pod ./project                    # Sync to /root/project

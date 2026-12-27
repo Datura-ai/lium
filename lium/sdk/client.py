@@ -148,7 +148,7 @@ DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 MOVE_CHANGED_HINTS = {
     "backup_gone": "The pod was not changed. Look at its current backup, then decide again",
-    "price_changed": "The pod was not changed. Look at the current price, then decide again",
+    "price_changed": "The pod was not changed. Look at its current price and backup, then decide again",
     "rate_limited": "The pod was not changed. Wait a minute, look at its current price and backup, then decide again",
 }
 # Older move endpoints describe an unresolved 409 only in the message or hint.
@@ -3045,7 +3045,8 @@ class Lium:
             allow_empty: Allow a move without a backup, losing files outside attached volumes. By default the API
                 refuses a move without a backup (:class:`LiumError` with code ``backup_gone``).
             expected_price_per_gpu_hour: The price you agreed to. The API refuses a price more than $0.01 per GPU-hour
-                above it (code ``price_changed``). Default: the price :meth:`move_targets` gives at the start of this call.
+                above it, or one that rises during the rental (code ``price_changed``). Default: the price
+                :meth:`move_targets` gives at the start of this call.
             expected_backup_id: Pass the ``backup_id`` from :meth:`move_targets`, including ``None`` for an empty
                 preview. If it changed by the time this call checks, the move is refused (``backup_gone``).
                 Omit this argument to use the latest backup at the start of this call.
@@ -3126,6 +3127,14 @@ class Lium:
                 if e.code != "rent_outcome_unknown" and not any(
                     text in legacy_text for text in UNFINISHED_MOVE_TEXTS
                 ):
+                    if "retry" in legacy_text:
+                        # The rent's own refusals, e.g. "The node's price changed. Please retry the rental.", have only
+                        # the general code of their status, and its hint says retry too.
+                        if "price changed" in legacy_text:
+                            e.code = "price_changed"
+                        e.args = (str(e).replace(" Please retry the rental.", ""),)
+                        e.hint = MOVE_CHANGED_HINTS["price_changed"]
+                        e.data.pop("hint", None)
                     raise
                 reason = "a move may still be in progress"
             request_id = getattr(e, "request_id", None)

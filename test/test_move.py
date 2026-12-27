@@ -443,6 +443,7 @@ def test_cli_restore_hint_follows_only_the_replacement_uuid(api, monkeypatch):
         return []
 
     # a runner with only an API key and no ssh-keygen must be able to follow the restore
+    monkeypatch.setenv("LIUM_SSH_KEY_PATH", "")
     monkeypatch.setattr("lium.cli.init.actions.SetupSshKeyAction.execute", lambda self, ctx: pytest.fail("SSH key set up"))
     monkeypatch.setattr(Lium, "restore_logs", logs)
     api.pods = [{**POD, "id": "pod-other", "pod_name": replacement}, {**POD, "id": replacement}]
@@ -566,6 +567,28 @@ def test_a_changed_backup_or_price_never_passes_on_the_hint_to_move_again(api, c
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert error["code"] == code and error["exit_code"] == EXIT_API_ERROR and len(api.sent) == 1
     assert "decide again" in error["hint"] and "allow_empty" not in error["hint"]
+
+
+@pytest.mark.parametrize("what, code", [("price", "price_changed"), ("tier", "conflict")])
+def test_a_refusal_of_the_rent_never_passes_on_its_advice_to_retry(api, what, code):
+    text = f"The node's {what} changed. Please retry the rental."
+    hint = "The resource changed under you; re-read it and retry."
+    refusal = _Resp({
+        "error": {"code": "conflict", "message": text, "hint": hint, "request_id": "req-1"},
+        "message": text, "status_code": 409, "success": False,
+    })
+    refusal.ok, refusal.status_code = False, 409
+    api.answers = [refusal, refusal]
+    lium = Lium(Config(api_key="test"))
+    with pytest.raises(LiumError) as refused:
+        lium.move(next(p for p in lium.ps() if p.id == "pod-old"))
+    assert refused.value.code == code and refused.value.request_id == "req-1" and len(api.sent) == 1
+    api.sent.clear()
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    error = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert error["code"] == code and error["exit_code"] == EXIT_API_ERROR and len(api.sent) == 1
+    assert "price and backup, then decide again" in error["hint"] and f"{what} changed" in error["message"]
+    assert "req-1" in result.stderr and "retry" not in result.stderr.lower()
 
 
 @pytest.mark.parametrize("missing", ["0b17236a-7a01-47f4-90e2-2d1ce591aeb3", "0b17236a7a0147f490e22d1ce591aeb3"])

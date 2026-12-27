@@ -57,7 +57,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     Examples:
       lium move my-pod
       lium move my-pod --to cosmic-hawk-f2
-      lium move <full pod ID> --yes --json
+      lium move 11111111-1111-4111-8111-111111111111 --yes --json
     """
     lium = Lium()
     show_workspace(lium, acting=True, on_stderr=json_output)

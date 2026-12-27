@@ -1303,14 +1303,9 @@ def resolve_targets(
     return matches
 
 
-def parse_targets(
-    targets: str, all_pods: List[PodInfo], *, allow_index: Optional[bool] = None
-) -> List[PodInfo]:
+def parse_targets(targets: str, all_pods: List[PodInfo], *, allow_index: Optional[bool] = None) -> List[PodInfo]:
     """Parse target specification and return matching pods (see :func:`resolve_targets`)."""
-    return [
-        match.pod
-        for match in resolve_targets(targets, all_pods, allow_index=allow_index)
-    ]
+    return [match.pod for match in resolve_targets(targets, all_pods, allow_index=allow_index)]
 
 
 def one_pod(target: str, all_pods: List[PodInfo], command: str, literal: bool = False) -> PodInfo:
