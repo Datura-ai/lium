@@ -146,6 +146,10 @@ ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # checked with fullmatch: `$` 
 DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+MOVE_CHANGED_HINTS = {
+    "backup_gone": "The pod was not changed. Look at its current backup, then decide again",
+    "price_changed": "The pod was not changed. Look at the current price, then decide again",
+}
 # in the 409s of ``POST /pods/{id}/move`` that are no refusal (they carry no code): a move is not finished
 UNFINISHED_MOVE_TEXTS = (
     "already in progress, or its outcome is unknown",
@@ -3020,8 +3024,10 @@ class Lium:
         Rents the machine with the pod's template, name, SSH keys and scheduled termination, restores the latest backup
         into ``restored`` under the pod's volume, and deletes the old pod. The old pod is deleted as soon as the new one
         is rented, before the files are restored: if the new pod does not start or the restore fails, the files are only
-        in the backup. The API allows a move only while the pod's machine is down (:attr:`PodInfo.node_offline`) or its
-        container runtime is (:attr:`PodInfo.node_runtime_down`), or after a failed reboot. A refused move leaves the pod
+        in the backup. While the old pod is still listed as ``DELETING``, its machine has not confirmed that it stopped:
+        do not write to a volume both pods use until it is gone. The API allows a move only while the pod's machine is
+        down (:attr:`PodInfo.node_offline`) or its container runtime is (:attr:`PodInfo.node_runtime_down`), or after a
+        failed reboot. A refused move leaves the pod
         as it is. Moving ends any reserved term on this pod and may forfeit its deposit.
 
         Args:
@@ -3054,7 +3060,7 @@ class Lium:
         if expected_backup_id and expected_backup_id != backup_id:
             raise LiumError(
                 f"Backup {expected_backup_id} is no longer the pod's latest one; the pod was not changed",
-                code="backup_gone", hint="Look at the pod's current backup, then decide again",
+                code="backup_gone", hint=MOVE_CHANGED_HINTS["backup_gone"],
             )
         price = target["price_per_gpu"] if expected_price_per_gpu_hour is None else expected_price_per_gpu_hour
         payload = {
@@ -3084,6 +3090,8 @@ class Lium:
                 reason = "interrupted"
             elif isinstance(e, LiumError) and not isinstance(e, LiumServerError):
                 if not any(text in str(e) for text in UNFINISHED_MOVE_TEXTS):
+                    # the API's own hint says how to move again: that accepts a lost backup or a new price unseen
+                    e.hint = MOVE_CHANGED_HINTS.get(e.code, e.hint)
                     raise
                 reason = "a move of it is not finished"
             request_id = getattr(e, "request_id", None)

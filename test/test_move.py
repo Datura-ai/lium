@@ -384,12 +384,14 @@ def test_cli_the_target_is_one_whole_name_and_never_a_list(api, target):
 
 
 @pytest.mark.parametrize("code", ["backup_gone", "price_changed"])
-def test_cli_the_hint_after_a_changed_backup_or_price_is_not_to_retry(api, code):
-    api.answers = [LiumError("API error 409: changed", code=code)]
+def test_cli_a_changed_backup_or_price_never_passes_on_the_hint_to_move_again(api, code):
+    refusal = _Resp({"error": {"code": code, "message": "changed", "hint": "Move again with allow_empty=true"}})
+    refusal.ok, refusal.status_code = False, 409
+    api.answers = [refusal]
     result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert error["code"] == code and error["exit_code"] == EXIT_API_ERROR and len(api.sent) == 1
-    assert "decide again" in error["hint"] and "retry" not in error["hint"].lower()
+    assert "decide again" in error["hint"] and "allow_empty" not in error["hint"]
 
 
 def test_cli_a_missing_uuid_never_moves_the_pod_named_like_it(api):

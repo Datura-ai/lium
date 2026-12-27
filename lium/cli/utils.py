@@ -353,9 +353,6 @@ _HINTS_BY_CODE: Dict[str, str] = {
     # the reset did not start and the pod was not stopped: only the provider's host reboot brings the GPU back
     "gpus_lost_on_host": "Do not reset again: a reset cannot bring the GPU back. The pod was not stopped. Wait for "
                          "the provider to reboot the host, or " + _OTHER_NODE + _KEEPS_BILLING,
-    # what the renter agreed to is gone: the exit-3 "Retry" would accept another backup or price unseen
-    "backup_gone": "Look at the pod's current backup, then decide again",
-    "price_changed": "Look at the current price, then decide again",
     "rate_limited": "Wait a few seconds and retry; back off if it repeats",
     "server_error": "Retry; if it persists, re-run with LIUM_DEBUG=1 and report the request",
     "api_timeout": "Check the network (or LIUM_BASE_URL) and retry; if the command changes something "
