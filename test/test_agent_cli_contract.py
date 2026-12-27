@@ -32,7 +32,7 @@ from lium.cli.utils import (
     EXIT_SSH_ERROR,
     EXIT_POD_NOT_FOUND,
 )
-from lium.sdk import LiumPermissionError, LiumServerError
+from lium.sdk import LiumPermissionError, LiumServerError, LiumSSHError
 
 
 def _pod(huid: str = "eager-wolf-aa", name: str = "my-pod") -> SimpleNamespace:
@@ -119,6 +119,22 @@ def test_exec_output_whose_reader_left_does_not_stop_the_command(monkeypatch):
         monkeypatch.setattr(exec_module.click, "get_binary_stream", lambda name: out)
         exec_module.show_output("stdout", b"late")
         exec_module.show_output("stdout", b"later")
+
+
+def test_exec_under_lium_output_json_keeps_the_error_alone_on_the_last_stderr_line(monkeypatch):
+    """docs/exit-codes.md: a program parses that line; stderr without a line break must not run into it."""
+
+    def exec_then_fail(self, pod, command=None, env=None, max_output_bytes=None, on_output=None):
+        if on_output:
+            on_output("stderr", b"x")
+        raise LiumSSHError("connection lost")
+
+    monkeypatch.setenv("LIUM_OUTPUT", "json")
+    monkeypatch.setattr(_FakeLium, "exec", exec_then_fail)
+
+    result = _run_exec(monkeypatch, {})
+
+    assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "ssh_connection_failed"
 
 
 def test_exec_exits_with_the_remote_exit_code(monkeypatch):

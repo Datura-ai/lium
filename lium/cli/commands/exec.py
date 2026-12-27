@@ -31,6 +31,7 @@ from ..utils import (
     CliFailure,
     console,
     handle_errors,
+    json_output_requested,
     loading_status,
     parse_targets,
     remember_pods,
@@ -423,8 +424,10 @@ def exec_command(
         else:
             command_to_run = build_detached_command(prelude + command_to_run, log_path)
 
-    # one pod's output is shown while the command runs; several pods' would mix, and --json is one document
-    on_output = show_output if len(selected_pods) == 1 and not json_output and not detach else None
+    # one pod's output is shown while the command runs; several pods' would mix, --json is one document, and
+    # LIUM_OUTPUT=json promises that a failure's last stderr line is the error alone
+    live = len(selected_pods) == 1 and not (json_output or json_output_requested() or detach)
+    on_output = show_output if live else None
     if use_master:
         if len(selected_pods) == 1:
             results = [ssh_mux.exec_over_master(lium, selected_pods[0], command=command_to_run, env=env_dict,
