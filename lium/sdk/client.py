@@ -3028,7 +3028,7 @@ class Lium:
         backup. The new pod can start before the old machine confirms it has stopped the old one. If the new pod writes to
         an attached volume at startup, check that the old workload has stopped before you move. Otherwise write to that
         volume only once :meth:`pod_events` of the old pod has an event with ``to_status`` ``DELETED`` and ``reason``
-        ``user_initiated``.
+        ``user_initiated``; ``undeploy_failed`` means the stop was not confirmed: ask support first.
         The API allows a move only while the pod's machine is down (:attr:`PodInfo.node_offline`) or its container
         runtime is (:attr:`PodInfo.node_runtime_down`), or after a failed reboot. A refused move leaves the pod as it is.
         Moving ends any reserved term on this pod and may forfeit its deposit.
@@ -3135,8 +3135,7 @@ class Lium:
                 request_id=request_id,
             ) from e
         try:
-            forget_host_key(pod)
-            self._release_ssh(pod)  # waits up to 10 s for ssh
+            self._release_ssh(pod)  # waits up to 10 s for ssh; the old pod can still answer, so its host key stays pinned
             return {
                 "id": created["id"],
                 "name": created.get("pod_name"),

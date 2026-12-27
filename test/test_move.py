@@ -571,3 +571,26 @@ def test_cli_a_number_without_a_listing_never_moves_the_pod_named_like_it(api, m
     monkeypatch.setenv("LIUM_NO_POD_INDEX", "1")  # row numbers are off: a number can only be a name
     moved = CliRunner().invoke(cli, ["move", "1", "--yes"])
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output
+
+
+def test_cli_with_yes_takes_no_row_number(api, monkeypatch, tmp_path):
+    monkeypatch.setattr(utils.config, "config_dir", tmp_path)
+    CliRunner().invoke(cli, ["ps"])  # row 1 is the pod named train
+    refused = CliRunner().invoke(cli, ["move", "1", "--yes", "--json"])
+    error = json.loads(refused.stderr.splitlines()[-1])["error"]
+    assert refused.exit_code == EXIT_CONFIGURATION_ERROR and error["code"] == "invalid_arguments" and not api.sent
+    assert "full ID" in error["hint"]
+
+    monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
+    asked = CliRunner().invoke(cli, ["move", "1"], input="y\n")  # the question names the pod
+    assert asked.exit_code == 0 and len(api.sent) == 1, asked.output
+
+
+def test_a_move_keeps_the_old_pods_host_key(api):
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    pin = client_module.known_hosts_path(pod)
+    pin.parent.mkdir(parents=True)
+    pin.write_text("pinned key")
+    lium.move(pod)
+    assert pin.read_text() == "pinned key"

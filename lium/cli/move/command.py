@@ -60,6 +60,11 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     lium = Lium()
     show_workspace(lium, acting=True, on_stderr=json_output)
     pod = one_pod(target, ui.load("Loading pods", lambda: lium.ps()), "move", literal=True)
+    if yes and target not in (pod.id, pod.name, pod.huid):  # another 'lium ps' in this shell can renumber the rows
+        raise CliFailure(
+            "invalid_arguments", f"'{target}' is a row number, which can change. Nothing was moved.",
+            EXIT_CONFIGURATION_ERROR, hint="With --yes, pass the pod's full ID from 'lium ps --json'",
+        )
     options = ui.load("Looking for machines", lambda: lium.move_targets(pod))
     machine = lium.pick_move_target(options["targets"], node)
     backup = options["backup_completed_at"]
@@ -96,7 +101,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     ui.warning(
         "The old pod can still be running when the new one starts. If the new pod writes to an attached volume at startup, "
         "check that the old workload has stopped before you move. Otherwise, before writing to that volume, "
-        f"wait for DELETED (user_initiated) in the output of\nlium describe {pod.id}"
+        f"wait for DELETED (user_initiated) in the output of\nlium describe {pod.id}\n"
+        "If it shows undeploy_failed, the stop was not confirmed: ask support before writing"
     )
     ui.warning("Moving ends any reserved term on this pod and may forfeit its deposit")
     if not yes:
