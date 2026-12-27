@@ -3024,11 +3024,11 @@ class Lium:
         Rents the machine with the pod's template, name, SSH keys and scheduled termination, restores the latest backup
         into ``restored`` under the pod's volume, and deletes the old pod. The old pod is deleted as soon as the new one
         is rented, before the files are restored: if the new pod does not start or the restore fails, the files are only
-        in the backup. While the old pod is still listed as ``DELETING``, its machine has not confirmed that it stopped:
-        do not write to a volume both pods use until it is gone. The API allows a move only while the pod's machine is
-        down (:attr:`PodInfo.node_offline`) or its container runtime is (:attr:`PodInfo.node_runtime_down`), or after a
-        failed reboot. A refused move leaves the pod
-        as it is. Moving ends any reserved term on this pod and may forfeit its deposit.
+        in the backup. The old machine may still run the old pod: write to a volume both pods use only once
+        :meth:`pod_events` of the old pod has an event with ``to_status`` ``DELETED`` and ``reason`` ``user_initiated``.
+        The API allows a move only while the pod's machine is down (:attr:`PodInfo.node_offline`) or its container
+        runtime is (:attr:`PodInfo.node_runtime_down`), or after a failed reboot. A refused move leaves the pod as it is.
+        Moving ends any reserved term on this pod and may forfeit its deposit.
 
         Args:
             pod: Pod to move.
