@@ -101,7 +101,7 @@ from .utils import (
     TRANSIENT_ERRORS,
     with_retry,
 )
-from .api_keys import ApiKeysClient
+from .api_keys import ApiKeysClient, UNSET
 from .workspaces import WorkspacesClient
 
 
@@ -150,11 +150,11 @@ MOVE_CHANGED_HINTS = {
     "backup_gone": "The pod was not changed. Look at its current backup, then decide again",
     "price_changed": "The pod was not changed. Look at the current price, then decide again",
 }
-# in the 409s of ``POST /pods/{id}/move`` that are no refusal (they carry no code): a move is not finished
+# Older move endpoints describe an unresolved 409 only in the message or hint.
 UNFINISHED_MOVE_TEXTS = (
     "already in progress, or its outcome is unknown",
     "this pod's delete is still running",
-    "SSH key change on this pod is in progress",  # a move holds the same lock
+    "ssh key change on this pod is in progress",  # a move holds the same lock
     "delete the new pod",  # its removal failed; both pods have the same name, so this advice can hit the old one
 )
 # The rent answer's backup_notice repeated as a header (same text as the body field)
@@ -2972,15 +2972,16 @@ class Lium:
             None without a backup.
         """
         options = self._request("GET", f"/pods/{pod.id}/move-targets").json()
-        if "backup_id" not in options:  # an API version that does not take the arguments of `move` yet
+        if "backup_id" not in options:  # the API cannot honor the choice of backup
             raise self._move_unavailable()
         return options
 
     @staticmethod
     def _move_unavailable() -> LiumError:
         return LiumError(
-            "Moving a pod from the CLI and SDK is not available yet; the pod was not changed",
-            code="move_unavailable", hint="Move it on its page on lium.io, or write to support@lium.io",
+            "This API does not support moves from the CLI or SDK. The pod was not changed.",
+            code="move_unavailable",
+            hint="Move it on its page on lium.io, or write to support@lium.io",
         )
 
     @staticmethod
@@ -3016,7 +3017,7 @@ class Lium:
         allow_empty: bool = False,
         *,
         expected_price_per_gpu_hour: Optional[float] = None,
-        expected_backup_id: Optional[str] = None,
+        expected_backup_id: Optional[str] = UNSET,
         move_on_failed_start: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Move a pod from a dead machine to another one with the same GPUs.
@@ -3039,9 +3040,9 @@ class Lium:
                 refuses a move without a backup (:class:`LiumError` with code ``backup_gone``).
             expected_price_per_gpu_hour: The price you agreed to. The API refuses a price more than $0.01 per GPU-hour
                 above it (code ``price_changed``). Default: the price :meth:`move_targets` gives at the start of this call.
-            expected_backup_id: The backup you agreed to: ``backup_id`` of :meth:`move_targets`. When it is not the
-                pod's latest one any more, the pod is not moved (code ``backup_gone``). Default: the backup at the start
-                of this call.
+            expected_backup_id: Pass the ``backup_id`` from :meth:`move_targets`, including ``None`` for an empty
+                preview. If it changed by the time this call checks, the move is refused (``backup_gone``).
+                Omit this argument to use the latest backup at the start of this call.
             move_on_failed_start: If startup fails, try another matching machine, possibly in another country.
                 Default: only when you name no machine.
 
@@ -3059,10 +3060,11 @@ class Lium:
         options = self.move_targets(pod)
         target = self.pick_move_target(options["targets"], executor_id)
         backup_id = options["backup_id"]
-        if expected_backup_id and expected_backup_id != backup_id:
+        if expected_backup_id is not UNSET and expected_backup_id != backup_id:
             raise LiumError(
-                f"Backup {expected_backup_id} is no longer the pod's latest one; the pod was not changed",
-                code="backup_gone", hint=MOVE_CHANGED_HINTS["backup_gone"],
+                "The current backup does not match your selection. The pod was not changed.",
+                code="backup_gone",
+                hint=MOVE_CHANGED_HINTS["backup_gone"],
             )
         price = target["price_per_gpu"] if expected_price_per_gpu_hour is None else expected_price_per_gpu_hour
         payload = {
@@ -3073,15 +3075,29 @@ class Lium:
             "move_on_failed_start": executor_id is None if move_on_failed_start is None else move_on_failed_start,
         }
         try:
-            # one call rents the new pod and deletes the old one, which can take longer than the 30 s default. During an
-            # API release a server without `backup_id` can still answer: it has no v2 route, so it changes nothing
-            reply = self._request("POST", f"/pods/{pod.id}/move/v2", json=payload, retry=False, timeout=120)
+            # Rent and deletion can take longer than 30 s. Only v2 honors the backup and machine choices,
+            # so even a same-origin redirect must not replay the POST on another route.
+            reply = self._request(
+                "POST",
+                f"/pods/{pod.id}/move/v2",
+                json=payload,
+                retry=False,
+                allow_redirects=False,
+                timeout=120,
+            )
             try:
-                created = reply.json()
+                created = reply.json() if 200 <= reply.status_code < 300 else None
             except ValueError:
                 created = None
-            if not isinstance(created, dict) or not _has_rent_id(created.get("id")):
-                raise LiumServerError("the answer names no new pod", request_id=reply.headers.get("X-Request-Id"))
+            if (
+                not isinstance(created, dict)
+                or not _has_rent_id(created.get("id"))
+                or created["id"] == pod.id
+            ):
+                raise LiumServerError(
+                    "the answer does not confirm a new pod",
+                    request_id=reply.headers.get("X-Request-Id"),
+                )
         except LiumNotFoundError as e:
             if not str(e).endswith(": Not Found"):  # the pod, the machine or the template is gone, not the route
                 raise
@@ -3091,13 +3107,20 @@ class Lium:
             if isinstance(e, KeyboardInterrupt):
                 reason = "interrupted"
             elif isinstance(e, LiumError) and not isinstance(e, LiumServerError):
-                if not any(text in str(e) for text in UNFINISHED_MOVE_TEXTS):
-                    if e.code in MOVE_CHANGED_HINTS:
-                        # the API's own hint says how to move again: that accepts a lost backup or a new price unseen
-                        e.hint = MOVE_CHANGED_HINTS[e.code]
-                        e.data.pop("hint", None)
+                # Older servers put structured refusals in detail, which the SDK exposes as data.
+                if not e.code and isinstance(e.data.get("code"), str):
+                    e.code = e.data["code"]
+                if e.code in MOVE_CHANGED_HINTS:
+                    # Retrying would accept a different backup or price without review.
+                    e.hint = MOVE_CHANGED_HINTS[e.code]
+                    e.data.pop("hint", None)
                     raise
-                reason = "a move of it is not finished"
+                legacy_text = f"{e} {e.hint or ''} {e.data.get('hint') or ''}".lower()
+                if e.code != "rent_outcome_unknown" and not any(
+                    text in legacy_text for text in UNFINISHED_MOVE_TEXTS
+                ):
+                    raise
+                reason = "a move may still be in progress"
             request_id = getattr(e, "request_id", None)
             message = (
                 f"The move of pod {pod.id} could not be confirmed ({reason}); a new pod may be running on "

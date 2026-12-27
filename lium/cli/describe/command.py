@@ -41,10 +41,9 @@ def describe_command(pod_id: str, json_output: bool, output_format: str):
     lium = Lium()
     pod = resolve_pod(lium, pod_id, show_progress=not json_output)
 
-    if pod is None:
-        events = pod_history(lium, pod_id)
-        if not events:
-            raise CliFailure("pod_not_found", f"Pod '{pod_id}' not found", EXIT_POD_NOT_FOUND)
+    # A live pod named after an old UUID must not hide that pod's deletion history after a move.
+    events = pod_history(lium, pod_id) if pod is None or pod.id != pod_id else []
+    if events:
         manifest = display.build_gone_manifest(pod_id, events)
         if json_output:
             click.echo(json.dumps(manifest, indent=2, ensure_ascii=False))
@@ -53,6 +52,10 @@ def describe_command(pod_id: str, json_output: bool, output_format: str):
         ui.print(display.build_events_table(manifest))
         return
 
+    if pod is None:
+        raise CliFailure(
+            "pod_not_found", f"Pod '{pod_id}' not found", EXIT_POD_NOT_FOUND
+        )
     manifest = display.build_manifest(pod, pod_detail(lium, pod.id), billed_totals(lium, [pod]))
 
     if json_output:

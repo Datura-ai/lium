@@ -314,13 +314,13 @@ def request_same_origin(
     rewrite is the one ``requests`` applies (302/303 turn anything but HEAD into a GET, 301 only a POST; a rewritten
     request carries no body); the ``Location`` already holds the query, so ``params`` is not re-added. A redirect
     to another origin, a ``Location`` that is not a URL, or more than ``MAX_REDIRECTS`` hops raise ``LiumError``
-    naming the two hosts and never the credential.
+    naming the two hosts and never the credential. With ``allow_redirects=False`` return the first response.
     """
-    kwargs.pop("allow_redirects", None)
+    follow_redirects = kwargs.pop("allow_redirects", True)
     for _hop in range(MAX_REDIRECTS + 1):
         resp = send(method, url, allow_redirects=False, **kwargs)
         location = redirect_location(resp)
-        if location is None:
+        if not follow_redirects or location is None:
             return resp
         close = getattr(resp, "close", None)
         if callable(close):

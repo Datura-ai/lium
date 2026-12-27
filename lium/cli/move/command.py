@@ -70,14 +70,21 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     place = ", ".join(filter(None, [machine.get("tier"), machine.get("country_code")]))
     ui.info(f"New machine: {generate_huid(machine['executor_id'])}, {machine['gpu_count']}x {machine['machine_name']}"
             + (f", {place}" if place else ""))
-    ui.info(f"Price: ${machine['hourly_price']:.2f}/h{old_price}")
+    ui.info(
+        f"Price: ${machine['hourly_price']:.2f}/h{old_price}. "
+        "The move accepts a price increase of up to $0.01 per GPU-hour."
+    )
     if move_on_failed_start:
         ui.warning("If the pod fails to start, Lium may try another machine, possibly in another country. "
                    f"To use only this machine, pass --to {machine['executor_id']}")
     if backup:
-        ui.info(f"Backup: made {format_date(backup)}; files changed after it are lost")
-        ui.warning("Lium requests deletion of the old pod before the files are restored; if the restore fails, "
-                   "they are only in the backup")
+        ui.info(
+            f"Backup completed {format_date(backup)}. Local files outside the backup and later changes are lost."
+        )
+        ui.warning(
+            "Lium requests deletion of the old pod before the files are restored. "
+            "If the restore fails, the backup may be the only copy left."
+        )
     else:
         ui.warning("Backup: none; the files of this pod are lost, except on an attached volume")
         if yes and not empty:
@@ -86,8 +93,11 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
                 EXIT_CONFIGURATION_ERROR, hint="Re-run with --empty to accept losing files outside attached volumes",
             )
 
-    ui.warning("The new pod can start before the old machine confirms it has stopped the old one. If the new pod writes "
-               "to an attached volume at startup, check that the old workload has stopped before you move")
+    ui.warning(
+        "The old pod can still be running when the new one starts. If the new pod writes to an attached volume at startup, "
+        "check that the old workload has stopped before you move. Otherwise, before writing to that volume, "
+        f"wait for DELETED (user_initiated) in the output of\nlium describe {pod.id}"
+    )
     ui.warning("Moving ends any reserved term on this pod and may forfeit its deposit")
     if not yes:
         question = f"Move {pod.huid} and delete the old pod?"
@@ -111,8 +121,9 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             return
         ui.success(f"Moved {pod.huid}: the new pod is {new['huid']}. 'lium ps' shows when it runs")
         if backup:
-            ui.info(f"The backup goes to {pod.default_restore_path}. To check progress, run\n"
-                    f"lium bk restore-logs {new['id']}")
+            ui.info(
+                f"For the restore path and progress on the new pod, run\nlium bk restore-logs {new['id']}"
+            )
     except KeyboardInterrupt as exc:
         if isinstance(exc, LiumMoveInterruptedError):
             error = exc

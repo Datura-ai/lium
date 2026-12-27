@@ -55,6 +55,11 @@ The envelope goes to **stderr**, stdout is left empty, and the process exits
 with `exit_code`. On success stdout carries the result JSON. Read both streams;
 do not `2>/dev/null`.
 
+`lium move --json` writes its preview to stderr. On failure, parse the last
+line of stderr. If Ctrl-C interrupts the result, stdout may contain partial
+JSON. Use `data.id` from the `move_interrupted` error. Never retry a move
+automatically. Each `--yes` accepts the current price and backup.
+
 Under `--wait` (`topup link`, `topup create`, `topup card`), stderr may first
 carry the progress line (`"event": "handoff"`, `"invoice_created"` or
 `"charged"`, once the page, invoice or charge exists); the envelope is always
@@ -92,7 +97,7 @@ estimated spend); `rm --json` is a hidden alias for it.
 Machine mode is on when any of these holds:
 
 - `--format json` (list commands: `ls`, `ps`, `templates`, `balance`, `describe`, `spend`, `record`, and every `clusters` command; and `rm`);
-- `--json` (accepted everywhere `--format json` is, and on `up`, `exec`, `describe`, `whoami`, `cp`, `fund`, `signup`, `init`, `audit`, `topup`, `keys`, `workspaces`);
+- `--json` (accepted everywhere `--format json` is, and on `up`, `move`, `exec`, `describe`, `whoami`, `cp`, `fund`, `signup`, `init`, `audit`, `topup`, `keys`, `workspaces`);
 - the environment variable `LIUM_OUTPUT=json` — this switches *failures* to the envelope on every command; success output is JSON only on commands that take `--format json`/`--json`, so pass the flag as well when you need to parse the result. For `lium move`, `LIUM_OUTPUT=json` also selects JSON on success; failures go to stderr.
 
 Without any of these, the same information is printed as text: the error on one
@@ -129,8 +134,8 @@ Codes raised by the shared error handler (any command can produce them) when the
 | `mig_enabled` | 3 | `lium gpu-clocks` or `lium reset-gpu`: MIG is on for the GPU, so the API refused the change. | Nothing changed: the GPU is split into MIG instances, which this change does not support. |
 | `operation_in_progress` | 3 | `lium gpu-clocks` or `lium reset-gpu`: another clocks change or reset is still running on the pod. | Wait for it to finish, then try again. |
 | `no_move_target` | 3 | `lium move` (`Lium.move`): no free machine has the pod's GPUs, or `--to` names none or several of the 10 cheapest ones. The pod was not changed: keep it, it may hold the only copy of its files. | Try again later, leave out `--to`, or give the full node ID. |
-| `move_unavailable` | 3 | `lium move` (`Lium.move`, `Lium.move_targets`): the API does not take a move from the CLI and SDK yet. The pod was not changed: keep it, it may hold the only copy of its files. | Move the pod on its page on lium.io, or write to support@lium.io. |
-| `backup_gone` | 3 | `lium move` (`Lium.move`): the pod has no backup and `allow_empty` was not set, or the backup you were shown is no longer its latest one. The pod was not changed: keep it, it may hold the only copy of its files. | Do not repeat the move with `--yes`: it would accept an older backup. Run `lium move <pod>` without it to see the current backup, then decide again. Use `--empty` only if you accept losing files outside attached volumes when there is no backup. |
+| `move_unavailable` | 3 | `lium move` (`Lium.move`, `Lium.move_targets`): the API does not support moves from the CLI or SDK. Keep the unchanged pod. It may hold the only copy of its files. | Move the pod on its page on lium.io, or write to support@lium.io. |
+| `backup_gone` | 3 | `lium move` (`Lium.move`): the pod has no backup and `allow_empty` was not set, or the latest backup changed after the preview. The pod was not changed: keep it, it may hold the only copy of its files. | Do not repeat the move with `--yes`: it could accept a different backup. Run `lium move <pod>` without it to see the current backup, then decide again. Use `--empty` only if you accept losing files outside attached volumes when there is no backup. |
 | `rent_outcome_unknown` | 3 | A rent (`lium up`, `Lium.rent`) got no answer, its resend was refused (401/403), and no pod shows up in the listing: the first request may still have rented a pod. | Do not re-run the rent yet: `lium ps` shows whether the pod exists; `lium rm <pod>` removes it. |
 | `price_changed` (`lium move`) | 3 | The machine now costs over $0.01 per GPU-hour more than the price you agreed to. The pod was not changed: keep it, it may hold the only copy of its files. | Do not repeat the move with `--yes`: it would accept the new price. Run `lium move <pod>` without it to see the price, then decide again. |
 | `rent_outcome_unknown` (`lium move`) | 3 | A move got no usable answer, was interrupted while waiting for it, an earlier move of the pod is not finished, or the new pod of a refused move could not be removed. It was sent once, and a new pod may be running. | Remove no pod and do not move it again: write to support@lium.io with the pod's ID and, if there is one, the request ID of the error. |

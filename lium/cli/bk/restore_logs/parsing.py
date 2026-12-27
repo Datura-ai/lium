@@ -2,7 +2,7 @@
 
 from typing import List
 
-from lium.cli.utils import parse_targets
+from lium.cli.utils import one_pod
 from lium.sdk import PodInfo
 
 
@@ -12,12 +12,7 @@ def parse(pod_id: str | None, all_pods: List[PodInfo]) -> tuple[dict | None, str
     if not pod_id:
         return {"pod_name": None}, ""
 
-    selected_pods = parse_targets(pod_id, all_pods, literal=True)
-
-    if not selected_pods:
-        return None, f"Pod '{pod_id}' not found"
-
-    pod = selected_pods[0]
+    pod = one_pod(pod_id, all_pods, "bk restore-logs", literal=True)
     pod_name = pod.name or pod.huid
 
     return {"pod": pod, "pod_name": pod_name}, ""

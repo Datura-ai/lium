@@ -1302,14 +1302,17 @@ def resolve_targets(
 
 
 def parse_targets(
-    targets: str, all_pods: List[PodInfo], *, allow_index: Optional[bool] = None, literal: bool = False
+    targets: str, all_pods: List[PodInfo], *, allow_index: Optional[bool] = None
 ) -> List[PodInfo]:
     """Parse target specification and return matching pods (see :func:`resolve_targets`)."""
-    return [match.pod for match in resolve_targets(targets, all_pods, allow_index=allow_index, literal=literal)]
+    return [
+        match.pod
+        for match in resolve_targets(targets, all_pods, allow_index=allow_index)
+    ]
 
 
 def one_pod(target: str, all_pods: List[PodInfo], command: str, literal: bool = False) -> PodInfo:
-    """The one pod TARGET names, for a command that acts on a single pod (``reset-gpu``, ``gpu-clocks``, ``move``).
+    """The one pod TARGET names for a command that acts on a single pod.
 
     A full ID wins over a name; a name or huid that several pods share is refused. A number that is a pod's name is
     refused when it is another pod's row, and when no usable ``lium ps`` listing says whether it is.
