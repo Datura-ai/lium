@@ -69,7 +69,7 @@ Exit codes:
 | 0 | success | continue |
 | 1 | unclassified failure | inspect `error.message`, usually retry once |
 | 2 | bad arguments or configuration | fix the invocation; do not retry as-is |
-| 3 | the API refused or failed | back off and retry; give up after a few attempts. Not after `rent_outcome_unknown` from `lium move`: do not retry, write to support@lium.io with the pod's ID. Not after `move_interrupted`: do not move again; wait until the pod in `data.id` runs and `lium bk restore-logs <data.id>` shows the restore finished, before you use the files (without a backup there is nothing to restore) |
+| 3 | the API refused or failed | Back off and retry a few times, with two exceptions for `lium move`. After `rent_outcome_unknown`, do not retry. Write to support@lium.io with the pod's ID. After `move_interrupted`, do not move again. Wait for the pod in `data.id` to run. If the move used a backup, check `lium bk restore-logs <data.id>` for completion before using those files. If no logs appear for a workspace pod, ask the billing owner to check the new pod's Backups tab in the original workspace. |
 | 4 | SSH could not connect | pod still booting: wait and retry |
 | 5 | pod not found | re-list with `lium ps` |
 | 6 | permission denied | stop; `lium balance --json` |

@@ -25,10 +25,10 @@ from lium.sdk.utils import generate_huid
 @click.argument("target")
 @click.option(
     "--to", "node", metavar="NODE",
-    help="Node to move to (id or name): one of the 10 cheapest free nodes with the same GPUs. "
-    "Default: the cheapest one.",
+    help="Use only this node (ID or HUID) among the 10 cheapest free nodes with the same GPUs. "
+    "By default, Lium tries the cheapest and may switch countries if startup fails.",
 )
-@click.option("--empty", is_flag=True, help="Move the pod even if it has no backup; its files are lost.")
+@click.option("--empty", is_flag=True, help="Allow a move without a backup. Files outside attached volumes are lost.")
 @click.option(
     "--yes", "-y", is_flag=True,
     help="Skip the confirmation prompt; required when stdin is not a terminal (scripts, pipes). "
@@ -59,12 +59,16 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     options = ui.load("Looking for machines", lambda: lium.move_targets(pod))
     machine = lium.pick_move_target(options["targets"], node)
     backup = options["backup_completed_at"]
+    move_on_failed_start = node is None
 
     old_price = f" (now ${pod.executor.price_per_hour:.2f}/h)" if pod.executor else ""
     place = ", ".join(filter(None, [machine.get("tier"), machine.get("country_code")]))
     ui.info(f"New machine: {generate_huid(machine['executor_id'])}, {machine['gpu_count']}x {machine['machine_name']}"
             + (f", {place}" if place else ""))
     ui.info(f"Price: ${machine['hourly_price']:.2f}/h{old_price}")
+    if move_on_failed_start:
+        ui.warning("If the pod fails to start, Lium may try another machine, possibly in another country. "
+                   f"To use only this machine, pass --to {machine['executor_id']}")
     if backup:
         ui.info(f"Backup: made {format_date(backup)}; files changed after it are lost")
         ui.warning("The old pod is deleted before the files are restored; if that fails, they are only in the backup")
@@ -72,32 +76,41 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         ui.warning("Backup: none; the files of this pod are lost, except on an attached volume")
         if yes and not empty:
             raise CliFailure(
-                "confirmation_required", f"{pod.huid} has no backup, so a move loses its files; nothing was moved",
-                EXIT_CONFIGURATION_ERROR, hint="Re-run with --empty to move it without its files",
+                "confirmation_required", f"{pod.huid} has no backup. Nothing was moved.",
+                EXIT_CONFIGURATION_ERROR, hint="Re-run with --empty to accept losing files outside attached volumes",
             )
 
     ui.warning("Moving ends any reserved term on this pod and may forfeit its deposit")
     if not yes:
-        question = f"Move {pod.huid} there and delete the old pod?"
-        hint = "pass --yes to move without a prompt" if backup else "pass --yes --empty to move without its files"
+        question = f"Move {pod.huid} and delete the old pod?"
+        hint = "pass --yes to move without a prompt" if backup else "pass --yes --empty to move without a backup"
         if not ui.confirm(question, hint=hint, stderr=json_output):
             if json_output:
                 raise CliFailure("cancelled", "Nothing moved: the question was answered with no", EXIT_GENERAL_ERROR)
             ui.warning("Nothing moved")
             return
 
+    new = None
     try:
-        new = ui.load(f"Moving {pod.huid}", lambda: lium.move(
-            pod, machine["executor_id"], allow_empty=empty or not backup,
-            expected_price_per_gpu_hour=machine["price_per_gpu"], expected_backup_id=options["backup_id"],
-            move_on_failed_start=node is None,
-        ))
-    except LiumMoveInterruptedError as e:
-        data = {"id": e.pod_id, "request_id": e.request_id} if e.pod_id else None
-        raise CliFailure(e.code, str(e), EXIT_API_ERROR, data=data, hint=e.hint) from e
-    if json_output:
-        click.echo(json.dumps(new, sort_keys=True))
-        return
-    ui.success(f"Moved {pod.huid}: the new pod is {new['huid']}. 'lium ps' shows when it runs")
-    if backup:
-        ui.info(f"The backup goes to {pod.default_restore_path}. Progress: lium bk restore-logs {new['huid']}")
+        with ui.loading(f"Moving {pod.huid}"):
+            new = lium.move(
+                pod, machine["executor_id"], allow_empty=empty or not backup,
+                expected_price_per_gpu_hour=machine["price_per_gpu"], expected_backup_id=options["backup_id"],
+                move_on_failed_start=move_on_failed_start,
+            )
+        if json_output:
+            click.echo(json.dumps(new, sort_keys=True))
+            return
+        ui.success(f"Moved {pod.huid}: the new pod is {new['huid']}. 'lium ps' shows when it runs")
+        if backup:
+            ui.info(f"The backup goes to {pod.default_restore_path}. To check progress, run\n"
+                    f"lium bk restore-logs {new['id']}")
+    except KeyboardInterrupt as exc:
+        if isinstance(exc, LiumMoveInterruptedError):
+            error = exc
+        elif new is not None:  # Ctrl-C while stopping the spinner or printing the result
+            error = LiumMoveInterruptedError.after_confirmation(pod.id, new["id"], executor_id=machine["executor_id"])
+        else:
+            raise
+        data = {"id": error.pod_id, "request_id": error.request_id} if error.pod_id else None
+        raise CliFailure(error.code, str(error), EXIT_API_ERROR, data=data, hint=error.hint) from exc

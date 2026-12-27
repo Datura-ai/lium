@@ -3027,14 +3027,14 @@ class Lium:
         Args:
             pod: Pod to move.
             executor_id: Node ID or HUID from :meth:`move_targets`. Default: the cheapest one.
-            allow_empty: Also move a pod that has no backup; its files are lost. Without it the API refuses
-                (:class:`LiumError` with code ``backup_gone``).
+            allow_empty: Allow a move without a backup, losing files outside attached volumes. By default the API
+                refuses a move without a backup (:class:`LiumError` with code ``backup_gone``).
             expected_price_per_gpu_hour: The price you agreed to. The API refuses a price more than $0.01 per GPU-hour
                 above it (code ``price_changed``). Default: the price :meth:`move_targets` gives at the start of this call.
             expected_backup_id: The backup you agreed to: ``backup_id`` of :meth:`move_targets`. When it is not the
                 pod's latest one any more, the pod is not moved (code ``backup_gone``). Default: the backup at the start
                 of this call.
-            move_on_failed_start: Start the new pod on another matching machine when this one fails to create it.
+            move_on_failed_start: If startup fails, try another matching machine, possibly in another country.
                 Default: only when you name no machine.
 
         Returns:
@@ -3045,7 +3045,8 @@ class Lium:
                 a refused move could not be removed. The request is sent once and the pod may have moved: remove no pod,
                 do not move it again, and write to support@lium.io with the pod's ID and ``request_id``.
             LiumMoveInterruptedError: Ctrl-C while waiting for the answer; a ``KeyboardInterrupt`` with the same hint.
-                After the answer its ``pod_id`` is the new pod, which still has to start and restore the backup.
+                After confirmation, ``pod_id`` identifies the new pod. Wait for it to start and, if the move used
+                a backup, for the restore to finish before using those files.
         """
         options = self.move_targets(pod)
         target = self.pick_move_target(options["targets"], executor_id)
@@ -3101,23 +3102,19 @@ class Lium:
         try:
             forget_host_key(pod)
             self._release_ssh(pod)  # waits up to 10 s for ssh
+            return {
+                "id": created["id"],
+                "name": created.get("pod_name"),
+                "status": created.get("status"),
+                "huid": generate_huid(created["id"]),
+                "ssh_cmd": created.get("ssh_connect_cmd") or None,
+                "executor_id": created.get("executor_id"),
+            }
         except KeyboardInterrupt as e:
-            raise LiumMoveInterruptedError(
-                f"The move of pod {pod.id} was confirmed. The new pod is {created['id']}. Ctrl-C came after that, while "
-                "the old SSH connection was closed",
-                executor_id=target["executor_id"], code="move_interrupted", pod_id=created["id"],
-                hint="Do not repeat the move and keep the new pod: 'lium ps' shows when it runs, 'lium bk restore-logs "
-                f"{created['id']}' whether a backup is restored",
+            raise LiumMoveInterruptedError.after_confirmation(
+                pod.id, created["id"], executor_id=target["executor_id"],
                 request_id=reply.headers.get("X-Request-Id"),
             ) from e
-        return {
-            "id": created["id"],
-            "name": created.get("pod_name"),
-            "status": created.get("status"),
-            "huid": generate_huid(created["id"]),
-            "ssh_cmd": created.get("ssh_connect_cmd") or None,
-            "executor_id": created.get("executor_id"),
-        }
 
     def reset_gpu(
         self,

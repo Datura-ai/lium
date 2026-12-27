@@ -1,6 +1,7 @@
 """`lium move` / `Lium.move`: a pod from a dead machine goes to another one with the same GPUs (DAH-8958)."""
 
 import json
+from contextlib import contextmanager
 
 import pytest
 import requests
@@ -8,7 +9,7 @@ from click.testing import CliRunner
 
 from lium.cli import utils
 from lium.cli.cli import cli
-from lium.cli.utils import EXIT_CONFIGURATION_ERROR, EXIT_GENERAL_ERROR
+from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, EXIT_GENERAL_ERROR, EXIT_POD_NOT_FOUND
 from lium.sdk import (
     Config, Lium, LiumError, LiumNotFoundError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError,
 )
@@ -237,6 +238,21 @@ def test_ctrl_c_after_a_confirmed_move_names_the_new_pod(api, monkeypatch):
     assert failure["data"] == {"id": "pod-new", "request_id": "req-1"} and len(api.sent) == 1
 
 
+def test_cli_ctrl_c_while_stopping_the_spinner_keeps_the_confirmed_pod_id(api, monkeypatch):
+    @contextmanager
+    def interrupted_on_stop(*args):
+        yield
+        if api.sent:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("lium.cli.ui.loading_status", interrupted_on_stop)
+    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    assert result.exit_code == EXIT_API_ERROR and result.stdout == "" and len(api.sent) == 1
+    failure = json.loads(result.stderr.splitlines()[-1])
+    assert failure["error"]["code"] == "move_interrupted" and failure["data"]["id"] == "pod-new"
+    assert "lium bk restore-logs pod-new" in failure["error"]["hint"]
+
+
 def test_a_move_takes_only_a_listed_machine_also_with_a_full_id_and_a_price(api):
     (pod,) = Lium(Config(api_key="test")).ps()
     with pytest.raises(LiumError) as refused:
@@ -265,6 +281,45 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
         "executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False,
         "backup_id": "backup-1", "move_on_failed_start": False,
     }]
+
+
+def test_cli_restore_hint_follows_only_the_replacement_uuid(api, monkeypatch):
+    replacement = "11111111-1111-4111-8111-111111111111"
+    api.answers = [_Resp({**NEW, "id": replacement})]
+    moved = CliRunner().invoke(cli, ["move", "train", "--yes"])
+    assert moved.exit_code == 0, moved.output
+    assert f"lium bk restore-logs {replacement}" in " ".join(moved.output.split())
+
+    checked = []
+
+    def logs(self, pod):
+        checked.append(pod.id)
+        return []
+
+    monkeypatch.setattr("lium.cli.bk.restore_logs.command.ensure_config", lambda: None)
+    monkeypatch.setattr(Lium, "restore_logs", logs)
+    api.pods = [{**POD, "id": "pod-other", "pod_name": replacement}, {**POD, "id": replacement}]
+    result = CliRunner().invoke(cli, ["bk", "restore-logs", replacement])
+    assert result.exit_code == 0 and checked == [replacement], result.output
+
+    api.pods.pop()
+    missing = CliRunner().invoke(cli, ["bk", "restore-logs", replacement])
+    assert missing.exit_code == EXIT_POD_NOT_FOUND and checked == [replacement]
+
+
+@pytest.mark.parametrize("node", [None, "node-b"])
+def test_cli_warns_before_confirming_an_empty_move_that_can_change_country(api, monkeypatch, node):
+    api.backup = None
+    monkeypatch.setitem(TARGETS[0], "country_code", "US")
+    monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
+    args = ["move", "train", "--empty", "--json"] + (["--to", node] if node else [])
+    result = CliRunner().invoke(cli, args, input="y\n")
+    assert result.exit_code == 0, result.output
+    preview, question, _ = " ".join(result.stderr.split()).partition("delete the old pod?")
+    assert question and ("another country" in preview) == (node is None)
+    if node is None:
+        assert "US" in preview and "--to node-a" in preview
+    assert api.sent[0]["move_on_failed_start"] is (node is None)
 
 
 def test_cli_without_a_backup_needs_empty(api):
@@ -304,6 +359,14 @@ def test_cli_a_name_of_two_pods_is_refused_and_a_full_id_wins_over_a_name(api):
     api.pods = [{**POD, "id": "pod-other", "pod_name": "pod-old"}, POD]
     moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes"])
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output  # the API double answers only for pod-old
+
+
+def test_cli_a_missing_uuid_never_moves_the_pod_named_like_it(api):
+    missing = "0b17236a-7a01-47f4-90e2-2d1ce591aeb3"
+    api.pods = [{**POD, "pod_name": missing}]
+    refused = CliRunner().invoke(cli, ["move", missing, "--yes", "--json"])
+    assert refused.exit_code == EXIT_POD_NOT_FOUND and refused.stdout == "" and not api.sent
+    assert json.loads(refused.stderr.splitlines()[-1])["error"]["code"] == "pod_not_found"
 
 
 def test_cli_a_row_number_that_is_another_pods_name_is_refused(api, monkeypatch, tmp_path):

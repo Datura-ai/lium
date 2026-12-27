@@ -30,7 +30,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium cp <SRC_POD>:<PATH> <DST_POD>:<PATH>` - Copy files from one pod to another over SSH
 - `lium rm <POD>` - Remove/stop a pod (`--name-only` to refuse `lium ps` row numbers in scripts; `--format json` prints what was removed with its estimated spend; `--rating 1-5 --feedback "..."` rates the node in the same call)
 - `lium reboot <POD>` - Reboot a pod
-- `lium move <POD> [--to NODE] [--empty] [--yes] [--json]` - Move a pod from a dead machine to another one with the same GPUs (default: the cheapest): rents it with the same template, name and SSH keys, restores the latest backup into `<volume>/restored` and deletes the old pod. The old pod is deleted before the files are restored: if the new pod does not start or the restore fails, they are only in the backup. Shows the machine, both prices and the age of the backup, then asks. A pod without a backup loses its files and needs `--empty` next to `--yes`. Works only while the machine or its container runtime is down, or after a failed reboot. Moving ends any reserved term on the pod and may forfeit its deposit. If you see `move_unavailable`, move the pod on lium.io until a compatible API is available
+- `lium move <POD> [--to NODE] [--empty] [--yes] [--json]` - Move a pod from a dead machine to another one with the same GPUs, template, name and SSH keys. A UUID must match the pod's ID. By default, Lium tries the cheapest machine and may try another machine in another country if startup fails. Use `--to NODE` to try only the node you choose. The preview shows the selected machine, both prices and the age of the backup before you confirm. Lium deletes the old pod before restoring the latest backup into `<volume>/restored`. If the new pod does not start or the restore fails, those files are only in the backup. Without a backup, files outside an attached volume are lost and `--yes` requires `--empty`. Works only while the machine or its container runtime is down, or after a failed reboot. Moving ends any reserved term on the pod and may forfeit its deposit. If you see `move_unavailable`, move the pod on lium.io until a compatible API is available
 - `lium reset-gpu <POD> [--gpu N ...]` - Reset a pod's hung GPUs; stops the pod's processes, keeps its files; waits 1-2 min for the result
 - `lium gpu-clocks <POD> --lock MIN,MAX | --reset [--gpu N ...]` - Lock a pod's GPU core clocks to a MHz range, or reset them to the default; the pod keeps running
 - `lium audit [--pod POD] [--since 24h] [--key ID]` - Who did what to the account's pods, and when: every rent, reboot, edit and delete with the session or API key that requested it (add `--json` for machine-readable output)
@@ -68,6 +68,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium bk cancel --id <BACKUP_ID>` - Cancel an active backup and retain its history
 - `lium bk delete --id <BACKUP_ID>` - Delete stored data for a completed backup
 - `lium bk restore <POD> --id <BACKUP_ID>` - Restore from backup
+- `lium bk restore-logs <POD>` - Check restore progress. Use the new pod's UUID after a move. It matches only the pod ID.
 - `lium bk restore-cancel --id <RESTORE_ID>` - Cancel an active restore
 - `lium bk rm <POD>` - Remove backup configuration
 

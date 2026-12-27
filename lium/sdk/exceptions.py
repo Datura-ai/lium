@@ -389,6 +389,17 @@ class LiumMoveInterruptedError(KeyboardInterrupt):
         self.pod_id = pod_id
         self.request_id = request_id
 
+    @classmethod
+    def after_confirmation(
+        cls, old_id: str, new_id: str, *, executor_id: str, request_id: str | None = None,
+    ) -> LiumMoveInterruptedError:
+        return cls(
+            f"Ctrl-C came after the move of pod {old_id} was confirmed. The new pod is {new_id}.",
+            executor_id=executor_id, code="move_interrupted", pod_id=new_id, request_id=request_id,
+            hint="Do not repeat the move. Keep the new pod. 'lium ps' shows when it runs. "
+                 f"If the move used a backup, wait for 'lium bk restore-logs {new_id}' to show it completed.",
+        )
+
 
 class LiumRentOutcomeUnknownError(LiumError):
     """:meth:`Lium.up` could not confirm a rent's result; check ``ps()`` before renting again, a pod may be billing.

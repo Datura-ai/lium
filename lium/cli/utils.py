@@ -1244,6 +1244,8 @@ def _resolve_pod_index(
 
 
 def _exact_match(target: str, all_pods: List[PodInfo]) -> Optional[PodInfo]:
+    if re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", target, re.IGNORECASE):
+        return next((pod for pod in all_pods if pod.id == target), None)
     return next((pod for pod in all_pods if target in (pod.id, pod.name, pod.huid)), None)
 
 
@@ -1258,6 +1260,7 @@ def resolve_targets(
 
     Each target is a pod id, name, huid, or — when indexes are allowed and the
     last `lium ps` in this shell still applies — a row number of that listing.
+    A UUID matches only the pod ID, even if another pod has that UUID as its name.
     ``allow_index`` defaults to the ``LIUM_NO_POD_INDEX`` environment setting.
     A number that cannot be honoured as an index is still accepted when it is
     literally a pod's name, id or huid; otherwise it is refused.
