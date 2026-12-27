@@ -487,6 +487,13 @@ def _kernel_safe_for_image_file(release: str) -> bool:
     return bool(match) and int(match[2]) >= IMAGE_FILE_MIN_KERNEL.get((match[1], match[3]), float("inf"))
 
 
+def _no_kernel_update_allows_image_file(release: str) -> bool:
+    """Such as 7.0.0-1028-nvidia: GRUB boots the highest version, so the host would stay on it after installing the fixed one."""
+    match = UBUNTU_KERNEL_RELEASE.match(release)
+    return (bool(match) and not _kernel_safe_for_image_file(release)
+            and (*map(int, match[1].split(".")), int(match[2])) >= (7, 0, 0, 56))
+
+
 def _loop_file_target(
     preflight: PreflightResult, image_file: Optional[str], image_size_gib: Optional[int], mine_dir: Optional[Path] = None
 ) -> TargetPlan:
@@ -497,8 +504,7 @@ def _loop_file_target(
     if not _kernel_safe_for_image_file(platform.release()):
         package, build = "linux-generic-hwe-24.04", "7.0.0-56 or a later 7.0.0 build"
         match = UBUNTU_KERNEL_RELEASE.match(platform.release())
-        if match and (*map(int, match[1].split(".")), int(match[2])) >= (7, 0, 0, 56):
-            # such as 7.0.0-1028-nvidia: GRUB boots the highest version, so the host would stay on this kernel
+        if _no_kernel_update_allows_image_file(platform.release()):
             raise RuntimeError(
                 f"An image file is not safe on kernel {platform.release()}: its disk can hang. Use a spare disk. "
                 f"Installing {package} does not help here: this host would keep booting its own, higher kernel version"

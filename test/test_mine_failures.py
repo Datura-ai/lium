@@ -437,6 +437,25 @@ def test_storage_setup_formats_only_the_typed_listed_disk_with_no_second_prompt(
     assert calls == ["asked", ("plan", "/dev/sdb"), ("execute", "plan")]
 
 
+@pytest.mark.parametrize("release, image_file", [
+    ("7.0.0-1028-nvidia", False), ("7.0.0-1021-aws", False), ("7.0.0-56-generic", True), ("6.8.0-1064-nvidia", True),
+])
+def test_register_names_the_image_file_only_where_a_kernel_can_allow_it(monkeypatch, capsys, release, image_file):
+    import lium.cli.mine.gpu_splitting as gs
+
+    _storage_host(monkeypatch, spare_disk=False)
+    monkeypatch.setattr(gs.platform, "release", lambda: release)
+    if not image_file:
+        monkeypatch.setattr(gs, "_build_setup_plan", lambda pf, device, **kw: gs._loop_file_target(pf, None, None))
+    asked = []
+    monkeypatch.setattr(mine, "_says_yes_in_time", lambda q: asked.append(q) or True)
+    mine._setup_docker_storage(registering=True)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "setup --device <spare disk>" in out
+    assert ("without --device" in out) is image_file
+    assert ("image file" in asked[0]) is image_file
+
+
 @pytest.mark.parametrize("typed", ["/dev/nvme0n1", "yes", "/dev/sdz"])
 def test_storage_setup_anything_but_a_listed_disk_changes_nothing(monkeypatch, typed):
     calls = _storage_host(monkeypatch, typed=typed)

@@ -2,6 +2,7 @@
 
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -371,6 +372,7 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
         ContainerHostError,
         _build_setup_plan,
         _execute_setup,
+        _no_kernel_update_allows_image_file,
         _preflight,
         _refuse_container_host,
         run_command,
@@ -378,10 +380,11 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
     from ..mine.storage import evaluate_candidates, get_device_by_path
 
     reason = "Docker cannot limit a container's disk on this host (needs xfs with pquota)."
+    spare_disk_only = _no_kernel_update_allows_image_file(platform.release())
     manual = (
-        "Set it up with: sudo lium gpu-splitting setup --device <spare disk>, or without --device for an XFS "
-        "image file on a single-disk host\n"
-        f"Guide: {_STORAGE_GUIDE}"
+        "Set it up with: sudo lium gpu-splitting setup --device <spare disk>"
+        + ("" if spare_disk_only else ", or without --device for an XFS image file on a single-disk host")
+        + f"\nGuide: {_STORAGE_GUIDE}"
     )
     try:
         _refuse_container_host()
@@ -394,7 +397,7 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
         return
     if registering and not choice and not _says_yes_in_time(
         f"{reason}\nWithout the limit one renter can fill this machine's disk and take every pod down.\n"
-        "Set it up now, on a spare disk or in an image file? Nothing changes before you choose one."
+        f"Set it up now, on a spare disk{'' if spare_disk_only else ' or in an image file'}? Nothing changes before you choose one."
     ):
         console.warning(f"Skipped. {manual}")
         return
