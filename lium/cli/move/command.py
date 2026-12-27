@@ -17,11 +17,9 @@ from lium.cli.utils import (
     json_output_requested,
     narrate_on_stderr_under_json,
     one_pod,
-    pod_indexes_allowed,
-    pod_row,
 )
 from lium.cli.workspaces.context import show_workspace
-from lium.sdk import Lium, LiumMoveInterruptedError, LiumRateLimitError
+from lium.sdk import Lium, LiumMoveInterruptedError, LiumRateLimitError, LiumServerError
 from lium.sdk.client import MOVE_CHANGED_HINTS
 from lium.sdk.utils import generate_huid
 
@@ -36,7 +34,7 @@ from lium.sdk.utils import generate_huid
 @click.option("--empty", is_flag=True, help="Allow a move without a backup. Files outside attached volumes are lost.")
 @click.option(
     "--yes", "-y", is_flag=True,
-    help="Skip the confirmation prompt; required when stdin is not a terminal (scripts, pipes). "
+    help="Skip the confirmation prompt; required when stdin is not a terminal (scripts, pipes). Needs the full pod ID. "
     "Moving ends any reserved term on this pod and may forfeit its deposit.",
 )
 @click.option(
@@ -59,21 +57,21 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     Examples:
       lium move my-pod
       lium move my-pod --to cosmic-hawk-f2
-      lium move my-pod --yes --json
+      lium move <full pod ID> --yes --json
     """
     lium = Lium()
     show_workspace(lium, acting=True, on_stderr=json_output)
     try:
         pods = ui.load("Loading pods", lambda: lium.ps())
-    except LiumRateLimitError as e:
+    except (LiumRateLimitError, LiumServerError) as e:
         e.hint = MOVE_CHANGED_HINTS["rate_limited"]  # not "retry": with --yes that accepts a price and backup unseen
         raise
     pod = one_pod(target, pods, "move", literal=True)
-    # another 'lium ps' in this shell can renumber the rows, so even a pod named like the number may be the wrong one
-    if yes and pod_indexes_allowed() and pod_row(target) is not None:
+    # without a question only the ID will do: once a pod is gone, its row number, name or HUID can match another pod
+    if yes and target.replace("-", "").lower() != pod.id.replace("-", "").lower():
         raise CliFailure(
-            "invalid_arguments", f"'{target}' can be a row number, which can change. Nothing was moved.",
-            EXIT_CONFIGURATION_ERROR, hint="With --yes, pass the pod's full ID from 'lium ps --json'",
+            "invalid_arguments", f"With --yes, lium move takes only a full pod ID, not '{target}'. Nothing was moved.",
+            EXIT_CONFIGURATION_ERROR, hint="'lium ps --json' shows the ID. Without --yes the question names the pod",
         )
     options = ui.load("Looking for machines", lambda: lium.move_targets(pod))
     machine = lium.pick_move_target(options["targets"], node)
@@ -118,7 +116,9 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     ui.warning("Moving ends any reserved term on this pod and may forfeit its deposit")
     if not yes:
         question = f"Move {pod.huid} and delete the old pod?"
-        hint = "pass --yes to move without a prompt" if backup else "pass --yes --empty to move without a backup"
+        hint = (
+            f"to move without a prompt, pass the full pod ID ({pod.id}) and --yes" + ("" if backup else " --empty")
+        )
         if not ui.confirm(question, hint=hint, stderr=json_output):
             if json_output:
                 raise CliFailure("cancelled", "Nothing moved: the question was answered with no", EXIT_GENERAL_ERROR)
@@ -134,13 +134,12 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
                 move_on_failed_start=move_on_failed_start,
             )
         if json_output:
-            click.echo(json.dumps(new, sort_keys=True))
-            return
-        ui.success(f"Moved {pod.huid}: the new pod is {new['huid']}. 'lium ps' shows when it runs")
-        if backup:
-            ui.info(
-                f"For the restore path and progress on the new pod, run\nlium bk restore-logs {new['id']}"
-            )
+            result = json.dumps(new, sort_keys=True)
+        else:
+            result = f"Moved {pod.huid}: the new pod is {new['huid']}. 'lium ps' shows when it runs"
+            if backup:
+                result += f"\nFor the restore path and progress on the new pod, run\nlium bk restore-logs {new['id']}"
+        click.echo(result)  # not ui: Rich ends the program without a word when stdout is closed
     except (KeyboardInterrupt, OSError) as exc:  # OSError: a closed stdout or a full disk behind it
         if new is not None and isinstance(exc, OSError):
             sys.stdout = sys.stderr  # or Python flushes the old one at exit: another error and exit code after ours

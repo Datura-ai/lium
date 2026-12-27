@@ -2974,7 +2974,7 @@ class Lium:
         """
         try:
             options = self._request("GET", f"/pods/{pod.id}/move-targets").json()
-        except LiumRateLimitError as e:
+        except (LiumRateLimitError, LiumServerError) as e:
             e.hint = MOVE_CHANGED_HINTS["rate_limited"]
             raise
         if "backup_id" not in options:  # the API cannot honor the choice of backup

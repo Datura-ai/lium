@@ -1193,15 +1193,6 @@ class TargetMatch:
     stale_row: Optional[CliFailure] = None
 
 
-def pod_row(target: str) -> Optional[int]:
-    """The zero-based `lium ps` row TARGET can stand for, or None when it is no row number."""
-    try:
-        row = int(target) - 1
-    except ValueError:
-        return None
-    return row if row >= 0 else None
-
-
 def _resolve_pod_index(
     target: str, all_pods: List[PodInfo], snapshot: Optional[Dict[str, Any]], now: datetime
 ) -> Optional[PodInfo]:
@@ -1214,8 +1205,11 @@ def _resolve_pod_index(
     pod that is no longer listed. Refusing is the safe answer — the alternative is
     acting on a pod the caller never saw.
     """
-    idx = pod_row(target)
-    if idx is None:
+    try:
+        idx = int(target) - 1
+    except ValueError:
+        return None
+    if idx < 0:
         return None
 
     example = f" (e.g. {all_pods[0].huid})" if all_pods else ""

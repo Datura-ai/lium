@@ -15,6 +15,7 @@ from lium.sdk import (
     Config, Lium, LiumError, LiumNotFoundError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError,
 )
 from lium.sdk import client as client_module
+from lium.sdk.utils import generate_huid
 
 POD = {
     "id": "pod-old", "pod_name": "train", "status": "RUNNING", "node_offline": True, "price": 2.0, "gpu_count": "1",
@@ -172,7 +173,7 @@ def test_an_unfinished_move_never_passes_on_cleanup_advice(api, code, hint, lega
     assert "Remove no pod" in failed.value.hint and "pod-old" in failed.value.hint
 
     api.sent.clear()
-    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     failure = json.loads(result.stderr.splitlines()[-1])
     assert failure["error"]["code"] == "rent_outcome_unknown" and len(api.sent) == 1
     assert failure["data"]["request_id"] == "req-7" and hint not in result.output
@@ -194,7 +195,7 @@ def test_an_answer_that_names_no_new_pod_is_an_unknown_outcome(api, body):
     reply = _Resp(body)
     reply.headers = {"X-Request-Id": "req-9"}
     api.answers = [reply]
-    failed = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    failed = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     error = json.loads(failed.stderr.splitlines()[-1])["error"]
     assert error["code"] == "rent_outcome_unknown" and len(api.sent) == 1
     assert "Remove no pod and do not move it again" in error["hint"] and error["hint"].endswith("request ID req-9")
@@ -225,21 +226,24 @@ def test_a_rate_limited_move_is_a_refusal_and_is_not_sent_again(api):
     assert len(api.sent) == 1 and "decide again" in refused.value.hint
 
 
-@pytest.mark.parametrize("busy", ["/pods", "/move-targets", "/move/v2"])
-def test_cli_after_too_many_requests_asks_for_a_new_look_and_not_for_a_retry(api, monkeypatch, busy):
+@pytest.mark.parametrize("busy, status, code", [
+    ("/pods", 429, "rate_limited"), ("/move-targets", 429, "rate_limited"), ("/move/v2", 429, "rate_limited"),
+    ("/pods", 503, "server_error"), ("/move-targets", 503, "server_error"),
+])
+def test_cli_after_a_busy_api_asks_for_a_new_look_and_not_for_a_retry(api, monkeypatch, busy, status, code):
     limited = _Resp({
-        "error": {"code": "rate_limited", "hint": "Slow down and retry after a minute", "request_id": "req-1"},
+        "error": {"code": code, "hint": "Slow down and retry after a minute", "request_id": "req-1"},
         "detail": "Too many attempts. Try again later.",
     })
-    limited.ok, limited.status_code, limited.headers = False, 429, {"Retry-After": "60"}
+    limited.ok, limited.status_code, limited.headers = False, status, {"Retry-After": "60"}
     answer = client_module.requests.request
     monkeypatch.setattr(client_module.requests, "request", lambda method, url, **kwargs: (
         limited if url.endswith(busy) else answer(method, url, **kwargs)
     ))
     monkeypatch.setattr("lium.sdk.utils.time.sleep", lambda seconds: None)
-    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     error = json.loads(result.stderr.splitlines()[-1])["error"]
-    assert error["code"] == "rate_limited" and error["exit_code"] == EXIT_API_ERROR
+    assert error["code"] == code and error["exit_code"] == EXIT_API_ERROR
     assert "price and backup, then decide again" in error["hint"] and "retry" not in error["hint"].lower()
 
 
@@ -290,7 +294,7 @@ def test_cli_moves_nothing_on_an_api_that_does_not_name_the_backup(api, monkeypa
         {"targets": TARGETS, "backup_completed_at": api.backup} if url.endswith("/move-targets")
         else {} if url.endswith("/users/me") else api.pods
     ))
-    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert error["code"] == "move_unavailable" and error["exit_code"] == EXIT_API_ERROR
     assert "does not support moves" in error["message"] and error["hint"].startswith("Move it on its page")
@@ -312,7 +316,7 @@ def test_ctrl_c_during_a_move_ends_a_loop_that_catches_lium_errors(api):
 
 def test_cli_ctrl_c_during_the_move_names_the_pod_and_support(api):
     api.answers = [KeyboardInterrupt()]
-    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert error["code"] == "rent_outcome_unknown" and "pod-old" in error["hint"] and len(api.sent) == 1
 
@@ -325,7 +329,7 @@ def test_ctrl_c_after_a_confirmed_move_names_the_new_pod(api, monkeypatch):
     confirmed.headers = {"X-Request-Id": "req-1"}
     api.answers = [confirmed]
     monkeypatch.setattr(Lium, "_release_ssh", interrupted)
-    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     failure = json.loads(result.stderr.splitlines()[-1])
     assert failure["error"]["code"] == "move_interrupted" and "new pod is pod-new" in failure["error"]["message"]
     assert "billed" not in failure["error"]["message"]  # a pod still PENDING is not
@@ -340,15 +344,16 @@ def test_cli_ctrl_c_while_stopping_the_spinner_keeps_the_confirmed_pod_id(api, m
             raise KeyboardInterrupt
 
     monkeypatch.setattr("lium.cli.ui.loading_status", interrupted_on_stop)
-    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     assert result.exit_code == EXIT_API_ERROR and result.stdout == "" and len(api.sent) == 1
     failure = json.loads(result.stderr.splitlines()[-1])
     assert failure["error"]["code"] == "move_interrupted" and failure["data"]["id"] == "pod-new"
     assert "lium bk restore-logs pod-new" in failure["error"]["hint"]
 
 
+@pytest.mark.parametrize("flags", [["--json"], []])
 @pytest.mark.parametrize("error", [BrokenPipeError(32, "Broken pipe"), OSError(28, "No space left on device")])
-def test_cli_an_unwritable_stdout_after_the_move_keeps_the_confirmed_pod_id(api, monkeypatch, error):
+def test_cli_an_unwritable_stdout_after_the_move_keeps_the_confirmed_pod_id(api, monkeypatch, error, flags):
     echo = click.echo
 
     def unwritable_stdout(message=None, err=False, **kwargs):
@@ -357,8 +362,11 @@ def test_cli_an_unwritable_stdout_after_the_move_keeps_the_confirmed_pod_id(api,
         echo(message, err=err, **kwargs)
 
     monkeypatch.setattr(click, "echo", unwritable_stdout)
-    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", *flags])
     assert result.exit_code == EXIT_API_ERROR and len(api.sent) == 1
+    if not flags:
+        assert "new pod is pod-new" in result.stderr and "Do not repeat the move" in result.stderr
+        return
     failure = json.loads(result.stderr.splitlines()[-1])
     assert failure["error"]["code"] == "move_interrupted" and failure["data"]["id"] == "pod-new"
     assert "Do not repeat the move" in failure["error"]["hint"]
@@ -382,7 +390,7 @@ def test_a_huid_of_two_machines_is_refused_and_a_full_id_is_not(monkeypatch):
 
 
 def test_cli_moves_to_the_named_machine_and_prints_json(api):
-    result = CliRunner().invoke(cli, ["move", "train", "--to", "node-b", "--yes", "--json"])
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--to", "node-b", "--yes", "--json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["id"] == "pod-new"
     assert "$3.00/h (this pod: $2.00/h)" in result.stderr
@@ -423,7 +431,7 @@ def test_cli_restore_hint_follows_only_the_replacement_uuid(api, monkeypatch):
     replacement = "11111111-1111-4111-8111-111111111111"
     api.pods = [{**POD, "local_volume_path": "/old-mount"}]
     api.answers = [_Resp({**NEW, "id": replacement})]
-    moved = CliRunner().invoke(cli, ["move", "train", "--yes"])
+    moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes"])
     assert moved.exit_code == 0, moved.output
     assert "/old-mount" not in moved.output and "restore path" in moved.output
     assert f"lium bk restore-logs {replacement}" in " ".join(moved.output.split())
@@ -434,7 +442,8 @@ def test_cli_restore_hint_follows_only_the_replacement_uuid(api, monkeypatch):
         checked.append(pod.id)
         return []
 
-    monkeypatch.setattr("lium.cli.bk.restore_logs.command.ensure_config", lambda: None)
+    # a runner with only an API key and no ssh-keygen must be able to follow the restore
+    monkeypatch.setattr("lium.cli.init.actions.SetupSshKeyAction.execute", lambda self, ctx: pytest.fail("SSH key set up"))
     monkeypatch.setattr(Lium, "restore_logs", logs)
     api.pods = [{**POD, "id": "pod-other", "pod_name": replacement}, {**POD, "id": replacement}]
     result = CliRunner().invoke(cli, ["bk", "restore-logs", replacement])
@@ -445,8 +454,7 @@ def test_cli_restore_hint_follows_only_the_replacement_uuid(api, monkeypatch):
     assert missing.exit_code == EXIT_POD_NOT_FOUND and checked == [replacement]
 
 
-def test_cli_restore_logs_refuses_a_shared_pod_name(api, monkeypatch):
-    monkeypatch.setattr("lium.cli.bk.restore_logs.command.ensure_config", lambda: None)
+def test_cli_restore_logs_refuses_a_shared_pod_name(api):
     api.pods = [POD, {**POD, "id": "pod-new"}]
     result = CliRunner().invoke(cli, ["bk", "restore-logs", "train"])
     assert result.exit_code == EXIT_CONFIGURATION_ERROR, result.output
@@ -478,21 +486,21 @@ def test_cli_says_before_the_question_that_the_dead_pod_costs_nothing_now(api, m
 
 def test_cli_without_a_backup_needs_empty(api):
     api.backup = None
-    refused = CliRunner().invoke(cli, ["move", "train", "--yes"])
+    refused = CliRunner().invoke(cli, ["move", "pod-old", "--yes"])
     assert refused.exit_code == EXIT_CONFIGURATION_ERROR and "--empty" in refused.output and not api.sent
 
-    moved = CliRunner().invoke(cli, ["move", "train", "--yes", "--empty"])
+    moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--empty"])
     assert moved.exit_code == 0, moved.output
     assert api.sent[0]["allow_empty"] is True
 
 
 def test_cli_under_lium_output_json_keeps_stdout_for_the_new_pod(api, monkeypatch):
     monkeypatch.setenv("LIUM_OUTPUT", "json")
-    moved = CliRunner().invoke(cli, ["move", "train", "--yes"])
+    moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes"])
     assert moved.exit_code == 0 and json.loads(moved.stdout)["id"] == "pod-new", moved.output
 
     api.backup = None
-    refused = CliRunner().invoke(cli, ["move", "train", "--yes"])
+    refused = CliRunner().invoke(cli, ["move", "pod-old", "--yes"])
     assert refused.exit_code == EXIT_CONFIGURATION_ERROR and refused.stdout == ""
     assert json.loads(refused.stderr.splitlines()[-1])["error"]["code"] == "confirmation_required"
 
@@ -532,13 +540,14 @@ def test_cli_a_name_of_two_pods_is_refused_and_a_full_id_wins_over_a_name(api):
 
 
 @pytest.mark.parametrize("target", ["train,archive", "train,", "all", "ALL", " train"])
-def test_cli_the_target_is_one_whole_name_and_never_a_list(api, target):
+def test_cli_the_target_is_one_whole_name_and_never_a_list(api, monkeypatch, target):
     refused = CliRunner().invoke(cli, ["move", target, "--yes", "--json"])  # the only pod is named train
     assert refused.exit_code == EXIT_POD_NOT_FOUND and refused.stdout == "" and not api.sent
     assert json.loads(refused.stderr.splitlines()[-1])["error"]["code"] == "pod_not_found"
 
     api.pods = [{**POD, "id": "pod-other"}, {**POD, "pod_name": target}]
-    moved = CliRunner().invoke(cli, ["move", target, "--yes"])
+    monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
+    moved = CliRunner().invoke(cli, ["move", target], input="y\n")
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output  # the API double answers only for pod-old
 
 
@@ -553,7 +562,7 @@ def test_a_changed_backup_or_price_never_passes_on_the_hint_to_move_again(api, c
         lium.move(next(p for p in lium.ps() if p.id == "pod-old"))
     assert "decide again" in refused.value.hint and refused.value.data == {"code": code, "message": "changed"}
     api.sent.clear()
-    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert error["code"] == code and error["exit_code"] == EXIT_API_ERROR and len(api.sent) == 1
     assert "decide again" in error["hint"] and "allow_empty" not in error["hint"]
@@ -567,11 +576,17 @@ def test_cli_a_missing_uuid_never_moves_the_pod_named_like_it(api, missing):
     assert json.loads(refused.stderr.splitlines()[-1])["error"]["code"] == "pod_not_found"
 
 
-@pytest.mark.parametrize("typed", ["0b17236a7a0147f490e22d1ce591aeb3", "0B17236A-7A01-47F4-90E2-2D1CE591AEB3"])
-def test_an_id_without_dashes_or_in_capitals_is_the_pod_with_that_id(api, typed):
-    api.pods = [{**POD, "pod_name": typed}, {**POD, "id": "0b17236a-7a01-47f4-90e2-2d1ce591aeb3"}]
-    pods = Lium(Config(api_key="test")).ps()
-    assert utils.one_pod(typed, pods, "move", literal=True).id == "0b17236a-7a01-47f4-90e2-2d1ce591aeb3"
+@pytest.mark.parametrize("typed, pod_id", [
+    ("0b17236a7a0147f490e22d1ce591aeb3", "0b17236a-7a01-47f4-90e2-2d1ce591aeb3"),
+    ("0B17236A-7A01-47F4-90E2-2D1CE591AEB3", "0b17236a-7a01-47f4-90e2-2d1ce591aeb3"),
+    ("11111111111141118111111111111111", "11111111-1111-4111-8111-111111111111"),
+])
+def test_cli_an_id_without_dashes_or_in_capitals_is_the_pod_with_that_id(api, monkeypatch, typed, pod_id):
+    api.pods = [{**POD, "pod_name": typed}, {**POD, "id": pod_id}]
+    moved = []
+    monkeypatch.setattr(Lium, "move", lambda self, pod, *args, **kwargs: moved.append(pod.id) or {**NEW, "huid": "new"})
+    result = CliRunner().invoke(cli, ["move", typed, "--yes", "--json"])
+    assert result.exit_code == 0 and moved == [pod_id], result.output
 
 
 def test_cli_a_row_number_that_is_another_pods_name_is_refused(api, monkeypatch, tmp_path):
@@ -618,39 +633,23 @@ def test_cli_a_number_without_a_listing_never_moves_the_pod_named_like_it(api, m
     assert json.loads(refused.stderr.splitlines()[-1])["error"]["code"] == "stale_pod_index"
 
     monkeypatch.setenv("LIUM_NO_POD_INDEX", "1")  # row numbers are off: a number can only be a name
-    moved = CliRunner().invoke(cli, ["move", "1", "--yes"])
+    monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
+    moved = CliRunner().invoke(cli, ["move", "1"], input="y\n")
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output
 
 
-def test_cli_with_yes_takes_no_row_number(api, monkeypatch, tmp_path):
+@pytest.mark.parametrize("target", ["train", generate_huid("pod-old"), "1"])
+def test_cli_with_yes_takes_only_the_full_id(api, monkeypatch, tmp_path, target):
     monkeypatch.setattr(utils.config, "config_dir", tmp_path)
     CliRunner().invoke(cli, ["ps"])  # row 1 is the pod named train
-    refused = CliRunner().invoke(cli, ["move", "1", "--yes", "--json"])
+    refused = CliRunner().invoke(cli, ["move", target, "--yes", "--json"])
     error = json.loads(refused.stderr.splitlines()[-1])["error"]
     assert refused.exit_code == EXIT_CONFIGURATION_ERROR and error["code"] == "invalid_arguments" and not api.sent
-    assert "full ID" in error["hint"]
+    assert "full pod ID" in error["message"]
 
     monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
-    asked = CliRunner().invoke(cli, ["move", "1"], input="y\n")  # the question names the pod
+    asked = CliRunner().invoke(cli, ["move", target], input="y\n")  # the question names the pod
     assert asked.exit_code == 0 and len(api.sent) == 1, asked.output
-
-
-@pytest.mark.parametrize("rows_left", [["pod-old"], []])
-def test_cli_with_yes_never_moves_a_pod_named_like_the_row(api, monkeypatch, tmp_path, rows_left):
-    monkeypatch.setattr(utils.config, "config_dir", tmp_path)
-    api.pods = [{**POD, "id": "pod-other", "pod_name": "other"}, {**POD, "pod_name": "1"}]
-    listed = Lium.ps
-
-    def ps(self):  # while the move loads the pods, another 'lium ps' drops pod-other, the row 1 the caller saw
-        pods = listed(self)
-        utils.store_pod_selection([p for p in pods if p.id in rows_left])
-        return pods
-
-    monkeypatch.setattr(Lium, "ps", ps)
-    refused = CliRunner().invoke(cli, ["move", "1", "--yes", "--json"])
-    error = json.loads(refused.stderr.splitlines()[-1])["error"]
-    assert refused.exit_code == EXIT_CONFIGURATION_ERROR and error["code"] == "invalid_arguments" and not api.sent
-    assert "full ID" in error["hint"]
 
 
 def test_a_move_keeps_the_old_pods_host_key(api):

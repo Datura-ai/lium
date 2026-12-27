@@ -9,7 +9,6 @@ from lium.cli.utils import (
     EXIT_GENERAL_ERROR,
     EXIT_POD_NOT_FOUND,
     handle_errors,
-    ensure_config,
 )
 from lium.sdk import Lium
 
@@ -23,8 +22,6 @@ from .actions import GetRestoreLogsAction
 @handle_errors
 def bk_restore_logs_command(pod_id: Optional[str], restore_id: Optional[str]):
     """Show restore logs for a pod or specific restore."""
-    ensure_config()
-
     valid, error = validation.validate(pod_id, restore_id)
     if not valid:
         raise CliFailure("invalid_arguments", error, EXIT_CONFIGURATION_ERROR)
