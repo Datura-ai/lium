@@ -6,6 +6,7 @@ import pytest
 import requests
 from click.testing import CliRunner
 
+from lium.cli import utils
 from lium.cli.cli import cli
 from lium.cli.utils import EXIT_CONFIGURATION_ERROR, EXIT_GENERAL_ERROR
 from lium.sdk import (
@@ -31,6 +32,8 @@ class _Resp:
         self._body = body
 
     def json(self):
+        if isinstance(self._body, ValueError):
+            raise self._body
         return self._body
 
 
@@ -80,7 +83,11 @@ def test_a_move_asks_for_the_cheapest_machine_at_its_listed_price(api):
 
 
 @pytest.mark.parametrize(
-    "answer, code", [("Resource not found: Not Found", "move_unavailable"), ("Resource not found: Pod not found", None)]
+    "answer, code", [
+        ("Resource not found: Not Found", "move_unavailable"),
+        ("Resource not found: Pod not found", None),
+        ("Resource not found: Node node-a doesn't exist.", None),
+    ],
 )
 def test_a_server_without_the_v2_route_moves_nothing(api, answer, code):
     api.answers = [LiumNotFoundError(answer)]
@@ -125,6 +132,17 @@ def test_a_move_without_an_answer_is_sent_once_and_goes_to_support(api, lost, su
     assert len(api.sent) == 1
     assert failed.value.code == "rent_outcome_unknown" and failed.value.executor_id == "node-a"
     assert "Remove no pod and do not move it again" in failed.value.hint and failed.value.hint.endswith(support)
+
+
+@pytest.mark.parametrize("body", [{"status": "PENDING"}, {"id": ""}, {"id": None}, [], None, ValueError("not JSON")])
+def test_an_answer_that_names_no_new_pod_is_an_unknown_outcome(api, body):
+    reply = _Resp(body)
+    reply.headers = {"X-Request-Id": "req-9"}
+    api.answers = [reply]
+    failed = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    error = json.loads(failed.stderr.splitlines()[-1])["error"]
+    assert error["code"] == "rent_outcome_unknown" and len(api.sent) == 1
+    assert "Remove no pod and do not move it again" in error["hint"] and error["hint"].endswith("request ID req-9")
 
 
 def test_a_rate_limited_move_is_a_refusal_and_is_not_sent_again(api):
@@ -247,3 +265,17 @@ def test_cli_a_name_of_two_pods_is_refused_and_a_full_id_wins_over_a_name(api):
     api.pods = [{**POD, "id": "pod-other", "pod_name": "pod-old"}, POD]
     moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes"])
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output  # the API double answers only for pod-old
+
+
+def test_cli_a_row_number_that_is_another_pods_name_is_refused(api, monkeypatch, tmp_path):
+    monkeypatch.setattr(utils.config, "config_dir", tmp_path)
+    api.pods = [{**POD, "id": "pod-other"}, {**POD, "pod_name": "1"}]
+    CliRunner().invoke(cli, ["ps"])
+    refused = CliRunner().invoke(cli, ["move", "1", "--yes"])
+    assert refused.exit_code == EXIT_CONFIGURATION_ERROR and not api.sent
+    assert "'1' names 2 pods" in refused.output and "Pass the full ID" in " ".join(refused.output.split())
+
+    api.pods = [{**POD, "pod_name": "1"}, {**POD, "id": "pod-other"}]  # row 1 and the pod named 1 are one pod
+    CliRunner().invoke(cli, ["ps"])
+    moved = CliRunner().invoke(cli, ["move", "1", "--yes"])
+    assert moved.exit_code == 0 and len(api.sent) == 1, moved.output

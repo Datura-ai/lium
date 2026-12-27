@@ -1303,7 +1303,8 @@ def parse_targets(targets: str, all_pods: List[PodInfo], *, allow_index: Optiona
 def one_pod(target: str, all_pods: List[PodInfo], command: str) -> PodInfo:
     """The one pod TARGET names, for a command that acts on a single pod (``reset-gpu``, ``gpu-clocks``, ``move``).
 
-    A full ID wins over a name; a name or huid that several pods share is refused.
+    A full ID wins over a name; a name or huid that several pods share is refused, and so is a row number of the last
+    ``lium ps`` that is another pod's name.
     """
     matches = resolve_targets(target, all_pods) if all_pods else []
     if not matches:
@@ -1311,9 +1312,9 @@ def one_pod(target: str, all_pods: List[PodInfo], command: str) -> PodInfo:
     if len(matches) > 1:
         raise CliFailure("invalid_arguments", f"{command} takes one pod", EXIT_CONFIGURATION_ERROR)
     (match,) = matches
-    if match.via_index:
-        return match.pod
-    same = [p for p in all_pods if p.id == match.target] or [p for p in all_pods if match.target in (p.name, p.huid)]
+    same = [p for p in all_pods if p.id == match.target] or [
+        p for p in all_pods if match.target in (p.name, p.huid) or (match.via_index and p is match.pod)
+    ]
     if len(same) > 1:
         raise CliFailure(
             "invalid_arguments", f"'{match.target}' names {len(same)} pods: {', '.join(p.id for p in same)}",

@@ -3062,9 +3062,15 @@ class Lium:
         try:
             # one call rents the new pod and deletes the old one, which can take longer than the 30 s default. During an
             # API release a server without `backup_id` can still answer: it has no v2 route, so it changes nothing
-            created = self._request("POST", f"/pods/{pod.id}/move/v2", json=payload, retry=False, timeout=120).json()
+            reply = self._request("POST", f"/pods/{pod.id}/move/v2", json=payload, retry=False, timeout=120)
+            try:
+                created = reply.json()
+            except ValueError:
+                created = None
+            if not isinstance(created, dict) or not _has_rent_id(created.get("id")):
+                raise LiumServerError("the answer names no new pod", request_id=reply.headers.get("X-Request-Id"))
         except LiumNotFoundError as e:
-            if "pod not found" in str(e).lower():
+            if not str(e).endswith(": Not Found"):  # the pod, the machine or the template is gone, not the route
                 raise
             raise self._move_unavailable() from e
         except (requests.RequestException, LiumError, KeyboardInterrupt) as e:
