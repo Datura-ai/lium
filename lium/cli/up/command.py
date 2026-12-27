@@ -17,7 +17,7 @@ from lium.sdk import (
     PodStartError,
 )
 from lium.sdk import build_context
-from lium.sdk.client import BUILD_CONTEXT
+from lium.sdk.client import BUILD_CONTEXT, pod_ssh_command
 from lium.cli import ui
 from lium.cli.workspaces.context import show_workspace
 from lium.cli.utils import (
@@ -182,7 +182,7 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
     help="Auto-terminate once the pod has spent this much (price/h × uptime), scheduled client-side through the same removal mechanism as --ttl. Set once the pod is ready: a pod that never becomes ready is not capped by --budget (add --ttl for that). Combined with --ttl/--until the earlier deadline wins.",
 )
 @click.option("--jupyter", is_flag=True, help="Install Jupyter Notebook (automatically selects available port)")
-@click.option("--no-ssh", "no_ssh", is_flag=True, help="Create the pod and return instead of opening an SSH session")
+@click.option("--no-ssh", "no_ssh", is_flag=True, help="Wait for the pod, print its ssh command and return instead of opening an SSH session")
 @click.option(
     "--timeout",
     "timeout",
@@ -1109,6 +1109,9 @@ def up_command(
         return
 
     if no_ssh:
+        # plain echo: Rich would wrap the command at the terminal width, and scripts read this line
+        if command := pod_ssh_command(pod):
+            click.echo(command)
         return
 
     # Docker-run mode: stream logs instead of SSH

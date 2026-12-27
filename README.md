@@ -108,7 +108,8 @@ More: [SDK guide](https://docs.lium.io/developers/sdk) and
 
 - `--format json` (or `--json`) prints JSON on stdout. A failure prints one JSON object with a stable `code` on stderr
   and exits non-zero: [exit codes](https://github.com/Datura-ai/lium/blob/main/docs/exit-codes.md).
-- Without a terminal the CLI never waits for an answer. Pass `-y` to rent or remove, and `--no-ssh` to `lium up`.
+- Without a terminal the CLI never waits for an answer. Pass `-y` to rent or remove, and `--json` to `lium up`:
+  it returns when the pod is ready and prints it, with the SSH command in `.pod.ssh_command`.
 - The whole path for an agent, from key to removal:
   [docs/agents.md](https://github.com/Datura-ai/lium/blob/main/docs/agents.md).
 
