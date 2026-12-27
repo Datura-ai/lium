@@ -441,7 +441,7 @@ def _satisfies_spec(executor: ExecutorInfo, spec: Dict[str, Any]) -> bool:
     disk_kib = disk.get("free") if disk.get("free") is not None else disk.get("total")
     floors = {
         # whole GB, as listed: a 24 GB card reports 24,564 MiB
-        "min_vram_gb": round(gpu_detail["capacity"] / _MIB_PER_GB) if gpu_detail.get("capacity") else None,
+        "min_vram_gb": math.ceil(gpu_detail["capacity"] / _MIB_PER_GB) if gpu_detail.get("capacity") else None,
         "min_cpus": (specs.get("cpu") or {}).get("count"),
         # the RAM a pod gets: the host total less the reserve GET /executors serves (as the server's rent-by-spec);
         # an older backend sends no pod_reserve, so it counts as 0; never below the server's 1 GiB pod floor
