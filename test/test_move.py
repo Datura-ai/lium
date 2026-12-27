@@ -232,7 +232,8 @@ def test_ctrl_c_after_a_confirmed_move_names_the_new_pod(api, monkeypatch):
     monkeypatch.setattr(Lium, "_release_ssh", interrupted)
     result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
     failure = json.loads(result.stderr.splitlines()[-1])
-    assert failure["error"]["code"] == "move_interrupted" and "pod-new" in failure["error"]["message"]
+    assert failure["error"]["code"] == "move_interrupted" and "new pod is pod-new" in failure["error"]["message"]
+    assert "billed" not in failure["error"]["message"]  # a pod still PENDING is not
     assert failure["data"] == {"id": "pod-new", "request_id": "req-1"} and len(api.sent) == 1
 
 

@@ -3103,10 +3103,11 @@ class Lium:
             self._release_ssh(pod)  # waits up to 10 s for ssh
         except KeyboardInterrupt as e:
             raise LiumMoveInterruptedError(
-                f"Pod {pod.id} has moved: the new pod is {created['id']} and is billed. Ctrl-C came after that, while "
+                f"The move of pod {pod.id} was confirmed. The new pod is {created['id']}. Ctrl-C came after that, while "
                 "the old SSH connection was closed",
                 executor_id=target["executor_id"], code="move_interrupted", pod_id=created["id"],
-                hint="Do not repeat the move: 'lium ps' shows the new pod", request_id=reply.headers.get("X-Request-Id"),
+                hint="Do not repeat the move and keep the new pod: 'lium ps' shows it",
+                request_id=reply.headers.get("X-Request-Id"),
             ) from e
         return {
             "id": created["id"],
