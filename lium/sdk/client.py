@@ -3022,10 +3022,12 @@ class Lium:
         """Move a pod from a dead machine to another one with the same GPUs.
 
         Rents the machine with the pod's template, name, SSH keys and scheduled termination, restores the latest backup
-        into ``restored`` under the pod's volume, and deletes the old pod. The old pod is deleted as soon as the new one
-        is rented, before the files are restored: if the new pod does not start or the restore fails, the files are only
-        in the backup. The old machine may still run the old pod: write to a volume both pods use only once
-        :meth:`pod_events` of the old pod has an event with ``to_status`` ``DELETED`` and ``reason`` ``user_initiated``.
+        into ``restored`` under the pod's volume, and requests deletion of the old pod as soon as the new one is rented,
+        before the files are restored: if the new pod does not start or the restore fails, the files are only in the
+        backup. The new pod can start before the old machine confirms it has stopped the old one. If the new pod writes to
+        an attached volume at startup, check that the old workload has stopped before you move. Otherwise write to that
+        volume only once :meth:`pod_events` of the old pod has an event with ``to_status`` ``DELETED`` and ``reason``
+        ``user_initiated``.
         The API allows a move only while the pod's machine is down (:attr:`PodInfo.node_offline`) or its container
         runtime is (:attr:`PodInfo.node_runtime_down`), or after a failed reboot. A refused move leaves the pod as it is.
         Moving ends any reserved term on this pod and may forfeit its deposit.
@@ -3090,8 +3092,10 @@ class Lium:
                 reason = "interrupted"
             elif isinstance(e, LiumError) and not isinstance(e, LiumServerError):
                 if not any(text in str(e) for text in UNFINISHED_MOVE_TEXTS):
-                    # the API's own hint says how to move again: that accepts a lost backup or a new price unseen
-                    e.hint = MOVE_CHANGED_HINTS.get(e.code, e.hint)
+                    if e.code in MOVE_CHANGED_HINTS:
+                        # the API's own hint says how to move again: that accepts a lost backup or a new price unseen
+                        e.hint = MOVE_CHANGED_HINTS[e.code]
+                        e.data.pop("hint", None)
                     raise
                 reason = "a move of it is not finished"
             request_id = getattr(e, "request_id", None)

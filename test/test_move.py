@@ -279,7 +279,9 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     assert json.loads(result.stdout)["id"] == "pod-new"
     assert "$3.00/h (this pod: $2.00/h)" in result.stderr
     assert "may forfeit its deposit" in result.stderr
-    assert "deleted before the files are restored" in " ".join(result.stderr.split())
+    warnings = " ".join(result.stderr.split())
+    assert "requests deletion of the old pod before the files are restored" in warnings
+    assert "check that the old workload has stopped before you move" in warnings
     assert api.sent == [{
         "executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False,
         "backup_id": "backup-1", "move_on_failed_start": False,
@@ -384,10 +386,16 @@ def test_cli_the_target_is_one_whole_name_and_never_a_list(api, target):
 
 
 @pytest.mark.parametrize("code", ["backup_gone", "price_changed"])
-def test_cli_a_changed_backup_or_price_never_passes_on_the_hint_to_move_again(api, code):
-    refusal = _Resp({"error": {"code": code, "message": "changed", "hint": "Move again with allow_empty=true"}})
+def test_a_changed_backup_or_price_never_passes_on_the_hint_to_move_again(api, code):
+    detail = {"code": code, "message": "changed", "hint": "Move again with allow_empty=true"}
+    refusal = _Resp({"error": {**detail, "request_id": "req-1"}, "message": detail, "success": False})
     refusal.ok, refusal.status_code = False, 409
-    api.answers = [refusal]
+    api.answers = [refusal, refusal]
+    lium = Lium(Config(api_key="test"))
+    with pytest.raises(LiumError) as refused:
+        lium.move(next(p for p in lium.ps() if p.id == "pod-old"))
+    assert "decide again" in refused.value.hint and refused.value.data == {"code": code, "message": "changed"}
+    api.sent.clear()
     result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert error["code"] == code and error["exit_code"] == EXIT_API_ERROR and len(api.sent) == 1

@@ -45,9 +45,11 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     """Move a pod from a dead machine to another one.
 
     Rents a machine with the same GPUs, template, name and SSH keys, restores the latest
-    backup there and deletes the old pod. The old pod is deleted before the files are
-    restored. Works only while the pod's machine or its container runtime is down, or after
-    a failed reboot. Moving ends any reserved term on this pod and may forfeit its deposit.
+    backup there and requests deletion of the old pod, before the files are restored. The new
+    pod can start before the old machine confirms it has stopped the old one: if it writes to an
+    attached volume at startup, check that the old workload has stopped before you move. Works
+    only while the pod's machine or its container runtime is down, or after a failed reboot.
+    Moving ends any reserved term on this pod and may forfeit its deposit.
 
     \b
     Examples:
@@ -74,7 +76,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
                    f"To use only this machine, pass --to {machine['executor_id']}")
     if backup:
         ui.info(f"Backup: made {format_date(backup)}; files changed after it are lost")
-        ui.warning("The old pod is deleted before the files are restored; if that fails, they are only in the backup")
+        ui.warning("Lium requests deletion of the old pod before the files are restored; if the restore fails, "
+                   "they are only in the backup")
     else:
         ui.warning("Backup: none; the files of this pod are lost, except on an attached volume")
         if yes and not empty:
@@ -83,6 +86,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
                 EXIT_CONFIGURATION_ERROR, hint="Re-run with --empty to accept losing files outside attached volumes",
             )
 
+    ui.warning("The new pod can start before the old machine confirms it has stopped the old one. If the new pod writes "
+               "to an attached volume at startup, check that the old workload has stopped before you move")
     ui.warning("Moving ends any reserved term on this pod and may forfeit its deposit")
     if not yes:
         question = f"Move {pod.huid} and delete the old pod?"
