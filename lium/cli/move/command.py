@@ -57,7 +57,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     """
     lium = Lium()
     show_workspace(lium, acting=True, on_stderr=json_output)
-    pod = one_pod(target, ui.load("Loading pods", lambda: lium.ps()), "move", uuid_is_id=True)
+    pod = one_pod(target, ui.load("Loading pods", lambda: lium.ps()), "move", literal=True)
     options = ui.load("Looking for machines", lambda: lium.move_targets(pod))
     machine = lium.pick_move_target(options["targets"], node)
     backup = options["backup_completed_at"]

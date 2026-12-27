@@ -353,6 +353,9 @@ _HINTS_BY_CODE: Dict[str, str] = {
     # the reset did not start and the pod was not stopped: only the provider's host reboot brings the GPU back
     "gpus_lost_on_host": "Do not reset again: a reset cannot bring the GPU back. The pod was not stopped. Wait for "
                          "the provider to reboot the host, or " + _OTHER_NODE + _KEEPS_BILLING,
+    # what the renter agreed to is gone: the exit-3 "Retry" would accept another backup or price unseen
+    "backup_gone": "Look at the pod's current backup, then decide again",
+    "price_changed": "Look at the current price, then decide again",
     "rate_limited": "Wait a few seconds and retry; back off if it repeats",
     "server_error": "Retry; if it persists, re-run with LIUM_DEBUG=1 and report the request",
     "api_timeout": "Check the network (or LIUM_BASE_URL) and retry; if the command changes something "
@@ -1243,8 +1246,8 @@ def _resolve_pod_index(
     return current
 
 
-def _exact_match(target: str, all_pods: List[PodInfo], uuid_is_id: bool = False) -> Optional[PodInfo]:
-    if uuid_is_id and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", target, re.IGNORECASE):
+def _exact_match(target: str, all_pods: List[PodInfo], literal: bool = False) -> Optional[PodInfo]:
+    if literal and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", target, re.IGNORECASE):
         return next((pod for pod in all_pods if pod.id == target), None)
     return next((pod for pod in all_pods if target in (pod.id, pod.name, pod.huid)), None)
 
@@ -1255,18 +1258,19 @@ def resolve_targets(
     *,
     allow_index: Optional[bool] = None,
     now: Optional[datetime] = None,
-    uuid_is_id: bool = False,
+    literal: bool = False,
 ) -> List[TargetMatch]:
     """Resolve a comma-separated TARGETS spec against the live pod list.
 
     Each target is a pod id, name, huid, or — when indexes are allowed and the
     last `lium ps` in this shell still applies — a row number of that listing.
-    With ``uuid_is_id`` a UUID matches only the pod ID, even if another pod has that UUID as its name.
+    With ``literal`` the whole text is one target: a comma or ``all`` is part of a name, and a UUID matches only the
+    pod ID, even if another pod has that UUID as its name.
     ``allow_index`` defaults to the ``LIUM_NO_POD_INDEX`` environment setting.
     A number that cannot be honoured as an index is still accepted when it is
     literally a pod's name, id or huid; otherwise it is refused.
     """
-    if targets.lower() == "all":
+    if targets.lower() == "all" and not literal:
         return [TargetMatch(pod, "all") for pod in all_pods]
 
     if allow_index is None:
@@ -1275,8 +1279,7 @@ def resolve_targets(
     snapshot = get_pod_selection() if allow_index else None
 
     matches: List[TargetMatch] = []
-    for target in targets.split(","):
-        target = target.strip()
+    for target in [targets] if literal else map(str.strip, targets.split(",")):
         if not target:
             continue
 
@@ -1285,7 +1288,7 @@ def resolve_targets(
                 pod = _resolve_pod_index(target, all_pods, snapshot, now)
             except CliFailure as e:
                 # "42" with no usable listing may still be the pod literally named 42.
-                pod = _exact_match(target, all_pods, uuid_is_id)
+                pod = _exact_match(target, all_pods, literal)
                 if pod is None:
                     raise
                 matches.append(TargetMatch(pod, target, stale_row=e))
@@ -1294,7 +1297,7 @@ def resolve_targets(
                 matches.append(TargetMatch(pod, target, via_index=True))
                 continue
 
-        pod = _exact_match(target, all_pods, uuid_is_id)
+        pod = _exact_match(target, all_pods, literal)
         if pod is not None:
             matches.append(TargetMatch(pod, target))
 
@@ -1302,19 +1305,19 @@ def resolve_targets(
 
 
 def parse_targets(
-    targets: str, all_pods: List[PodInfo], *, allow_index: Optional[bool] = None, uuid_is_id: bool = False
+    targets: str, all_pods: List[PodInfo], *, allow_index: Optional[bool] = None, literal: bool = False
 ) -> List[PodInfo]:
     """Parse target specification and return matching pods (see :func:`resolve_targets`)."""
-    return [match.pod for match in resolve_targets(targets, all_pods, allow_index=allow_index, uuid_is_id=uuid_is_id)]
+    return [match.pod for match in resolve_targets(targets, all_pods, allow_index=allow_index, literal=literal)]
 
 
-def one_pod(target: str, all_pods: List[PodInfo], command: str, uuid_is_id: bool = False) -> PodInfo:
+def one_pod(target: str, all_pods: List[PodInfo], command: str, literal: bool = False) -> PodInfo:
     """The one pod TARGET names, for a command that acts on a single pod (``reset-gpu``, ``gpu-clocks``, ``move``).
 
     A full ID wins over a name; a name or huid that several pods share is refused. A number that is a pod's name is
     refused when it is another pod's row, and when no usable ``lium ps`` listing says whether it is.
     """
-    matches = resolve_targets(target, all_pods, uuid_is_id=uuid_is_id) if all_pods else []
+    matches = resolve_targets(target, all_pods, literal=literal) if all_pods else []
     if not matches:
         raise CliFailure("pod_not_found", f"No pods match targets: {target}", EXIT_POD_NOT_FOUND)
     if len(matches) > 1:

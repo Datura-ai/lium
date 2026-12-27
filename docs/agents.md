@@ -7,7 +7,7 @@ The rules of the road:
 1. **Authenticate from the environment.** `LIUM_API_KEY` wins over `~/.lium/config.ini`. Never run `lium init` from an agent.
 2. **Ask for JSON.** `--format json` on `ls`/`ps`, `--json` on `exec`/`describe`/`balance`: the result is on stdout and the exit code says whether it worked. On any of them a runtime error is one JSON object on stderr, the last line of stderr under `--wait` (`LIUM_OUTPUT=json` switches that on for every renter command); `lium provider` prints its error envelope on stdout under `--json` or `LIUM_OUTPUT=json` (§7). A usage error is click's plain text with exit 2 (§2).
 3. **Never let a command wait for a human.** Pass `--yes` to anything that would confirm (`up`, `rm`, `move`, `reset-gpu`); `reboot` and `gpu-clocks` never ask.
-4. **Always give a pod a lifetime** (`--ttl`) and always remove it when finished, including on failure. One exception, also in a `finally` or `trap`: when `lium move` fails, remove no pod and follow the error's hint. After a refusal (such as `move_unavailable`) or `rent_outcome_unknown` the old pod may hold the only copy of the files. After `move_interrupted` the old pod is deleted: keep the pod in `data.id`, because the old pod's backup, if it had one, is still to be restored there.
+4. **Always give a pod a lifetime** (`--ttl`) and always remove it when finished, including on failure. One exception, also in a `finally` or `trap`: when `lium move` fails, remove no pod and do not repeat the move (§2). After a refusal (such as `move_unavailable`) or `rent_outcome_unknown` the old pod may hold the only copy of the files. After `move_interrupted` the old pod is deleted: keep the pod in `data.id`, because the old pod's backup, if it had one, is still to be restored there.
 
 ## 0. Start from nothing
 
@@ -67,12 +67,18 @@ Exit codes:
 | Code | Meaning | Typical reaction |
 |---|---|---|
 | 0 | success | continue |
-| 1 | unclassified failure | inspect `error.message`, usually retry once |
+| 1 | unclassified failure | inspect `error.message`, usually retry once, but never `lium move` |
 | 2 | bad arguments or configuration | fix the invocation; do not retry as-is |
-| 3 | the API refused or failed | Back off and retry a few times, with two exceptions for `lium move`. After `rent_outcome_unknown`, do not retry. Write to support@lium.io with the pod's ID. After `move_interrupted`, do not move again. Wait for the pod in `data.id` to run. If the move used a backup, check `lium bk restore-logs <data.id>` for completion before using those files. If no logs appear for a workspace pod, ask the billing owner to check the new pod's Backups tab in the original workspace. |
+| 3 | the API refused or failed | back off and retry a few times, but never `lium move` (see below) |
 | 4 | SSH could not connect | pod still booting: wait and retry |
 | 5 | pod not found | re-list with `lium ps` |
 | 6 | permission denied | stop; `lium balance --json` |
+
+**Never let a script repeat `lium move`**, whatever the exit code or hint. With `--yes` each run accepts the machine, price and backup of that moment: after `backup_gone` or `price_changed`, a second run can accept an older backup or a higher price and delete the old pod.
+
+- After `rent_outcome_unknown`, do not move again. Write to support@lium.io with the pod's ID.
+- After `move_interrupted`, do not move again. Wait for the pod in `data.id` to run. If the move used a backup, check `lium bk restore-logs <data.id>` for completion before using those files. If no logs appear for a workspace pod, ask the billing owner to check the new pod's Backups tab in the original workspace.
+- After a refusal the old pod is unchanged. Run `LIUM_NONINTERACTIVE=1 lium move <pod> --json` without `--yes`: stderr shows the current machine, price and backup, nothing moves, and it exits 2 (`confirmation_required`). Move again only after a new approval. Price and backup can change once more before the next run. To accept only what was approved, use `Lium.move(pod, executor_id=…, expected_price_per_gpu_hour=…, expected_backup_id=…)` with the values of `Lium.move_targets(pod)`.
 
 Pattern in a script:
 

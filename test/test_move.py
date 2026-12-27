@@ -372,6 +372,26 @@ def test_cli_a_name_of_two_pods_is_refused_and_a_full_id_wins_over_a_name(api):
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output  # the API double answers only for pod-old
 
 
+@pytest.mark.parametrize("target", ["train,archive", "train,", "all", "ALL", " train"])
+def test_cli_the_target_is_one_whole_name_and_never_a_list(api, target):
+    refused = CliRunner().invoke(cli, ["move", target, "--yes", "--json"])  # the only pod is named train
+    assert refused.exit_code == EXIT_POD_NOT_FOUND and refused.stdout == "" and not api.sent
+    assert json.loads(refused.stderr.splitlines()[-1])["error"]["code"] == "pod_not_found"
+
+    api.pods = [{**POD, "id": "pod-other"}, {**POD, "pod_name": target}]
+    moved = CliRunner().invoke(cli, ["move", target, "--yes"])
+    assert moved.exit_code == 0 and len(api.sent) == 1, moved.output  # the API double answers only for pod-old
+
+
+@pytest.mark.parametrize("code", ["backup_gone", "price_changed"])
+def test_cli_the_hint_after_a_changed_backup_or_price_is_not_to_retry(api, code):
+    api.answers = [LiumError("API error 409: changed", code=code)]
+    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    error = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert error["code"] == code and error["exit_code"] == EXIT_API_ERROR and len(api.sent) == 1
+    assert "decide again" in error["hint"] and "retry" not in error["hint"].lower()
+
+
 def test_cli_a_missing_uuid_never_moves_the_pod_named_like_it(api):
     missing = "0b17236a-7a01-47f4-90e2-2d1ce591aeb3"
     api.pods = [{**POD, "pod_name": missing}]
