@@ -5,7 +5,6 @@ import sys
 from typing import Optional
 
 import click
-from click.utils import PacifyFlushWrapper
 
 from lium.cli import ui
 from lium.cli.utils import (
@@ -22,7 +21,8 @@ from lium.cli.utils import (
     pod_row,
 )
 from lium.cli.workspaces.context import show_workspace
-from lium.sdk import Lium, LiumMoveInterruptedError
+from lium.sdk import Lium, LiumMoveInterruptedError, LiumRateLimitError
+from lium.sdk.client import MOVE_CHANGED_HINTS
 from lium.sdk.utils import generate_huid
 
 
@@ -63,7 +63,12 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     """
     lium = Lium()
     show_workspace(lium, acting=True, on_stderr=json_output)
-    pod = one_pod(target, ui.load("Loading pods", lambda: lium.ps()), "move", literal=True)
+    try:
+        pods = ui.load("Loading pods", lambda: lium.ps())
+    except LiumRateLimitError as e:
+        e.hint = MOVE_CHANGED_HINTS["rate_limited"]  # not "retry": with --yes that accepts a price and backup unseen
+        raise
+    pod = one_pod(target, pods, "move", literal=True)
     # another 'lium ps' in this shell can renumber the rows, so even a pod named like the number may be the wrong one
     if yes and pod_indexes_allowed() and pod_row(target) is not None:
         raise CliFailure(
@@ -136,13 +141,12 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             ui.info(
                 f"For the restore path and progress on the new pod, run\nlium bk restore-logs {new['id']}"
             )
-    except (KeyboardInterrupt, BrokenPipeError) as exc:
-        if isinstance(exc, BrokenPipeError):
-            # or Python flushes it again at exit: an error after the JSON on stderr, and another exit code
-            sys.stdout = PacifyFlushWrapper(sys.stdout)
+    except (KeyboardInterrupt, OSError) as exc:  # OSError: a closed stdout or a full disk behind it
+        if new is not None and isinstance(exc, OSError):
+            sys.stdout = sys.stderr  # or Python flushes the old one at exit: another error and exit code after ours
         if isinstance(exc, LiumMoveInterruptedError):
             error = exc
-        elif new is not None:  # Ctrl-C or a closed stdout while stopping the spinner or printing the result
+        elif new is not None:  # while stopping the spinner or printing the result
             error = LiumMoveInterruptedError.after_confirmation(pod.id, new["id"], executor_id=machine["executor_id"])
         else:
             raise

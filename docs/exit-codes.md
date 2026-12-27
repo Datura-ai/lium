@@ -56,7 +56,7 @@ with `exit_code`. On success stdout carries the result JSON. Read both streams;
 do not `2>/dev/null`.
 
 `lium move --json` writes its preview to stderr. On failure, parse the last
-line of stderr. If Ctrl-C or a closed stdout interrupts the result, stdout may
+line of stderr. If Ctrl-C, a closed stdout or a full disk interrupts the result, stdout may
 contain partial JSON. Use `data.id` from the `move_interrupted` error. Never retry a move
 automatically. Each `--yes` accepts the current price and backup.
 
@@ -122,7 +122,7 @@ Codes raised by the shared error handler (any command can produce them) when the
 | `missing_scope` | 6 | 403 whose message says the API key "does not have the '<scope>' scope": the key lacks `read`, `rent`, `manage` or `billing` for this route; the SDK raises `LiumScopeError` with `scope` set, and the envelope's `data.scope` names it. | `lium keys scopes` explains each scope; `lium keys create <name> --scope <scope>` mints a key that holds it. |
 | `pod_not_found` | 5 | The pod named on the command line matched nothing. | `lium ps`. |
 | `not_found` | 3 | The API returned 404 for a resource other than the target pod. | List it again and retry. |
-| `rate_limited` | 3 | The API returned 429. | Wait and retry with back-off. |
+| `rate_limited` | 3 | The API returned 429. | Wait and retry with back-off. Not `lium move`: look at the current price and backup first, then decide again. |
 | `server_error` | 3 | The API returned 5xx. | Retry; `LIUM_DEBUG=1` prints the traceback on stderr. |
 | `api_timeout` | 3 | The API did not answer: a lost connection or a timeout after the SDK's retries (for one, the pod listing every pod command starts with). Commands that change something name their own case (`lium up`, `lium reset-gpu`). | Check the network (or `LIUM_BASE_URL`) and retry; if the command changes something (a rent, a removal, a top-up), check `lium ps` or `lium balance` first. |
 | `gpu_reset_timeout` | 3 | `lium reset-gpu` (`Lium.reset_gpu`) lost the connection to the server while it sent the reset, or the server did not answer a status poll for an hour. | Do not reset again yet: the reset may still be running. In a minute check the GPUs with `lium exec <pod> nvidia-smi`. |
@@ -134,12 +134,12 @@ Codes raised by the shared error handler (any command can produce them) when the
 | `mig_enabled` | 3 | `lium gpu-clocks` or `lium reset-gpu`: MIG is on for the GPU, so the API refused the change. | Nothing changed: the GPU is split into MIG instances, which this change does not support. |
 | `operation_in_progress` | 3 | `lium gpu-clocks` or `lium reset-gpu`: another clocks change or reset is still running on the pod. | Wait for it to finish, then try again. |
 | `no_move_target` | 3 | `lium move` (`Lium.move`): no free machine has the pod's GPUs, or `--to` names none or several of the 10 cheapest ones. The pod was not changed: keep it, it may hold the only copy of its files. | Try again later, leave out `--to`, or give the full node ID. |
-| `move_unavailable` | 3 | `lium move` (`Lium.move`, `Lium.move_targets`): the API does not support moves from the CLI or SDK. Keep the unchanged pod. It may hold the only copy of its files. | Move the pod on its page on lium.io, or write to support@lium.io. |
+| `move_unavailable` | 3 | `lium move` (`Lium.move`, `Lium.move_targets`): the API does not support moves from the CLI or SDK. Keep the unchanged pod. It may hold the only copy of its files. | Move the pod on its page on lium.io. Bare metal has no Move there: write to support@lium.io. |
 | `backup_gone` | 3 | `lium move` (`Lium.move`): the pod has no backup and `allow_empty` was not set, or the latest backup changed after the preview. The pod was not changed: keep it, it may hold the only copy of its files. | Do not repeat the move with `--yes`: it could accept a different backup. Run `lium move <pod>` without it to see the current backup, then decide again. Use `--empty` only if you accept losing files outside attached volumes when there is no backup. |
 | `rent_outcome_unknown` | 3 | A rent (`lium up`, `Lium.rent`) got no answer, its resend was refused (401/403), and no pod shows up in the listing: the first request may still have rented a pod. | Do not re-run the rent yet: `lium ps` shows whether the pod exists; `lium rm <pod>` removes it. |
 | `price_changed` (`lium move`) | 3 | The machine now costs over $0.01 per GPU-hour more than the price you agreed to. The pod was not changed: keep it, it may hold the only copy of its files. | Do not repeat the move with `--yes`: it would accept the new price. Run `lium move <pod>` without it to see the price, then decide again. |
 | `rent_outcome_unknown` (`lium move`) | 3 | A move got no usable answer, was interrupted while waiting for it, an earlier move of the pod is not finished, or the new pod of a refused move could not be removed. It was sent once, and a new pod may be running. | Remove no pod and do not move it again: write to support@lium.io with the pod's ID and, if there is one, the request ID of the error. |
-| `move_interrupted` | 3 | Ctrl-C (or a closed stdout with `--json`) interrupted `lium move` or `Lium.move` after the API confirmed the move. The new pod's ID is in `data.id` (CLI) or `pod_id` (SDK). | Do not repeat the move. Deletion of the old pod is already requested, so keep the new pod even during cleanup. It may still be starting. If the move used a backup, wait until `lium bk restore-logs <data.id>` shows the restore completed before using those files. If the restore fails, restore the backup again before it expires. |
+| `move_interrupted` | 3 | Ctrl-C (or, with `--json`, a closed stdout or a full disk) interrupted `lium move` or `Lium.move` after the API confirmed the move. The new pod's ID is in `data.id` (CLI) or `pod_id` (SDK). | Do not repeat the move. Deletion of the old pod is already requested, so keep the new pod even during cleanup. It may still be starting. If the move used a backup, wait until `lium bk restore-logs <data.id>` shows the restore completed before using those files. If the restore fails, restore the backup again before it expires. |
 | `cancelled` | 1 | `lium move --json`: the question was answered with no. Nothing was moved. | `--yes` moves without a question. |
 | `lium_error` | 3 | Any other API failure. | Retry; `LIUM_DEBUG=1` prints the traceback on stderr. |
 | `ssh_unavailable` | 4 | The pod has no SSH endpoint yet. | Wait for `lium ps` to show it RUNNING with an SSH command. |

@@ -220,9 +220,27 @@ def test_a_rate_limited_move_is_a_refusal_and_is_not_sent_again(api):
     api.answers = [LiumRateLimitError("Rate limit exceeded"), LiumServerError("bad gateway")]
     lium = Lium(Config(api_key="test"))
     (pod,) = lium.ps()
-    with pytest.raises(LiumRateLimitError):
+    with pytest.raises(LiumRateLimitError) as refused:
         lium.move(pod)
-    assert len(api.sent) == 1
+    assert len(api.sent) == 1 and "decide again" in refused.value.hint
+
+
+@pytest.mark.parametrize("busy", ["/pods", "/move-targets", "/move/v2"])
+def test_cli_after_too_many_requests_asks_for_a_new_look_and_not_for_a_retry(api, monkeypatch, busy):
+    limited = _Resp({
+        "error": {"code": "rate_limited", "hint": "Slow down and retry after a minute", "request_id": "req-1"},
+        "detail": "Too many attempts. Try again later.",
+    })
+    limited.ok, limited.status_code, limited.headers = False, 429, {"Retry-After": "60"}
+    answer = client_module.requests.request
+    monkeypatch.setattr(client_module.requests, "request", lambda method, url, **kwargs: (
+        limited if url.endswith(busy) else answer(method, url, **kwargs)
+    ))
+    monkeypatch.setattr("lium.sdk.utils.time.sleep", lambda seconds: None)
+    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    error = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert error["code"] == "rate_limited" and error["exit_code"] == EXIT_API_ERROR
+    assert "price and backup, then decide again" in error["hint"] and "retry" not in error["hint"].lower()
 
 
 @pytest.mark.parametrize("text", [
@@ -329,15 +347,16 @@ def test_cli_ctrl_c_while_stopping_the_spinner_keeps_the_confirmed_pod_id(api, m
     assert "lium bk restore-logs pod-new" in failure["error"]["hint"]
 
 
-def test_cli_closed_stdout_after_the_move_keeps_the_confirmed_pod_id(api, monkeypatch):
+@pytest.mark.parametrize("error", [BrokenPipeError(32, "Broken pipe"), OSError(28, "No space left on device")])
+def test_cli_an_unwritable_stdout_after_the_move_keeps_the_confirmed_pod_id(api, monkeypatch, error):
     echo = click.echo
 
-    def closed_stdout(message=None, err=False, **kwargs):
+    def unwritable_stdout(message=None, err=False, **kwargs):
         if not err:
-            raise BrokenPipeError(32, "Broken pipe")
+            raise error
         echo(message, err=err, **kwargs)
 
-    monkeypatch.setattr(click, "echo", closed_stdout)
+    monkeypatch.setattr(click, "echo", unwritable_stdout)
     result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
     assert result.exit_code == EXIT_API_ERROR and len(api.sent) == 1
     failure = json.loads(result.stderr.splitlines()[-1])
@@ -486,9 +505,13 @@ def test_cli_under_lium_output_json_keeps_stdout_for_the_new_pod(api, monkeypatc
         ("y\n", EXIT_API_ERROR, "rent_outcome_unknown"),
     ],
 )
+@pytest.mark.parametrize("force_color", [False, True])
 def test_cli_json_error_after_a_prompt_is_on_its_own_line(
-    api, monkeypatch, answer, exit_code, code
+    api, monkeypatch, answer, exit_code, code, force_color
 ):
+    if force_color:  # a captured stderr then counts as a terminal
+        monkeypatch.setattr(utils, "_notice_console", utils.ThemedConsole(stderr=True, force_terminal=True))
+        monkeypatch.setattr(utils.console, "_force_terminal", True)
     monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
     api.answers = [requests.ConnectionError("reset")]
     result = CliRunner().invoke(cli, ["move", "train", "--json"], input=answer)
@@ -536,12 +559,19 @@ def test_a_changed_backup_or_price_never_passes_on_the_hint_to_move_again(api, c
     assert "decide again" in error["hint"] and "allow_empty" not in error["hint"]
 
 
-def test_cli_a_missing_uuid_never_moves_the_pod_named_like_it(api):
-    missing = "0b17236a-7a01-47f4-90e2-2d1ce591aeb3"
+@pytest.mark.parametrize("missing", ["0b17236a-7a01-47f4-90e2-2d1ce591aeb3", "0b17236a7a0147f490e22d1ce591aeb3"])
+def test_cli_a_missing_uuid_never_moves_the_pod_named_like_it(api, missing):
     api.pods = [{**POD, "pod_name": missing}]
     refused = CliRunner().invoke(cli, ["move", missing, "--yes", "--json"])
     assert refused.exit_code == EXIT_POD_NOT_FOUND and refused.stdout == "" and not api.sent
     assert json.loads(refused.stderr.splitlines()[-1])["error"]["code"] == "pod_not_found"
+
+
+@pytest.mark.parametrize("typed", ["0b17236a7a0147f490e22d1ce591aeb3", "0B17236A-7A01-47F4-90E2-2D1CE591AEB3"])
+def test_an_id_without_dashes_or_in_capitals_is_the_pod_with_that_id(api, typed):
+    api.pods = [{**POD, "pod_name": typed}, {**POD, "id": "0b17236a-7a01-47f4-90e2-2d1ce591aeb3"}]
+    pods = Lium(Config(api_key="test")).ps()
+    assert utils.one_pod(typed, pods, "move", literal=True).id == "0b17236a-7a01-47f4-90e2-2d1ce591aeb3"
 
 
 def test_cli_a_row_number_that_is_another_pods_name_is_refused(api, monkeypatch, tmp_path):

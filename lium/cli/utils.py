@@ -2,6 +2,7 @@
 from functools import wraps
 from contextlib import contextmanager
 from typing import List, Dict, Any, Tuple, Optional, Callable, TypeVar
+from uuid import UUID
 import hashlib
 import json
 import os
@@ -179,7 +180,8 @@ def loading_status(message: str, success_message: str = ""):
     single failure read as two separate problems.
     """
     status = Status(f"{console.get_styled(message + '...', 'info')}", console=console)
-    status.start()
+    if console.file.isatty():  # not is_terminal: FORCE_COLOR would put control codes before the JSON in a captured stderr
+        status.start()
     try:
         yield status
         if success_message:
@@ -1323,6 +1325,11 @@ def one_pod(target: str, all_pods: List[PodInfo], command: str, literal: bool = 
     A full ID wins over a name; a name or huid that several pods share is refused. A number that is a pod's name is
     refused when it is another pod's row, and when no usable ``lium ps`` listing says whether it is.
     """
+    if literal:
+        try:
+            target = str(UUID(target))  # an ID without dashes or in capitals is that ID too, never another pod's name
+        except ValueError:
+            pass
     matches = resolve_targets(target, all_pods, literal=literal) if all_pods else []
     if not matches:
         raise CliFailure("pod_not_found", f"No pods match targets: {target}", EXIT_POD_NOT_FOUND)

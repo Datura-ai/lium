@@ -149,6 +149,7 @@ IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 MOVE_CHANGED_HINTS = {
     "backup_gone": "The pod was not changed. Look at its current backup, then decide again",
     "price_changed": "The pod was not changed. Look at the current price, then decide again",
+    "rate_limited": "The pod was not changed. Wait a minute, look at its current price and backup, then decide again",
 }
 # Older move endpoints describe an unresolved 409 only in the message or hint.
 UNFINISHED_MOVE_TEXTS = (
@@ -2971,7 +2972,11 @@ class Lium:
             ``backup_completed_at`` and ``backup_id``, when the backup that a move restores was made (UTC) and its ID,
             None without a backup.
         """
-        options = self._request("GET", f"/pods/{pod.id}/move-targets").json()
+        try:
+            options = self._request("GET", f"/pods/{pod.id}/move-targets").json()
+        except LiumRateLimitError as e:
+            e.hint = MOVE_CHANGED_HINTS["rate_limited"]
+            raise
         if "backup_id" not in options:  # the API cannot honor the choice of backup
             raise self._move_unavailable()
         return options
@@ -2981,7 +2986,7 @@ class Lium:
         return LiumError(
             "This API does not support moves from the CLI or SDK. The pod was not changed.",
             code="move_unavailable",
-            hint="Move it on its page on lium.io, or write to support@lium.io",
+            hint="Move it on its page on lium.io. If there is no Move there (bare metal), write to support@lium.io",
         )
 
     @staticmethod
@@ -3111,9 +3116,10 @@ class Lium:
                 # Older servers put structured refusals in detail, which the SDK exposes as data.
                 if not e.code and isinstance(e.data.get("code"), str):
                     e.code = e.data["code"]
-                if e.code in MOVE_CHANGED_HINTS:
+                changed = "rate_limited" if isinstance(e, LiumRateLimitError) else e.code
+                if changed in MOVE_CHANGED_HINTS:
                     # Retrying would accept a different backup or price without review.
-                    e.hint = MOVE_CHANGED_HINTS[e.code]
+                    e.hint = MOVE_CHANGED_HINTS[changed]
                     e.data.pop("hint", None)
                     raise
                 legacy_text = f"{e} {e.hint or ''} {e.data.get('hint') or ''}".lower()

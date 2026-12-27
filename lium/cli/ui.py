@@ -107,8 +107,9 @@ def confirm(message: str, default: bool = False, *, hint: str = "re-run with --y
             EXIT_CONFIGURATION_ERROR,
         )
     finally:
-        # A captured prompt has no terminal echo of Enter. Keep the next JSON error on its own line.
-        if prompt_console.stderr and not prompt_console.is_terminal:
+        # A captured stderr has no echo of Enter, and FORCE_COLOR makes it look like a terminal. Keep the next JSON
+        # error on its own line.
+        if prompt_console.stderr:
             prompt_console.print()
 
 
