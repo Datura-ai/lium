@@ -198,7 +198,8 @@ def test_cli_moves_nothing_when_the_shown_backup_is_gone_after_the_question(api,
 
 def test_cli_moves_nothing_on_an_api_that_does_not_name_the_backup(api, monkeypatch):
     monkeypatch.setattr(client_module.requests, "request", lambda method, url, **kwargs: _Resp(
-        {"targets": TARGETS, "backup_completed_at": api.backup} if url.endswith("/move-targets") else api.pods
+        {"targets": TARGETS, "backup_completed_at": api.backup} if url.endswith("/move-targets")
+        else {} if url.endswith("/users/me") else api.pods
     ))
     result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
     assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "move_unavailable"
