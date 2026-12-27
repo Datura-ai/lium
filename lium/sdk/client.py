@@ -150,7 +150,12 @@ MOVE_CHANGED_HINTS = {
     "backup_gone": "The pod was not changed. Look at its current backup, then decide again",
     "price_changed": "The pod was not changed. Look at its current price and backup, then decide again",
     "rate_limited": "The pod was not changed. Wait a minute, look at its current price and backup, then decide again",
+    "BACKUP_STORAGE_BUSY": "The pod was not changed. When that backup or restore has ended, look at the pod's current "
+                           "price and backup, then decide again",
 }
+# "retry", "rent again": the API words most refusals of a move for a rent
+_REPEAT = r"(?:retry(?:ing)?|(?:rent|try|move)(?: it)? again)\b"
+_THEN_REPEAT = re.compile(rf",? (?:then|and|before) {_REPEAT}[^.;]*", re.IGNORECASE)
 # Older move endpoints describe an unresolved 409 only in the message or hint.
 UNFINISHED_MOVE_TEXTS = (
     "already in progress, or its outcome is unknown",
@@ -836,6 +841,31 @@ def _pod_api_key_id(row: Dict[str, Any]) -> Optional[str]:
 # $0 account, which sends no hint of its own) and account_unfunded (any other write by such a key)
 FUNDING_REQUIRED_CODES = ("account_unfunded", "BALANCE_REQUIRED")
 FUNDING_HINT = "Add funds with 'lium topup' or 'lium fund', or on the Billing page, then retry."
+
+
+def _without_repeat_advice(text: str) -> str:
+    sentences = re.split(r"(?<=[.;!?])\s+", _THEN_REPEAT.sub("", text))
+    return " ".join(s for s in sentences if not re.search(rf"\b{_REPEAT}", s, re.IGNORECASE)).rstrip(";")
+
+
+def _reword_move_refusal(error: LiumError) -> None:
+    """Take "retry" and "rent again" out of a refused move: a second ``--yes`` accepts a price and backup unseen."""
+    hint = error.hint or error.data.get("hint") or ""
+    advised = re.search(rf"\b{_REPEAT}", f"{error} {hint}", re.IGNORECASE)
+    if advised and "price changed" in str(error).lower():  # older servers send only the code of the status
+        error.code = "price_changed"
+    code = "rate_limited" if isinstance(error, LiumRateLimitError) else error.code
+    if code in MOVE_CHANGED_HINTS:
+        error.hint = MOVE_CHANGED_HINTS[code]
+    elif advised:
+        hint = _without_repeat_advice(hint).rstrip(".")  # it can name what to fix first: the balance, the image
+        error.hint = (f"{hint}. " if hint else "") + MOVE_CHANGED_HINTS["price_changed"]
+    else:
+        return
+    error.data.pop("hint", None)
+    error.args = (_without_repeat_advice(str(error)) or "The move was refused",)
+    if isinstance(error.data.get("message"), str):
+        error.data["message"] = _without_repeat_advice(error.data["message"]) or "The move was refused"
 
 
 def _error_context(response: requests.Response) -> dict:
@@ -3050,8 +3080,8 @@ class Lium:
             expected_backup_id: Pass the ``backup_id`` from :meth:`move_targets`, including ``None`` for an empty
                 preview. If it changed by the time this call checks, the move is refused (``backup_gone``).
                 Omit this argument to use the latest backup at the start of this call.
-            move_on_failed_start: If startup fails, try another matching machine, possibly in another country.
-                Default: only when you name no machine.
+            move_on_failed_start: If startup fails, try another matching machine, possibly in another country; never
+                with a backup to restore or an attached volume. Default: only when you name no machine.
 
         Returns:
             The new pod as :meth:`up` returns it. It is still starting: pass it to :meth:`wait_ready`.
@@ -3107,6 +3137,7 @@ class Lium:
                 )
         except LiumNotFoundError as e:
             if not str(e).endswith(": Not Found"):  # the pod, the machine or the template is gone, not the route
+                _reword_move_refusal(e)
                 raise
             raise self._move_unavailable() from e
         except (requests.RequestException, LiumError, KeyboardInterrupt) as e:
@@ -3117,24 +3148,11 @@ class Lium:
                 # Older servers put structured refusals in detail, which the SDK exposes as data.
                 if not e.code and isinstance(e.data.get("code"), str):
                     e.code = e.data["code"]
-                changed = "rate_limited" if isinstance(e, LiumRateLimitError) else e.code
-                if changed in MOVE_CHANGED_HINTS:
-                    # Retrying would accept a different backup or price without review.
-                    e.hint = MOVE_CHANGED_HINTS[changed]
-                    e.data.pop("hint", None)
-                    raise
                 legacy_text = f"{e} {e.hint or ''} {e.data.get('hint') or ''}".lower()
-                if e.code != "rent_outcome_unknown" and not any(
+                if e.code in MOVE_CHANGED_HINTS or e.code != "rent_outcome_unknown" and not any(
                     text in legacy_text for text in UNFINISHED_MOVE_TEXTS
                 ):
-                    if "retry" in legacy_text:
-                        # The rent's own refusals, e.g. "The node's price changed. Please retry the rental.", have only
-                        # the general code of their status, and its hint says retry too.
-                        if "price changed" in legacy_text:
-                            e.code = "price_changed"
-                        e.args = (str(e).replace(" Please retry the rental.", ""),)
-                        e.hint = MOVE_CHANGED_HINTS["price_changed"]
-                        e.data.pop("hint", None)
+                    _reword_move_refusal(e)
                     raise
                 reason = "a move may still be in progress"
             request_id = getattr(e, "request_id", None)

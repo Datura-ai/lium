@@ -569,26 +569,61 @@ def test_a_changed_backup_or_price_never_passes_on_the_hint_to_move_again(api, c
     assert "decide again" in error["hint"] and "allow_empty" not in error["hint"]
 
 
-@pytest.mark.parametrize("what, code", [("price", "price_changed"), ("tier", "conflict")])
-def test_a_refusal_of_the_rent_never_passes_on_its_advice_to_retry(api, what, code):
-    text = f"The node's {what} changed. Please retry the rental."
-    hint = "The resource changed under you; re-read it and retry."
+LOOK = "price and backup, then decide again"
+
+
+@pytest.mark.parametrize("status, code, detail, hint, message, new_hint", [
+    (409, "price_changed", "The node's price changed. Please retry the rental.", "re-read it and retry.",
+     "The node's price changed.", "The pod was not changed. Look at its current " + LOOK),
+    (409, "conflict", "The node's tier changed. Please retry the rental.", "It changed; re-read it and retry.",
+     "The node's tier changed.", "It changed; re-read it. The pod was not changed. Look at its current " + LOOK),
+    (409, "price_changed", {
+        "code": "price_changed", "price_per_gpu_hour": 2.52,
+        "message": "This node's price changed to $2.52/GPU/hr since it was shown ($2.50). Check the new price and rent again.",
+    }, "It asks more now; rent again with the new price, or pick another node.",
+     "This node's price changed to $2.52/GPU/hr since it was shown ($2.50). Check the new price.",
+     "The pod was not changed. Look at its current " + LOOK),
+    (409, "BACKUP_STORAGE_BUSY", {
+        "code": "BACKUP_STORAGE_BUSY", "active_operation_id": "op-1", "active_operation_type": "RESTORE",
+        "message": "A restore of this backup is already running (started 12:00 UTC). Wait for it to finish or cancel it, "
+                   "then rent again, or rent without restoring and restore later.",
+    }, "", "A restore of this backup is already running (started 12:00 UTC). Wait for it to finish or cancel it.",
+     "The pod was not changed. When that backup or restore has ended, look at the pod's current " + LOOK),
+    (400, "own_rent_in_progress",
+     "Your earlier request is still being processed. Wait for its result and check your pods before retrying.",
+     "Wait for its result and check `lium ps` before retrying.",
+     "Your earlier request is still being processed. Wait for its result and check your pods.",
+     "Wait for its result and check `lium ps`. The pod was not changed. Look at its current " + LOOK),
+    (402, "account_unfunded", "This account has no balance. Top up at https://lium.io/billing, then retry",
+     "Add funds on the Billing page, then retry.", "This account has no balance. Top up at https://lium.io/billing",
+     "Add funds on the Billing page. The pod was not changed. Look at its current " + LOOK),
+    (409, "node_unavailable", "This node was just rented as Spot; you can rent it as Spot again in 1 hour.", "Pick another node.",
+     "This node was just rented as Spot; you can rent it as Spot again in 1 hour.", "Pick another node."),
+])
+def test_a_refusal_worded_for_a_rent_never_tells_to_send_the_move_again(
+    api, status, code, detail, hint, message, new_hint
+):
+    text = detail["message"] if isinstance(detail, dict) else detail
     refusal = _Resp({
-        "error": {"code": "conflict", "message": text, "hint": hint, "request_id": "req-1"},
-        "message": text, "status_code": 409, "success": False,
+        "error": {"code": code if isinstance(detail, dict) or code != "price_changed" else "conflict", "message": text,
+                  "hint": hint, "request_id": "req-1"},
+        "message": detail, "status_code": status, "success": False,
     })
-    refusal.ok, refusal.status_code = False, 409
+    refusal.ok, refusal.status_code = False, status
     api.answers = [refusal, refusal]
     lium = Lium(Config(api_key="test"))
     with pytest.raises(LiumError) as refused:
         lium.move(next(p for p in lium.ps() if p.id == "pod-old"))
-    assert refused.value.code == code and refused.value.request_id == "req-1" and len(api.sent) == 1
+    error = refused.value
+    assert message in str(error) and "retry" not in str(error) and "rent again" not in str(error)
+    assert (error.code, error.hint, error.request_id) == (code, new_hint, "req-1") and len(api.sent) == 1
+    if isinstance(detail, dict):
+        assert error.data == {**detail, "message": message}  # the quote and the running operation stay
     api.sent.clear()
     result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
-    error = json.loads(result.stderr.splitlines()[-1])["error"]
-    assert error["code"] == code and error["exit_code"] == EXIT_API_ERROR and len(api.sent) == 1
-    assert "price and backup, then decide again" in error["hint"] and f"{what} changed" in error["message"]
-    assert "req-1" in result.stderr and "retry" not in result.stderr.lower()
+    printed = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert (printed["code"], printed["hint"]) == (code, new_hint) and message in printed["message"]
+    assert "req-1" in result.stderr and len(api.sent) == 1
 
 
 @pytest.mark.parametrize("missing", ["0b17236a-7a01-47f4-90e2-2d1ce591aeb3", "0b17236a7a0147f490e22d1ce591aeb3"])
