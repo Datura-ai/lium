@@ -3076,6 +3076,36 @@ class Lium:
             gpus=[_gpu_clock_outcome(g) for g in answer.get("gpus") or []],
         )
 
+    def automatic_replacement(self, pod: PodInfo) -> Dict[str, Any]:
+        """Read the pod's switch "Replace automatically" (``GET /pods/{id}/keep-running``).
+
+        Returns:
+            ``max_price_per_gpu_hour``: the limit you set, ``None`` when the switch is off;
+            ``price_per_gpu_hour``: what the pod costs now; ``backup_completed_at``: the backup a new pod
+            gets in ``restore_path``, ``None`` when it starts empty; ``has_volume``: a volume comes along.
+        """
+        return self._request("GET", f"/pods/{pod.id}/keep-running").json()
+
+    def set_automatic_replacement(self, pod: PodInfo, max_price_per_gpu_hour: Optional[float]) -> Dict[str, Any]:
+        """Turn "Replace automatically" on, or off with ``None`` (``PUT /pods/{id}/keep-running``).
+
+        On: once the pod's machine has been silent for an hour, or as soon as its provider takes it back, Lium
+        rents the same GPUs on another machine of the same tier at or below ``max_price_per_gpu_hour`` and starts
+        the pod there: same image, start command, SSH keys and volume, with the last backup. If the old machine
+        comes back, the old pod is billed again for up to 12 hours after the new one started. Deleting the pod or
+        scheduling its end turns it off.
+
+        Returns:
+            The same answer as :meth:`automatic_replacement`.
+
+        Raises:
+            LiumPermissionError: No paid top-up, no confirmed e-mail address, or the key lacks the ``rent`` scope.
+            LiumError: 409, this pod cannot be replaced; the message says why. 400 in a team workspace.
+        """
+        return self._request(
+            "PUT", f"/pods/{pod.id}/keep-running", json={"max_price_per_gpu_hour": max_price_per_gpu_hour}
+        ).json()
+
     # -- multi-node clusters ---------------------------------------------------------------------
 
     #: Only an image with this prefix reads the injected overlay config; the API refuses any other.
@@ -3762,7 +3792,6 @@ class Lium:
         auto_rent: bool = False,
         max_price_per_gpu_hour: Optional[float] = None,
         hours: Optional[int] = None,
-        keep_running: bool = False,
         template_id: Optional[str] = None,
         ssh_public_keys: Optional[List[str]] = None,
         start_after: Optional[datetime] = None,
@@ -3781,15 +3810,9 @@ class Lium:
         24 hours comes last. It needs ``count``, a paid top-up on the account, the personal workspace and,
         through an API key, the ``rent`` scope.
 
-        ``keep_running`` (with ``auto_rent``, a price limit and no ``hours``) rents a Spot node, and another
-        one with the same settings each time the provider takes the pod back. Delete the pod to stop it, or, while no pod
-        runs, the request on ``lium.io/machine-requests``. ``start_before`` limits the first pod only.
-
         Returns:
             The API's answer: ``provider_notified_count`` and, when present, ``confirmation``.
         """
-        if keep_running and not auto_rent:
-            raise ValueError("keep_running needs auto_rent=True")
         names = sorted(name for name in self.gpu_types() if name)
         if gpu in names:
             machine_name = gpu
@@ -3815,8 +3838,6 @@ class Lium:
                 hours=hours,
                 ssh_public_keys=ssh_public_keys or self.config.ssh_public_keys,
             )
-            if keep_running:
-                payload.update(keep_running=True, tier="spot")
         for key, value in (("start_after", start_after), ("start_before", start_before)):
             if value is not None:
                 payload[key] = value.isoformat()
