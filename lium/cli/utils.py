@@ -1187,7 +1187,7 @@ class TargetMatch:
     pod: PodInfo
     target: str
     via_index: bool = False
-    # TARGET is also a row of the last `lium ps` that names no live pod any more: why that row was refused
+    # TARGET is a pod's name and also a row number that could not be looked up: why the row was refused
     stale_row: Optional[CliFailure] = None
 
 
@@ -1284,8 +1284,7 @@ def resolve_targets(
                 pod = _exact_match(target, all_pods)
                 if pod is None:
                     raise
-                was_a_row = snapshot is not None and int(target) <= len(snapshot["pods"])
-                matches.append(TargetMatch(pod, target, stale_row=e if was_a_row else None))
+                matches.append(TargetMatch(pod, target, stale_row=e))
                 continue
             if pod is not None:
                 matches.append(TargetMatch(pod, target, via_index=True))
@@ -1306,8 +1305,8 @@ def parse_targets(targets: str, all_pods: List[PodInfo], *, allow_index: Optiona
 def one_pod(target: str, all_pods: List[PodInfo], command: str) -> PodInfo:
     """The one pod TARGET names, for a command that acts on a single pod (``reset-gpu``, ``gpu-clocks``, ``move``).
 
-    A full ID wins over a name; a name or huid that several pods share is refused, and so is a row number of the last
-    ``lium ps`` that is another pod's name, also when the listing is old or that row's pod is gone.
+    A full ID wins over a name; a name or huid that several pods share is refused. A number that is a pod's name is
+    refused when it is another pod's row, and when no usable ``lium ps`` listing says whether it is.
     """
     matches = resolve_targets(target, all_pods) if all_pods else []
     if not matches:

@@ -93,7 +93,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             move_on_failed_start=node is None,
         ))
     except LiumMoveInterruptedError as e:
-        raise CliFailure(e.code, str(e), EXIT_API_ERROR, hint=e.hint) from e
+        data = {"id": e.pod_id, "request_id": e.request_id} if e.pod_id else None
+        raise CliFailure(e.code, str(e), EXIT_API_ERROR, data=data, hint=e.hint) from e
     if json_output:
         click.echo(json.dumps(new, sort_keys=True))
         return

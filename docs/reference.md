@@ -634,14 +634,14 @@ for pod in lium.ps():
         except LiumError as error:             # a cluster pod cannot move
             print("  no move:", error)
             continue
-        print("  last backup:", options["backup_completed_at"], "machines:", len(options["targets"]))
+        print("  last backup:", options["backup_completed_at"], options["backup_id"], "machines:", len(options["targets"]))
 ```
 
-Then move the pod you chose:
+Then move the pod you chose, with the ID of the backup you looked at. If that backup is no longer the latest one, the pod is not moved (`backup_gone`):
 
 ```python
 old = next(pod for pod in lium.ps() if pod.id == "<pod id>")   # by ID: a name can belong to another pod
-new = lium.move(old)   # cheapest machine, latest backup, old pod deleted
+new = lium.move(old, expected_backup_id="<backup id>")   # cheapest machine, this backup, old pod deleted
 ```
 
 If you see `move_unavailable`, move the pod on lium.io until a compatible API is available.
@@ -650,7 +650,7 @@ The old pod is deleted as soon as the new one is rented, before the files are re
 
 The new pod has a new id and SSH address: `ready = lium.wait_ready(new)` returns it once it runs. The backup lands in `<volume>/restored`, not in its old place; `lium.restore_logs(ready)` shows its progress. For a new pod that does not get ready, pass `next(pod for pod in lium.ps() if pod.id == new["id"])` instead. `lium.move_targets(pod)` lists the machines and prices without changing anything.
 
-If a move raises `LiumRentOutcomeUnknownError`, or `LiumMoveInterruptedError` after Ctrl-C, the pod may have moved, and nothing was sent a second time. Remove no pod, do not move it again, and write to support@lium.io with the pod's ID and, if there is one, `error.request_id`.
+If a move raises `LiumRentOutcomeUnknownError`, or `LiumMoveInterruptedError` after Ctrl-C, the pod may have moved, and nothing was sent a second time. Remove no pod, do not move it again, and write to support@lium.io with the pod's ID and, if there is one, `error.request_id`. One exception: a `LiumMoveInterruptedError` with a `pod_id` (code `move_interrupted`) came after the move was confirmed; `pod_id` is the new pod.
 
 A server or a training run should outlive the call that starts it. `run_background()` starts it detached with a PID file, an exit-code file and a log on the pod (plus the process's boot id and start time in a `.id` file, so `status()` and `kill()` never take a PID reused after a pod restart for the job; a job without that file reads `gone` and is not signalled), and the returned `Job` knows how to wait for it:
 

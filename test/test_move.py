@@ -222,6 +222,20 @@ def test_cli_ctrl_c_during_the_move_names_the_pod_and_support(api):
     assert error["code"] == "rent_outcome_unknown" and "pod-old" in error["hint"] and len(api.sent) == 1
 
 
+def test_ctrl_c_after_a_confirmed_move_names_the_new_pod(api, monkeypatch):
+    def interrupted(self, pod):
+        raise KeyboardInterrupt
+
+    confirmed = _Resp(NEW)
+    confirmed.headers = {"X-Request-Id": "req-1"}
+    api.answers = [confirmed]
+    monkeypatch.setattr(Lium, "_release_ssh", interrupted)
+    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    failure = json.loads(result.stderr.splitlines()[-1])
+    assert failure["error"]["code"] == "move_interrupted" and "pod-new" in failure["error"]["message"]
+    assert failure["data"] == {"id": "pod-new", "request_id": "req-1"} and len(api.sent) == 1
+
+
 def test_a_move_takes_only_a_listed_machine_also_with_a_full_id_and_a_price(api):
     (pod,) = Lium(Config(api_key="test")).ps()
     with pytest.raises(LiumError) as refused:
@@ -322,4 +336,16 @@ def test_cli_a_row_whose_pod_is_gone_never_moves_the_pod_named_like_it(api, monk
     monkeypatch.setattr(utils, "POD_INDEX_TTL_SECONDS", 600)
     api.pods = [{**named_1, "pod_name": "7"}]  # a number that was no row of the listing is only a name
     moved = CliRunner().invoke(cli, ["move", "7", "--yes"])
+    assert moved.exit_code == 0 and len(api.sent) == 1, moved.output
+
+
+def test_cli_a_number_without_a_listing_never_moves_the_pod_named_like_it(api, monkeypatch, tmp_path):
+    monkeypatch.setattr(utils.config, "config_dir", tmp_path)
+    api.pods = [{**POD, "pod_name": "1"}]
+    refused = CliRunner().invoke(cli, ["move", "1", "--yes", "--json"])
+    assert refused.exit_code == EXIT_CONFIGURATION_ERROR and not api.sent, refused.output
+    assert json.loads(refused.stderr.splitlines()[-1])["error"]["code"] == "stale_pod_index"
+
+    monkeypatch.setenv("LIUM_NO_POD_INDEX", "1")  # row numbers are off: a number can only be a name
+    moved = CliRunner().invoke(cli, ["move", "1", "--yes"])
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output
