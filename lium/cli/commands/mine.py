@@ -1432,7 +1432,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     node reports under come from the token (an account created with e-mail or Google has no key of its own;
     the portal's is written to the executor's .env) and two steps follow: the node
     is added to your account with the GPU model and count nvidia-smi reports, this host's public
-    IPv4 (or --ip) and the executor's port, at --price, else the price of your last node with the same GPU, else the
+    IPv4 (or --ip) and the executor's port, at --price, else the price of your last node with the same GPU and tier, else the
     model's base price; then the node's status is polled every 15 s until it is listed (exit 0), the portal names something to fix
     (OFFLINE or VALIDATION_FAILED, exit 1), or --wait minutes pass (exit 2). The node page URL is
     printed in every case.

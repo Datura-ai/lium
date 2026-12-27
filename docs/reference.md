@@ -174,7 +174,7 @@ lium up 1 --template_id <TEMPLATE_ID> --yes
 lium mine --auto --hotkey <HOTKEY>
 
 # One command from a bare host to a listed node: the portal's Add Node page prints this line with a
-# one-hour token; GPU model/count, port and address are read from the host, the price is the portal base price for the model (not released yet: that of your last node with the same GPU)
+# one-hour token; GPU model/count, port and address are read from the host, the price is the portal base price for the model (not released yet: that of your last node with the same GPU and tier)
 curl -fsSL https://lium.io/mine.sh | bash -s -- --register <TOKEN>
 lium mine --register <TOKEN> --wait 0          # add the node, do not wait for the validator
 # mine.sh installs lium for the user who ran it, in ~/.local/bin; when a later shell says `lium: command not found`,
