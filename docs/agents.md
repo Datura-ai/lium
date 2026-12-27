@@ -7,7 +7,7 @@ The rules of the road:
 1. **Authenticate from the environment.** `LIUM_API_KEY` wins over `~/.lium/config.ini`. Never run `lium init` from an agent.
 2. **Ask for JSON.** `--format json` on `ls`/`ps`, `--json` on `exec`/`describe`/`balance`: the result is on stdout and the exit code says whether it worked. On any of them a runtime error is one JSON object on stderr, the last line of stderr under `--wait` (`LIUM_OUTPUT=json` switches that on for every renter command); `lium provider` prints its error envelope on stdout under `--json` or `LIUM_OUTPUT=json` (§7). A usage error is click's plain text with exit 2 (§2).
 3. **Never let a command wait for a human.** Pass `--yes` to anything that would confirm (`up`, `rm`, `move`, `reset-gpu`); `reboot` and `gpu-clocks` never ask.
-4. **Always give a pod a lifetime** (`--ttl`) and always remove it when finished, including on failure. Two exceptions, also in a `finally` or `trap`: after `rent_outcome_unknown` from `lium move` remove no pod, because the old one may hold the only copy of the files; after `move_interrupted` keep the pod in `data.id`, because the old pod is deleted and its backup, if it had one, is still to be restored there.
+4. **Always give a pod a lifetime** (`--ttl`) and always remove it when finished, including on failure. One exception, also in a `finally` or `trap`: when `lium move` fails, remove no pod and follow the error's hint. After a refusal (such as `move_unavailable`) or `rent_outcome_unknown` the old pod may hold the only copy of the files. After `move_interrupted` the old pod is deleted: keep the pod in `data.id`, because the old pod's backup, if it had one, is still to be restored there.
 
 ## 0. Start from nothing
 

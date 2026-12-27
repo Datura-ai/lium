@@ -37,14 +37,14 @@ def acts_elsewhere(workspace: WorkspaceInfo, requested: Optional[str], requested
 
 
 def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) -> None:
-    """Print the workspace line (under ``ps`` / ``ls`` output, before ``up`` / ``rm`` act); nothing on a
+    """Print the workspace line (under ``ps`` / ``ls`` output, before ``up`` / ``rm`` / ``move`` act); nothing on a
     server without workspaces. With ``on_stderr=True`` (a command whose stdout is one JSON document)
     the line and the read-failure warning go to stderr, so ``… --format json | jq`` still parses.
 
     The line is context, not the command: a ``GET /users/me`` that fails is reported as a warning with
     the server's reason and the command goes on with the key it has. When the workspace named by
     ``lium workspaces use`` / ``--workspace`` is not the one the key acts in, the line is a warning that
-    says so. With ``acting=True`` (``up`` / ``rm``: a rental or a removal follows) and an explicit
+    says so. With ``acting=True`` (``up`` / ``rm`` / ``move``: a rental or a removal follows) and an explicit
     ``--workspace`` / LIUM_WORKSPACE, both cases are refusals instead (exit 2): a key that acts elsewhere,
     and a key whose workspace could not be read — nothing is rented or removed in a workspace the user
     did not name, and nothing is rented or removed unverified.

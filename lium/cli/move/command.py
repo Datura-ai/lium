@@ -17,6 +17,7 @@ from lium.cli.utils import (
     narrate_on_stderr_under_json,
     one_pod,
 )
+from lium.cli.workspaces.context import show_workspace
 from lium.sdk import Lium, LiumMoveInterruptedError
 from lium.sdk.utils import generate_huid
 
@@ -55,13 +56,15 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
       lium move my-pod --yes --json
     """
     lium = Lium()
-    pod = one_pod(target, ui.load("Loading pods", lambda: lium.ps()), "move")
+    show_workspace(lium, acting=True, on_stderr=json_output)
+    pod = one_pod(target, ui.load("Loading pods", lambda: lium.ps()), "move", uuid_is_id=True)
     options = ui.load("Looking for machines", lambda: lium.move_targets(pod))
     machine = lium.pick_move_target(options["targets"], node)
     backup = options["backup_completed_at"]
     move_on_failed_start = node is None
 
-    old_price = f" (now ${pod.executor.price_per_hour:.2f}/h)" if pod.executor else ""
+    paused = ", billing paused now" if pod.billing_paused else ""
+    old_price = f" (this pod: ${pod.executor.price_per_hour:.2f}/h{paused})" if pod.executor else ""
     place = ", ".join(filter(None, [machine.get("tier"), machine.get("country_code")]))
     ui.info(f"New machine: {generate_huid(machine['executor_id'])}, {machine['gpu_count']}x {machine['machine_name']}"
             + (f", {place}" if place else ""))

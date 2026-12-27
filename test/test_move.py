@@ -62,6 +62,8 @@ def api(monkeypatch, tmp_path):
             if isinstance(answer, BaseException):
                 raise answer
             return answer
+        if url.endswith("/users/me"):
+            return _Resp({})  # a server without workspaces
         assert method == "GET" and url.endswith("/pods"), (method, url)
         return _Resp(state.pods)
 
@@ -274,7 +276,7 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     result = CliRunner().invoke(cli, ["move", "train", "--to", "node-b", "--yes", "--json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["id"] == "pod-new"
-    assert "$3.00/h (now $2.00/h)" in result.stderr
+    assert "$3.00/h (this pod: $2.00/h)" in result.stderr
     assert "may forfeit its deposit" in result.stderr
     assert "deleted before the files are restored" in " ".join(result.stderr.split())
     assert api.sent == [{
@@ -320,6 +322,14 @@ def test_cli_warns_before_confirming_an_empty_move_that_can_change_country(api, 
     if node is None:
         assert "US" in preview and "--to node-a" in preview
     assert api.sent[0]["move_on_failed_start"] is (node is None)
+
+
+def test_cli_says_before_the_question_that_the_dead_pod_costs_nothing_now(api, monkeypatch):
+    api.pods = [{**POD, "billing_paused": True}]
+    monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
+    result = CliRunner().invoke(cli, ["move", "train"], input="n\n")
+    preview, question, _ = " ".join(result.output.split()).partition("delete the old pod?")
+    assert question and "$2.50/h (this pod: $2.00/h, billing paused now)" in preview and not api.sent
 
 
 def test_cli_without_a_backup_needs_empty(api):
