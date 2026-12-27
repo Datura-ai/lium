@@ -56,8 +56,8 @@ with `exit_code`. On success stdout carries the result JSON. Read both streams;
 do not `2>/dev/null`.
 
 `lium move --json` writes its preview to stderr. On failure, parse the last
-line of stderr. If Ctrl-C interrupts the result, stdout may contain partial
-JSON. Use `data.id` from the `move_interrupted` error. Never retry a move
+line of stderr. If Ctrl-C or a closed stdout interrupts the result, stdout may
+contain partial JSON. Use `data.id` from the `move_interrupted` error. Never retry a move
 automatically. Each `--yes` accepts the current price and backup.
 
 Under `--wait` (`topup link`, `topup create`, `topup card`), stderr may first
@@ -139,7 +139,7 @@ Codes raised by the shared error handler (any command can produce them) when the
 | `rent_outcome_unknown` | 3 | A rent (`lium up`, `Lium.rent`) got no answer, its resend was refused (401/403), and no pod shows up in the listing: the first request may still have rented a pod. | Do not re-run the rent yet: `lium ps` shows whether the pod exists; `lium rm <pod>` removes it. |
 | `price_changed` (`lium move`) | 3 | The machine now costs over $0.01 per GPU-hour more than the price you agreed to. The pod was not changed: keep it, it may hold the only copy of its files. | Do not repeat the move with `--yes`: it would accept the new price. Run `lium move <pod>` without it to see the price, then decide again. |
 | `rent_outcome_unknown` (`lium move`) | 3 | A move got no usable answer, was interrupted while waiting for it, an earlier move of the pod is not finished, or the new pod of a refused move could not be removed. It was sent once, and a new pod may be running. | Remove no pod and do not move it again: write to support@lium.io with the pod's ID and, if there is one, the request ID of the error. |
-| `move_interrupted` | 3 | Ctrl-C interrupted `lium move` or `Lium.move` after the API confirmed the move. The new pod's ID is in `data.id` (CLI) or `pod_id` (SDK). | Do not repeat the move. Deletion of the old pod is already requested, so keep the new pod even during cleanup. It may still be starting. If the move used a backup, wait until `lium bk restore-logs <data.id>` shows the restore completed before using those files. If the restore fails, restore the backup again before it expires. |
+| `move_interrupted` | 3 | Ctrl-C (or a closed stdout with `--json`) interrupted `lium move` or `Lium.move` after the API confirmed the move. The new pod's ID is in `data.id` (CLI) or `pod_id` (SDK). | Do not repeat the move. Deletion of the old pod is already requested, so keep the new pod even during cleanup. It may still be starting. If the move used a backup, wait until `lium bk restore-logs <data.id>` shows the restore completed before using those files. If the restore fails, restore the backup again before it expires. |
 | `cancelled` | 1 | `lium move --json`: the question was answered with no. Nothing was moved. | `--yes` moves without a question. |
 | `lium_error` | 3 | Any other API failure. | Retry; `LIUM_DEBUG=1` prints the traceback on stderr. |
 | `ssh_unavailable` | 4 | The pod has no SSH endpoint yet. | Wait for `lium ps` to show it RUNNING with an SSH command. |

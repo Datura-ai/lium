@@ -3,6 +3,7 @@
 import json
 from contextlib import contextmanager
 
+import click
 import pytest
 import requests
 from click.testing import CliRunner
@@ -328,6 +329,22 @@ def test_cli_ctrl_c_while_stopping_the_spinner_keeps_the_confirmed_pod_id(api, m
     assert "lium bk restore-logs pod-new" in failure["error"]["hint"]
 
 
+def test_cli_closed_stdout_after_the_move_keeps_the_confirmed_pod_id(api, monkeypatch):
+    echo = click.echo
+
+    def closed_stdout(message=None, err=False, **kwargs):
+        if not err:
+            raise BrokenPipeError(32, "Broken pipe")
+        echo(message, err=err, **kwargs)
+
+    monkeypatch.setattr(click, "echo", closed_stdout)
+    result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
+    assert result.exit_code == EXIT_API_ERROR and len(api.sent) == 1
+    failure = json.loads(result.stderr.splitlines()[-1])
+    assert failure["error"]["code"] == "move_interrupted" and failure["data"]["id"] == "pod-new"
+    assert "Do not repeat the move" in failure["error"]["hint"]
+
+
 def test_a_move_takes_only_a_listed_machine_also_with_a_full_id_and_a_price(api):
     (pod,) = Lium(Config(api_key="test")).ps()
     with pytest.raises(LiumError) as refused:
@@ -356,7 +373,7 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     assert "Local files outside the backup and later changes are lost" in warnings
     assert "requests deletion of the old pod before the files are restored" in warnings
     assert "check that the old workload has stopped before you move" in warnings
-    assert "DELETED (user_initiated)" in warnings
+    assert "DELETED (user_initiated)" in warnings and "bare metal" in warnings
     assert "lium describe pod-old" in warnings
     assert api.sent == [{
         "executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False,

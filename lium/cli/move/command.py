@@ -1,9 +1,11 @@
 """Move command implementation."""
 
 import json
+import sys
 from typing import Optional
 
 import click
+from click.utils import PacifyFlushWrapper
 
 from lium.cli import ui
 from lium.cli.utils import (
@@ -105,7 +107,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         "The old pod can still be running when the new one starts. If the new pod writes to an attached volume at startup, "
         "check that the old workload has stopped before you move. Otherwise, before writing to that volume, "
         f"wait for DELETED (user_initiated) in the output of\nlium describe {pod.id}\n"
-        "If it shows undeploy_failed, the stop was not confirmed: ask support before writing"
+        "If it shows undeploy_failed, or you rent the whole server without a container (bare metal), "
+        "the stop was not confirmed: ask support before writing"
     )
     ui.warning("Moving ends any reserved term on this pod and may forfeit its deposit")
     if not yes:
@@ -133,10 +136,13 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             ui.info(
                 f"For the restore path and progress on the new pod, run\nlium bk restore-logs {new['id']}"
             )
-    except KeyboardInterrupt as exc:
+    except (KeyboardInterrupt, BrokenPipeError) as exc:
+        if isinstance(exc, BrokenPipeError):
+            # or Python flushes it again at exit: an error after the JSON on stderr, and another exit code
+            sys.stdout = PacifyFlushWrapper(sys.stdout)
         if isinstance(exc, LiumMoveInterruptedError):
             error = exc
-        elif new is not None:  # Ctrl-C while stopping the spinner or printing the result
+        elif new is not None:  # Ctrl-C or a closed stdout while stopping the spinner or printing the result
             error = LiumMoveInterruptedError.after_confirmation(pod.id, new["id"], executor_id=machine["executor_id"])
         else:
             raise
