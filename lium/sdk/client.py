@@ -3045,7 +3045,7 @@ class Lium:
                 a refused move could not be removed. The request is sent once and the pod may have moved: remove no pod,
                 do not move it again, and write to support@lium.io with the pod's ID and ``request_id``.
             LiumMoveInterruptedError: Ctrl-C while waiting for the answer; a ``KeyboardInterrupt`` with the same hint.
-                After the answer its ``pod_id`` is the new pod: the move is done.
+                After the answer its ``pod_id`` is the new pod, which still has to start and restore the backup.
         """
         options = self.move_targets(pod)
         target = self.pick_move_target(options["targets"], executor_id)
@@ -3106,7 +3106,8 @@ class Lium:
                 f"The move of pod {pod.id} was confirmed. The new pod is {created['id']}. Ctrl-C came after that, while "
                 "the old SSH connection was closed",
                 executor_id=target["executor_id"], code="move_interrupted", pod_id=created["id"],
-                hint="Do not repeat the move and keep the new pod: 'lium ps' shows it",
+                hint="Do not repeat the move and keep the new pod: 'lium ps' shows when it runs, 'lium bk restore-logs "
+                f"{created['id']}' whether a backup is restored",
                 request_id=reply.headers.get("X-Request-Id"),
             ) from e
         return {
