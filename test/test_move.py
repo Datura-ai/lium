@@ -274,7 +274,7 @@ def test_cli_moves_nothing_on_an_api_that_does_not_name_the_backup(api, monkeypa
     result = CliRunner().invoke(cli, ["move", "train", "--yes", "--json"])
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert error["code"] == "move_unavailable" and error["exit_code"] == EXIT_API_ERROR
-    assert "does not support moves" in error["message"] and "lium.io" in error["hint"]
+    assert "does not support moves" in error["message"] and error["hint"].startswith("Move it on its page")
 
 
 def test_ctrl_c_during_a_move_ends_a_loop_that_catches_lium_errors(api):
