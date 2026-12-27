@@ -1304,6 +1304,7 @@ _PRICED = {
         # khanboy1432, 29 Nov: an 8x V100 SXM2 32GB host was refused as an unlisted model
         ("Tesla V100-SXM2-32GB", "NVIDIA Tesla V100 Tensor Core GPU"),
         ("Tesla V100-PCIE-16GB", "NVIDIA Tesla V100 Tensor Core GPU"),
+        ("Tesla V100S-PCIE-32GB", "NVIDIA Tesla V100 Tensor Core GPU"),  # cub.ea, 27 Dec: refused as unsupported
         ("Tesla V100-DGXS-32GB", "NVIDIA Tesla V100 Tensor Core GPU"),
         ("Tesla P100-PCIE-16GB", "NVIDIA Tesla P100"),
         ("Tesla T4", "NVIDIA T4 Tensor Core GPU"),
