@@ -239,23 +239,24 @@ def test_cli_only_a_missing_move_route_gives_the_portal_hint(api, body, code):
     assert ("bare metal" in failure["error"]["hint"]) == (code == "move_unavailable")
 
 
-@pytest.mark.parametrize("when", ["handoff", "ssh"])
-def test_ctrl_c_after_a_confirmed_move_names_the_new_pod(api, monkeypatch, when):
+@pytest.mark.parametrize("when", ["unchecked", "handoff", "ssh"])
+def test_ctrl_c_after_the_answer_names_the_new_pod(api, monkeypatch, when):
     def interrupted(self, pod):
         raise KeyboardInterrupt
 
     def interrupt_after_validation(frame, event, arg):
         if frame.f_code is Lium.move.__code__:
-            if event == "line" and frame.f_locals.get("confirmed_id"):
+            if event == "line" and frame.f_locals.get("candidate_id" if when == "unchecked" else "confirmed_id"):
                 raise KeyboardInterrupt
             return interrupt_after_validation
 
-    confirmed = _Resp(NEW)
+    # "unchecked": an earlier move's pod on the same machine, before `replayed` was read
+    confirmed = _Resp({**NEW, "replayed": when == "unchecked"})
     confirmed.headers = {"X-Request-Id": "req-1"}
     api.answers = [confirmed]
     previous = sys.gettrace()
     try:
-        if when == "handoff":
+        if when != "ssh":
             sys.settrace(interrupt_after_validation)
         else:
             monkeypatch.setattr(Lium, "_release_ssh", interrupted)
@@ -264,7 +265,8 @@ def test_ctrl_c_after_a_confirmed_move_names_the_new_pod(api, monkeypatch, when)
         sys.settrace(previous)
     assert result.exit_code == EXIT_API_ERROR, result.output
     failure = json.loads(result.stderr.splitlines()[-1])
-    assert failure["error"]["code"] == "move_interrupted" and "new pod is pod-new" in failure["error"]["message"]
+    assert failure["error"]["code"] == ("rent_outcome_unknown" if when == "unchecked" else "move_interrupted")
+    assert "pod-new" in failure["error"]["message"]
     assert failure["data"] == {"id": "pod-new", "request_id": "req-1"} and len(api.sent) == 1
 
 
@@ -293,6 +295,7 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     assert json.loads(result.stdout)["id"] == "pod-new"
     assert "$3.00/h (this pod: $2.00/h)" in result.stderr
     assert "\nlium describe pod-old --json\n" in result.stderr
+    assert "\nlium bk restore <running pod> --id backup-1\n" in result.stderr
     assert api.sent == [{
         "executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False,
         "backup_id": "backup-1", "move_on_failed_start": False,

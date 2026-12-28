@@ -374,8 +374,8 @@ class LiumTransferInterruptedError(KeyboardInterrupt):
 class LiumMoveInterruptedError(KeyboardInterrupt):
     """Ctrl-C ended :meth:`Lium.move` after its POST: the pod may have moved. A ``KeyboardInterrupt``, so a loop with
     ``except LiumError`` stops here and moves no other pod; ``code`` and ``hint`` as in the
-    :class:`LiumRentOutcomeUnknownError` of a move. When the API had already confirmed the move, ``pod_id`` is the new
-    pod and ``code`` is ``move_interrupted``.
+    :class:`LiumRentOutcomeUnknownError` of a move. ``pod_id`` is the pod the API named, if it answered; only with
+    ``code`` ``move_interrupted`` was the move confirmed.
     """
 
     def __init__(

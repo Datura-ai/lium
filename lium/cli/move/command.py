@@ -90,11 +90,12 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     )
     if backup:
         ui.info(
-            f"Backup completed {format_date(backup)}. Local files outside the backup and later changes are lost."
+            f"Backup {options['backup_id']}, completed {format_date(backup)}. Local files outside the backup and later changes are lost."
         )
         ui.warning(
             "Lium requests deletion of the old pod before the files are restored. "
-            "If the restore fails, the backup may be the only copy left."
+            "If the restore fails, the backup may be the only copy left. Save its ID to restore it to any running pod:\n"
+            f"lium bk restore <running pod> --id {options['backup_id']}"
         )
     else:
         ui.warning("Backup: none; the files of this pod are lost, except on an attached volume")
