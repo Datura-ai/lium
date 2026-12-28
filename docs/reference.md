@@ -622,7 +622,7 @@ with lium.rental(executor_id=node.id, name="eval", termination_hours=2) as pod:
 
 `lium.pod_by_name("job")` finds a pod by name, huid or id.
 
-`PodInfo.node_offline` flags a machine Lium sees as unavailable. `node_runtime_down` flags a failed container runtime. Both appear in `lium ps --format json`. A reboot can trigger an alert.
+`PodInfo.node_offline` flags a machine Lium sees as unavailable. `node_runtime_down` flags a failed container runtime. Both appear in `lium ps --format json`, next to `billing_paused`: true while the pod is charged nothing, even if its status still reads `RUNNING`. A reboot can trigger an alert.
 
 ```python
 from lium.sdk import Lium, LiumError

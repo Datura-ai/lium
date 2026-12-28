@@ -161,3 +161,17 @@ def test_sort_by_spent_uses_the_billed_total():
     billed = {"p1": 9.0, "p2": 0.5}  # p2 sat unavailable, billed at 0, most of its uptime
     ordered = selection.sort_pods([dear_uptime, cheap_uptime], "spent", billed=billed)
     assert [p.id for p in ordered] == ["p1", "p2"]
+
+
+def test_a_pod_that_is_not_charged_says_so_beside_its_status():
+    paused, billed = _pod("p1"), _pod("p2")
+    paused.billing_paused = True
+
+    assert _table_text([paused, billed], {}).count("billing paused") == 1
+    assert [display.compact_pod(pod)["billing_paused"] for pod in (paused, billed)] == [True, False]
+    for pod, says_so in ((paused, True), (billed, False)):
+        manifest = describe_display.build_manifest(pod)
+        out = io.StringIO()
+        Console(file=out, width=160).print(describe_display.build_manifest_table(manifest))
+        assert manifest["billing"]["paused"] is says_so
+        assert ("RUNNING (billing paused)" in out.getvalue()) is says_so

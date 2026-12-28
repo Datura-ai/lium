@@ -220,6 +220,7 @@ def build_manifest(pod: PodInfo, detail: Optional[dict] = None, billed: Optional
         },
         "billing": {
             "price_per_hour": price_per_hour,
+            "paused": pod.billing_paused,  # charged $0 right now, whatever the status says
             "spent_usd": spent,
             "spent_estimated": estimated,  # true: uptime x price, not the billed total
             "spent_estimate_reason": estimate_reason(pod, billed),  # not_billed_yet | statement_unavailable | null
@@ -298,7 +299,8 @@ def build_manifest_table(manifest: dict) -> Table:
 
     table.add_row("Pod", console.get_styled(pod["huid"] or "—", "pod_id"))
     table.add_row("Name", pod["name"] or "—")
-    table.add_row("Status", f"[{console.pod_status_color(pod['status'] or '')}]{pod['status'] or '—'}[/]")
+    table.add_row("Status", f"[{console.pod_status_color(pod['status'] or '')}]{pod['status'] or '—'}[/]"
+                  + (" (billing paused)" if billing["paused"] else ""))
     table.add_row("Uptime", f"{pod['uptime_hours']}h" if pod["uptime_hours"] is not None else "—")
 
     if gpu:
