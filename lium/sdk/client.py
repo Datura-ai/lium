@@ -96,6 +96,7 @@ from .utils import (
     extract_gpu_type,
     generate_huid,
     gpu_short_matches,
+    logger,
     parse_api_timestamp,
     request_same_origin,
     spend_cap_deadline,
@@ -1559,6 +1560,7 @@ class Lium:
         termination_hours: Optional[int] = None,
         enable_backups: bool = True,
         enable_jupyter: bool = False,
+        expected_price_per_gpu_hour: Optional[float] = None,
         expected_intro_price_per_gpu_hour: Optional[float] = None,
     ) -> Union[Dict[str, Any], PodInfo]:
         """Start a new pod on a specific node.
@@ -1634,6 +1636,8 @@ class Lium:
                 account has a paid deposit or existing backup storage. Without either, the pod is
                 still rented but gets no backup, and the result's ``backup_notice`` says so: check
                 it. ``False`` turns the backup off for this pod.
+            expected_price_per_gpu_hour: The quoted rate per GPU-hour. For a Spot offer this defaults
+                to the rate listed when this call looks up the node.
             expected_intro_price_per_gpu_hour: The node's intro price per GPU-hour
                 (:attr:`ExecutorInfo.intro_price_per_gpu`) shown to the renter. The quote is checked
                 only on the billing account's first rental of that node (rentals by the account that
@@ -1669,6 +1673,7 @@ class Lium:
             termination_hours=termination_hours,
             enable_backups=enable_backups,
             enable_jupyter=enable_jupyter,
+            expected_price_per_gpu_hour=expected_price_per_gpu_hour,
             expected_intro_price_per_gpu_hour=expected_intro_price_per_gpu_hour,
         )
         if not wait:
@@ -1708,6 +1713,7 @@ class Lium:
         build_context_sha256: Optional[str] = None,
         enable_backups: bool = True,
         enable_jupyter: bool = False,
+        expected_price_per_gpu_hour: Optional[float] = None,
         expected_intro_price_per_gpu_hour: Optional[float] = None,
     ) -> Dict[str, Any]:
         """The rent call itself. :meth:`up` adds the optional wait on top."""
@@ -1784,6 +1790,10 @@ class Lium:
             payload["expected_intro_price_per_gpu_hour"] = expected_intro_price_per_gpu_hour
         if rent_as_spot:
             payload["rent_as_spot"] = True
+            if expected_price_per_gpu_hour is None:
+                expected_price_per_gpu_hour = executor_info.price_per_gpu
+        if expected_price_per_gpu_hour is not None:
+            payload["expected_price_per_gpu_hour"] = expected_price_per_gpu_hour
 
         # The rent call is not idempotent, so it is never retried blindly. A
         # timeout or a 5xx may have created the pod anyway; look for it before
@@ -2119,8 +2129,8 @@ class Lium:
         because the original request may have started a billing pod; pass
         ``termination_hours`` so such a pod still ends on its own (the hours
         count from when the pod is running, not from the request).
-        A pod whose :meth:`move` on this client failed is kept, with a
-        warning: it can hold the only copy of its files.
+        If :meth:`move` fails on this client, the block keeps the pod and logs a warning
+        because the pod may hold the only copy of its files.
 
         Args:
             executor_id: Target node ID.
@@ -2159,9 +2169,9 @@ class Lium:
             yield ready
         finally:
             if created is not None and created["id"] in self._failed_moves:
-                warnings.warn(
-                    f"lium: pod {created['id']} was not removed: its move failed, and it may hold the only copy of its files",
-                    stacklevel=3,
+                logger.warning(
+                    "lium: pod %s was not removed: its move failed, and it may hold the only copy of its files",
+                    created["id"],
                 )
             elif created is not None:
                 self._remove_quietly(created)
@@ -3169,6 +3179,7 @@ class Lium:
                 raise
             raise self._move_unavailable() from e
         except (requests.RequestException, LiumError, KeyboardInterrupt) as e:
+            # rental() skips removal for IDs in _failed_moves even if the caller catches this error.
             reason = f"{type(e).__name__}: {e}"
             if isinstance(e, KeyboardInterrupt):
                 reason = "interrupted"

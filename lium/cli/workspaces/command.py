@@ -41,7 +41,7 @@ def workspace_client(*, login: bool = False) -> Lium:
     config = Config.load(key_for_workspace=False, require_key=False)
     if config.api_key or not (login or config.session_token):
         # a password login, or a session with no API key saved, needs neither an API key nor an SSH key
-        ensure_config()
+        ensure_config(config)
         config = Config.load(key_for_workspace=False)
     return Lium(config=config, source="cli")
 

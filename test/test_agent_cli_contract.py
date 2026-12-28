@@ -792,10 +792,9 @@ def test_config_get_of_a_missing_key_fails(monkeypatch):
 
 def test_config_setup_failure_stops_the_command(monkeypatch):
     """ensure_config() gates ~15 commands — a failed setup must not read as ready."""
-    from lium.cli import settings
     from lium.cli.init import actions as init_actions
 
-    monkeypatch.setattr(settings.config, "get", lambda key, default=None: None)
+    monkeypatch.setattr("lium.sdk.Config.load", lambda **_: SimpleNamespace(api_key=""))
 
     class _FailingSetup:
         def execute(self, ctx):
@@ -827,9 +826,9 @@ def test_missing_api_key_points_a_new_user_at_signup(monkeypatch):
 
 def test_missing_api_key_in_a_pipe_points_a_new_user_at_signup(monkeypatch):
     """ensure_config()'s non-interactive no_api_key carries its own hint; it must name signup too."""
-    from lium.cli import settings, utils as utils_module
+    from lium.cli import utils as utils_module
 
-    monkeypatch.setattr(settings.config, "get", lambda key, default=None: None)
+    monkeypatch.setattr("lium.sdk.Config.load", lambda **_: SimpleNamespace(api_key=""))
     monkeypatch.setattr(utils_module, "is_interactive", lambda: False)
 
     result = CliRunner().invoke(cli, ["ps", "--format", "json"])

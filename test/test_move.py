@@ -47,6 +47,8 @@ def api(monkeypatch, tmp_path):
     """The API behind `requests.request`: ``sent`` collects the move bodies, ``answers`` scripts the move's replies."""
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LIUM_API_KEY", "test")
+    monkeypatch.delenv("LIUM_API_API_KEY", raising=False)
+    monkeypatch.delenv("LIUM_WORKSPACE", raising=False)
 
     class Api:
         backup, backup_id, answers, pods = "2026-01-02T00:00:00", "backup-1", [_Resp(NEW)], [POD]
@@ -480,8 +482,6 @@ def test_cli_describe_shows_the_live_pod_when_the_history_lookup_drops(api, monk
 
 @pytest.mark.parametrize("args", [["bk", "restore-logs", "pod-old"], ["move", "pod-old", "--yes"]])
 def test_cli_starts_the_login_on_a_terminal_without_an_api_key(api, monkeypatch, args):
-    from lium.cli import settings
-
     logins = []
 
     def login(self, ctx):
@@ -490,12 +490,39 @@ def test_cli_starts_the_login_on_a_terminal_without_an_api_key(api, monkeypatch,
         return SimpleNamespace(ok=True)
 
     monkeypatch.delenv("LIUM_API_KEY")
-    monkeypatch.setattr(settings.config, "get", lambda key, default=None: None)
     monkeypatch.setattr(utils, "is_interactive", lambda: True)
     monkeypatch.setattr("lium.cli.init.actions.SetupApiKeyAction.execute", login)
     monkeypatch.setattr(Lium, "restore_logs", lambda self, pod: [])
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0 and logins == [1], result.output
+
+
+def test_cli_move_and_restore_logs_with_workspace_key(api, monkeypatch, tmp_path):
+    monkeypatch.delenv("LIUM_API_KEY")
+    monkeypatch.setenv("LIUM_NONINTERACTIVE", "1")
+    monkeypatch.setenv("LIUM_WORKSPACE", "research")
+    (tmp_path / ".lium").mkdir()
+    (tmp_path / ".lium/config.ini").write_text("[workspace.research]\napi_key = team\n")
+    monkeypatch.setattr(Lium, "restore_logs", lambda self, pod: [])
+
+    moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes"])
+    assert moved.exit_code == 0 and len(api.sent) == 1, moved.output
+    api.pods = [{**POD, "id": NEW["id"]}]
+    logs = CliRunner().invoke(cli, ["bk", "restore-logs", NEW["id"]])
+    assert logs.exit_code == 0 and "No restore logs" in logs.output, logs.output
+
+
+@pytest.mark.parametrize("command", ["restore-logs", "logs"])
+def test_cli_backup_logs_require_a_target_before_login(api, monkeypatch, command):
+    monkeypatch.delenv("LIUM_API_KEY")
+    monkeypatch.setattr(utils, "is_interactive", lambda: True)
+    monkeypatch.setattr(
+        "lium.cli.init.actions.SetupApiKeyAction.execute",
+        lambda *_: pytest.fail("login before validation"),
+    )
+    result = CliRunner().invoke(cli, ["bk", command])
+    assert result.exit_code == EXIT_CONFIGURATION_ERROR
+    assert "specify either a pod ID or use --id" in result.output
 
 
 def test_cli_restore_hint_follows_only_the_replacement_uuid(api, monkeypatch):
@@ -778,11 +805,18 @@ def test_cli_a_pod_that_was_already_moved_elsewhere_is_not_reported_as_this_move
     assert "pod-new is on machine node-de" in error["message"] and "do not move again" in error["hint"]
 
 
-@pytest.mark.parametrize("failure", [
-    requests.ConnectionError("reset"), LiumError("API error 409: refused", code="conflict"),
-    _Resp({**NEW, "executor_id": "node-de"}),
-])
-def test_a_rental_block_keeps_the_pod_whose_move_failed(api, monkeypatch, failure):
+@pytest.mark.parametrize(
+    "failure, error",
+    [
+        (requests.ConnectionError("connection refused"), LiumRentOutcomeUnknownError),
+        (LiumError("API error 409: refused", code="conflict"), LiumError),
+        (_Resp({**NEW, "executor_id": "node-de"}), LiumError),
+    ],
+)
+@pytest.mark.filterwarnings("error::UserWarning")
+def test_a_rental_block_keeps_the_pod_whose_move_failed(
+    api, monkeypatch, failure, error, caplog
+):
     lium = Lium(Config(api_key="test"))
     (pod,) = lium.ps()
     removed = []
@@ -790,13 +824,14 @@ def test_a_rental_block_keeps_the_pod_whose_move_failed(api, monkeypatch, failur
     monkeypatch.setattr(lium, "wait_ready", lambda *_, **__: pod)
     monkeypatch.setattr(lium, "_remove_quietly", removed.append)
     api.answers = [failure, failure, _Resp(NEW)]
-    with pytest.warns(UserWarning, match="pod-old was not removed"), pytest.raises(LiumError):
+    with pytest.raises(error):
         with lium.rental(executor_id="node-dead"):
             lium.move(pod)
-    with pytest.warns(UserWarning, match="pod-old was not removed"), lium.rental(executor_id="node-dead"):
-        with pytest.raises(LiumError):
+    with lium.rental(executor_id="node-dead"):
+        with pytest.raises(error):
             lium.move(pod)
     assert removed == []
+    assert caplog.text.count("pod-old was not removed") == 2
 
     with lium.rental(executor_id="node-dead"):
         lium.move(pod)

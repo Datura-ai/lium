@@ -1391,11 +1391,10 @@ def get_pytorch_template_id() -> Optional[str]:
     return newest_template.id
 
 
-def ensure_api_key():
+def ensure_api_key(sdk_config: Optional[Config] = None):
     from .init.actions import SetupApiKeyAction
-    from lium.cli.settings import config
 
-    if not config.get('api.api_key'):
+    if not (sdk_config or Config.load(require_key=False)).api_key:
         if not is_interactive():
             # The browser login needs a person at the keyboard. Without one it
             # would open a browser nobody sees and poll for half a minute
@@ -1416,11 +1415,11 @@ def ensure_api_key():
             raise CliFailure("api_key_setup_failed", result.error, EXIT_CONFIGURATION_ERROR)
 
 
-def ensure_config():
+def ensure_config(sdk_config: Optional[Config] = None):
     from .init.actions import SetupSshKeyAction
     from lium.cli.settings import config
 
-    ensure_api_key()
+    ensure_api_key(sdk_config)
     if not config.get('ssh.key_path'):
         # Setup SSH key
         action = SetupSshKeyAction()

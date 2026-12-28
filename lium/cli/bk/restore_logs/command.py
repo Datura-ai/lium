@@ -23,12 +23,11 @@ from .actions import GetRestoreLogsAction
 @handle_errors
 def bk_restore_logs_command(pod_id: Optional[str], restore_id: Optional[str]):
     """Show restore logs for a pod or specific restore."""
-    ensure_api_key()
-
     valid, error = validation.validate(pod_id, restore_id)
     if not valid:
         raise CliFailure("invalid_arguments", error, EXIT_CONFIGURATION_ERROR)
 
+    ensure_api_key()
     lium = Lium()
 
     if restore_id:

@@ -22,13 +22,12 @@ from .actions import GetBackupLogsAction
 @handle_errors
 def bk_logs_command(pod_id: Optional[str], backup_id: Optional[str]):
     """Show backup logs for a pod or specific backup."""
-    ensure_config()
-
     # Validate
     valid, error = validation.validate(pod_id, backup_id)
     if not valid:
         raise CliFailure("invalid_arguments", error, EXIT_CONFIGURATION_ERROR)
 
+    ensure_config()
     lium = Lium()
 
     if backup_id:
