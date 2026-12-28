@@ -29,8 +29,6 @@ from lium.cli.utils import (
     _api_error_data,
     ensure_config,
     handle_errors,
-    last_listed_count,
-    smallest_listed_count,
     narrate_on_stderr_under_json,
     sdk_error_failure,
 )
@@ -163,7 +161,7 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
 @click.option("--volume", "-v", help="Volume spec: 'id:<HUID>' or 'new:name=<NAME>[,desc=<DESC>]'")
 @click.option("--yes", "-y", is_flag=True, help="Skip confirmation prompt")
 @click.option("--gpu", help="Filter nodes by GPU type (e.g., H200, A6000)", shell_complete=get_gpu_completions)
-@click.option("--count", "-c", type=int, help="Number of GPUs per pod (1 by default with --gpu; with NODE_ID: rent that many of the node's GPUs, if the provider allows splitting; else the N of the 'lium ls --count N' that listed it)")
+@click.option("--count", "-c", type=int, help="Number of GPUs per pod (1 by default with --gpu; with NODE_ID: rent that many of the node's GPUs, if the provider allows splitting)")
 @click.option("--country", help="Filter nodes by ISO country code (e.g., US, FR)")
 @click.option("--min-cpus", "min_cpus", type=int, help="Minimum CPU thread count (the CPUs column of 'lium ls')")
 @click.option("--ports", "-p", type=int, help="Minimum number of available ports required")
@@ -449,11 +447,6 @@ def up_command(
             "Resolving backup ID", lambda: lium.resolve_backup_id(restore_backup_id)
         )
 
-    count_given = count is not None
-    if executor_id and count is None and (count := last_listed_count(executor_id)):
-        # a node `ls --count N` listed rents N, not every free GPU of a larger node
-        ui.dim(f"Renting {count} GPU(s), as in your last 'lium ls --count {count}'; -c takes another number")
-
     action = ResolveExecutorAction()
     try:
         result = ui.load(
@@ -517,16 +510,6 @@ def up_command(
             raise CliFailure(
                 "invalid_arguments",
                 f"-c {rent_count}: {executor.huid} has {executor.gpu_count} GPU(s).",
-                EXIT_CONFIGURATION_ERROR,
-            )
-        # Another listing, maybe of another process, came after the `ls --count N` this node was picked
-        # from: with --yes no prompt shows the count and price, so more GPUs than N need an explicit -c.
-        listed = smallest_listed_count(executor.id) if executor_id and yes and not count_given else None
-        if listed and listed < rent_count:
-            raise CliFailure(
-                "invalid_arguments",
-                f"{executor.huid} was listed with --count {listed}, but this would rent {rent_count} GPUs. "
-                f"Nothing was rented. Pass -c {listed} or -c {rent_count}.",
                 EXIT_CONFIGURATION_ERROR,
             )
         # without --jupyter the rent is SSH-only and holds one port fewer, so its own minimum applies

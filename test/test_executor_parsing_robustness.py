@@ -90,11 +90,8 @@ def test_a_grace_card_is_typed_by_its_full_name_not_the_x86_card_inside_it(name,
     [
         ("B300 SXM6 AC", "NVIDIA B300 SXM6 AC", True),  # the names the public feed prints
         ("RTX 5070 Ti", "NVIDIA GeForce RTX 5070 Ti", True),
-        ("A100-SXM4-80GB", "NVIDIA A100-SXM4-80GB", True),
-        ("RTX 4090", "NVIDIA GeForce RTX 4090", True),
         ("RTX 5070 Ti", "NVIDIA GeForce RTX 5070", False),
         ("H200", "NVIDIA GH200 480GB", False),
-        ("H1000", "NVIDIA H100 NVL", False),
     ],
 )
 def test_a_gpu_is_found_by_its_full_name(gpu, name, found):

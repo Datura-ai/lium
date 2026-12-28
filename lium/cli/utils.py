@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import sys
 import traceback
 from pathlib import Path
@@ -76,18 +75,6 @@ def browsing_client(lium_cls: type[Lium] = Lium) -> tuple[Lium, bool]:
 
 
 SIGNUP_NUDGE = "Browsing without an account. To rent: lium signup --email you@example.com (or lium init with a key)"
-
-
-def sold_out_tip(gpu: str, count: Optional[int], other_filters: bool = False) -> str:
-    """The next step when no node is free. A request knows no country, port or CPU filter, so with those it only asks:
-    an order that rents by itself could take a node the search had ruled out."""
-    request = f"lium request {shlex.quote(gpu)}"
-    if other_filters:
-        return f"Ask providers for it: {request}" + (f" -n {count}" if count else "")
-    return (
-        f"To start one by itself as soon as it is free: {request} -n {count or 1} "
-        "--auto-rent --max-price <USD per GPU-hour> [--hours <hours>]"
-    )
 
 
 def mid_ellipsize(s: str, width: int = 28) -> str:
@@ -368,9 +355,6 @@ _HINTS_BY_CODE: Dict[str, str] = {
                          "the provider to reboot the host, or " + _OTHER_NODE + _KEEPS_BILLING,
     "rate_limited": "Wait a few seconds and retry; back off if it repeats",
     "server_error": "Retry; if it persists, re-run with LIUM_DEBUG=1 and report the request",
-    # the pod has no container yet, never got one, or its node is unreachable
-    "logs_stream_failed": "Run it again once 'lium ps' shows the pod RUNNING. A CREATION_FAILED pod gets no more logs: "
-                          "fix the cause above and rent again",
     "api_timeout": "Check the network (or LIUM_BASE_URL) and retry; if the command changes something "
                    "(a rent, a removal, a top-up), check 'lium ps' or 'lium balance' first",
     # Raised by the non-interactive guard (lium/cli/ui.py confirm/prompt, DAH-2883).
@@ -855,23 +839,12 @@ def calculate_pareto_frontier(executors: List[ExecutorInfo]) -> List[bool]:
     return is_pareto
 
 
-def store_executor_selection(executors: List[ExecutorInfo], count: Optional[int] = None) -> None:
-    """Store the last executor selection for index-based selection; ``count`` is the N of `lium ls --count N`."""
+def store_executor_selection(executors: List[ExecutorInfo]) -> None:
+    """Store the last executor selection for index-based selection."""
     from lium.cli.settings import config
     
-    now = datetime.now()
-    # the smallest N each node was listed with in the last day: a later listing does not erase it
-    counted = {
-        node: seen for node, seen in ((get_last_executor_selection() or {}).get('counted') or {}).items()
-        if now.timestamp() - seen[1] < 86400
-    }
-    for executor in executors if count else ():
-        if executor.id not in counted or count <= counted[executor.id][0]:
-            counted[executor.id] = [count, now.timestamp()]
     selection_data = {
-        'timestamp': now.isoformat(),
-        'count': count,
-        'counted': counted,
+        'timestamp': datetime.now().isoformat(),
         'executors': []
     }
     
@@ -1019,18 +992,6 @@ def parse_volume_spec(volume_spec: str) -> Tuple[Optional[str], Optional[Dict[st
 
     # Unknown format
     return None, None, f"Invalid volume format: '{spec}'. Use 'id:<HUID>' or 'new:name=<NAME>[,desc=<DESC>]'"
-
-
-def last_listed_count(node: str) -> Optional[int]:
-    """The N of the last `lium ls --count N` when it listed ``node`` (row number, id or HUID), else None."""
-    last = get_last_executor_selection() or {}
-    listed = node.isdigit() or any(node in (e.get('id'), e.get('huid')) for e in last.get('executors', []))
-    return last.get('count') if listed else None
-
-
-def smallest_listed_count(node_id: str) -> Optional[int]:
-    """The smallest N of the last day's `lium ls --count N` that listed ``node_id``, else None."""
-    return ((get_last_executor_selection() or {}).get('counted') or {}).get(node_id, [None])[0]
 
 
 def resolve_executor_indices(indices: List[str]) -> Tuple[List[str], Optional[str]]:

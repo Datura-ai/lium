@@ -34,8 +34,8 @@ warning in the job log (and, in the CLI journey, a note in commands.json) (the f
 refused, the failure lists them. On 14 Sep 2026 the single candidate answered 400 on two PRs (lium#152, lium#164);
 each cost a human a rerun.
 
-Every command runs with HOME set to a temp dir, so `up` mints its SSH key there (L-65: never the runner's
-~/.lium). The key travels only as LIUM_API_KEY.
+Every command runs with HOME set to a temp dir, so `up` mints its SSH key there and the first-run shell-completion
+hook edits a shell rc nobody uses (L-65: never the runner's ~/.lium). The key travels only as LIUM_API_KEY.
 Teardown deletes the SSH key(s) that HOME registered on the account (it holds at most 50; DAH-4715).
 """
 

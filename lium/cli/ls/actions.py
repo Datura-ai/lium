@@ -32,7 +32,7 @@ class GetExecutorsAction:
             nvlink=nvlink,
             min_download_mbps=min_download_mbps,
             reliable=reliable,
-            include_split=bool(gpu_count),
+            include_split=ctx.get("include_split", False),
         )
         return ActionResult(
             ok=True,

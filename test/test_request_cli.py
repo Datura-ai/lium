@@ -8,13 +8,7 @@ from click.testing import CliRunner
 from lium.cli.cli import cli
 from lium.sdk import Lium
 
-CATALOG = [
-    "NVIDIA A100-PCIE-40GB",
-    "NVIDIA A100-SXM4-80GB",
-    "NVIDIA B300 SXM6 AC",
-    "NVIDIA H100 80GB HBM3",
-    "NVIDIA H100 NVL",
-]
+CATALOG = ["NVIDIA B300 SXM6 AC", "NVIDIA H100 80GB HBM3", "NVIDIA H100 NVL"]
 
 
 class _Answer:
@@ -36,43 +30,24 @@ def _lium(monkeypatch, sent):
     monkeypatch.setattr(Lium, "_request", request)
 
 
-def test_request_machine_resolves_a_short_type_to_its_catalog_name(monkeypatch):
+@pytest.mark.parametrize("gpu", ["B300", "B300 SXM6 AC"])
+def test_request_machine_resolves_a_type_to_its_catalog_name(monkeypatch, gpu):
     sent = []
     _lium(monkeypatch, sent)
 
-    answer = Lium().request_machine("B300", 8)
+    answer = Lium().request_machine(gpu, 8)
 
     assert sent == [("POST", "/machine-requests", {"machine_name": "NVIDIA B300 SXM6 AC", "gpu_count": 8})]
     assert answer["provider_notified_count"] == 4
 
 
-def test_request_machine_refuses_a_short_type_with_two_memory_sizes(monkeypatch):
+def test_request_machine_refuses_a_short_type_covering_several_names(monkeypatch):
     sent = []
     _lium(monkeypatch, sent)
 
-    with pytest.raises(ValueError, match="NVIDIA A100-SXM4-80GB"):
-        Lium().request_machine("A100")
+    with pytest.raises(ValueError, match="NVIDIA H100 NVL"):
+        Lium().request_machine("H100")
     assert sent == []
-
-
-def test_request_asks_for_every_model_of_a_short_type_in_the_tier_given(monkeypatch):
-    from types import SimpleNamespace
-
-    sent = []
-    _lium(monkeypatch, sent)
-    monkeypatch.setattr(Lium, "config", SimpleNamespace(ssh_public_keys=["ssh-ed25519 AAAA me"]), raising=False)
-    auto = ["--auto-rent", "--max-price", "8.5", "--hours", "24"]
-
-    for args in (["H100"], ["H100", "-n", "8", "--tier", "secure", *auto], ["H100", "-n", "8", "--tier", "any", *auto]):
-        result = CliRunner().invoke(cli, ["request", *args])
-        assert result.exit_code == 0, result.output
-
-    plain, secure, any_tier = (payload for _, _, payload in sent)
-    assert plain == {"machine_name": "NVIDIA H100 80GB HBM3"}
-    assert secure["machine_names"] == ["NVIDIA H100 80GB HBM3", "NVIDIA H100 NVL"]
-    assert secure["machine_name"] == "NVIDIA H100 80GB HBM3"
-    assert secure["tier"] == "secure"
-    assert "tier" not in any_tier
 
 
 def test_request_command_prints_the_answer_as_json(monkeypatch):

@@ -48,7 +48,7 @@ class FakeLium:
         self.removed = []
         self.exec_calls = []
 
-    def ls(self, gpu_type=None, gpu_count=None, include_split=False):
+    def ls(self, gpu_type=None, gpu_count=None):
         return [_node("expensive", 3.0), _node("cheap", 1.5), _node("mid", 2.0)]
 
     def get_executor(self, executor):
@@ -177,38 +177,11 @@ def test_a_slow_rental_returns_the_billing_pod_id_and_says_not_to_rent_again(too
 def test_list_gpus_shows_tier_reliability_and_the_rent_price_for_the_free_gpus(fake, tools):
     node = _node("cheap", 2.5)
     node.tier, node.reliability_score, node.available_gpu_count = "spot", 81.2, 4
-    fake.ls = lambda gpu_type=None, gpu_count=None, include_split=False: [node]
+    fake.ls = lambda gpu_type=None, gpu_count=None: [node]
 
     listed = tools.list_gpus()["nodes"][0]
 
     assert (listed["tier"], listed["reliability_score"], listed["rent_price_per_hour_usd"]) == ("spot", 81.2, 10.0)
-    assert tools.list_gpus(gpu_count=1)["nodes"][0]["rent_price_per_hour_usd"] == 2.5
-
-
-def test_one_gpu_of_a_larger_node_is_quoted_and_rented_as_one(fake, tools):
-    assert tools.quote_rental("cheap", 1)["gpus_rented"] == 1
-    tools.rent_pod("cheap", "job", gpu_count=1)
-    assert fake.up_kwargs["gpu_count"] == 1
-
-
-@pytest.mark.parametrize("node", ["cheap", "huid-cheap", "https://lium.io/browse-pods/cheap"])
-@pytest.mark.parametrize("price", ["list_gpus", "quote_rental"])
-def test_rent_pod_without_a_count_never_rents_more_gpus_than_were_priced(fake, tools, node, price):
-    if price == "list_gpus":
-        assert tools.list_gpus(gpu_count=1)["nodes"][0]["rent_price_per_hour_usd"] == 1.5
-    else:
-        tools.quote_rental(node, 1)
-    assert tools.quote_rental(node)["gpus_rented"] == 1
-    tools.rent_pod(node, "one")
-    assert fake.up_kwargs["gpu_count"] == 1
-
-    tools.list_gpus()  # now the same node shows the price of all eight
-    known = [pod.id for pod in fake.pods]
-    for refused in (tools.quote_rental(node), tools.rent_pod(node, "eight", known_pod_ids=known)):
-        assert refused["error"]["code"] == "gpu_count_required"
-    assert fake.up_calls == 1
-    assert tools.rent_pod(node, "eight", known_pod_ids=known, gpu_count=8)["ok"] is True
-    assert fake.up_kwargs["gpu_count"] == 8
 
 
 def test_rent_pod_takes_the_id_or_rent_url_docs_search_gpus_returns(tools, fake):

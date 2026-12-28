@@ -202,10 +202,12 @@ def main():
     quiet_host_key_pin_notices()
     if not os.environ.get("_LIUM_COMPLETE"):
         maybe_perform_startup_update()
+        # `lium completion ...` manages the rc file itself: the silent install must not run first,
+        # or `lium completion bash >> ~/.bashrc` on a fresh install would write the line twice.
         if invoked_subcommand(sys.argv) != "completion":
-            from .completion import suggest_completion
+            from .completion import ensure_completion
 
-            suggest_completion()
+            ensure_completion()
 
     cli()
 

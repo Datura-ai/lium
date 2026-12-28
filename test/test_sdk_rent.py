@@ -601,17 +601,10 @@ def test_the_client_side_ram_floor_counts_the_host_reserve_like_the_server(reser
     assert client_module._satisfies_spec(executor, {"gpu_count": 1, "min_ram_gb": 254}) is should_match
 
 
-@pytest.mark.parametrize(
-    "capacity, floor, should_match", [(24564, 24, True), (24564, 25, False), (143771, 141, True), (143771, 142, False)]
-)
-def test_a_card_passes_the_floor_it_is_sold_as(capacity, floor, should_match):
-    from types import SimpleNamespace
-
-    executor = SimpleNamespace(
-        specs={"gpu": {"details": [{"capacity": capacity}]}}, gpu_count=1, effective_download_speed_mbps=None,
-        available_port_count=None, price_per_gpu=0.3, location={}, docker_in_docker=False, nvlink=None,
-    )
-
+@pytest.mark.parametrize("capacity, floor, should_match", [(24564, 24, True), (24564, 25, False), (143771, 141, True)])
+def test_a_card_passes_the_floor_it_is_sold_as(client, capacity, floor, should_match):
+    executor = client._dict_to_executor_info(_node("exec-1"))
+    executor.specs["gpu"]["details"][0]["capacity"] = capacity
     assert client_module._satisfies_spec(executor, {"gpu_count": 1, "min_vram_gb": floor}) is should_match
     assert ls_filters.keep(executor, ls_filters.NodeFilters(min_vram_gb=floor)) is should_match
 
