@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 import os
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from click.testing import CliRunner
 
 from lium.cli.mine import gpu_splitting, storage
 from lium.cli.mine.docker_config import merge_overlay2
@@ -111,32 +111,32 @@ def test_resolve_explicit_xfs_partition_with_data_rejected(monkeypatch):
         resolve_explicit_target(runner, devices, _root_mount(), _docker_mount(), "/dev/nvme1n1p1")
 
 
-def _nvme(number, tib=2, serial=None, **fields):
+def _nvme(number, tib=2):
     name = f"nvme{number}n1"
-    return BlockDevice(path=f"/dev/{name}", name=name, kernel_name=name, size_bytes=tib * 1024**4, mountpoints=[],
-                       parent_kernel_name=None, model="PM9A3", serial=serial or f"S{number}",
-                       **{"type": "disk", "fstype": None, **fields})
+    return BlockDevice(
+        path=f"/dev/{name}",
+        name=name,
+        kernel_name=name,
+        size_bytes=tib * 1024**4,
+        mountpoints=[],
+        parent_kernel_name=None,
+        model="PM9A3",
+        serial=f"S{number}",
+        type="disk",
+        fstype=None,
+    )
 
 
-@pytest.mark.parametrize("disks,joined", [
-    ([_nvme(1), _nvme(2), _nvme(3), _nvme(4)], ["/dev/nvme1n1", "/dev/nvme2n1", "/dev/nvme3n1", "/dev/nvme4n1"]),
-    # one with a filesystem, one with a partition: neither is joined
-    ([_nvme(1), _nvme(2), _nvme(3, fstype="ext4"), _nvme(4, children=[_nvme(5, type="part")])], ["/dev/nvme1n1", "/dev/nvme2n1"]),
-    # two sizes: the one with the most space in all
-    ([_nvme(1), _nvme(2), _nvme(3), _nvme(4, tib=4), _nvme(5, tib=4)], ["/dev/nvme4n1", "/dev/nvme5n1"]),
-])
-def test_blank_disks_of_one_size_are_joined(monkeypatch, disks, joined):
-    monkeypatch.setattr(storage, "inspect_free_regions", lambda *a: [])
+def test_only_fixed_disks_of_one_size_and_the_minimum_are_joined():
+    def disk(number, gib=100, **fields):
+        return replace(_nvme(number), size_bytes=gib * GIB, **fields)
 
-    target = auto_select_target(_runner_factory({}), disks, _root_mount(), _docker_mount())
-
-    assert (target.classification, target.raid_disks) == ("raid0", joined)
-    assert target.resolved_target == "/dev/md/lium-docker" and target.needs_format
-
-
-def test_a_drive_that_shows_up_twice_is_not_joined_with_itself():
-    with pytest.raises(RuntimeError, match="Multiple equally safe storage targets"):
-        auto_select_target(_runner_factory({}), [_nvme(1, serial="S1"), _nvme(2, serial="S1")], _root_mount(), _docker_mount())
+    pair = ["/dev/nvme1n1", "/dev/nvme2n1"]
+    assert storage.joinable_disks([disk(1), disk(2)]) == pair
+    assert storage.joinable_disks([disk(1, 99), disk(2, 99)]) == []  # the installer refuses each of them
+    assert storage.joinable_disks([disk(1), disk(2), disk(3, transport="usb"), disk(4, is_removable=True)]) == pair
+    assert storage.joinable_disks([disk(1), disk(2, serial="S1")]) == []  # one drive seen twice
+    assert storage.joinable_disks([disk(1), disk(2), disk(3, 150)]) == pair
 
 
 def test_auto_select_rejects_multiple_blank_disks():
@@ -406,20 +406,6 @@ def _raid_plan(tmp_path) -> SetupPlan:
     return plan
 
 
-@pytest.mark.parametrize("command", ["check", "setup"])
-def test_the_commands_plan_the_blank_disks_not_an_image_file(monkeypatch, tmp_path, command):
-    monkeypatch.setattr(gpu_splitting, "_preflight", lambda: _raid_plan(tmp_path).preflight)
-    monkeypatch.setattr(gpu_splitting, "_storage_already_set_up", lambda: False)
-    monkeypatch.setattr(gpu_splitting, "_check_target_device", lambda *a: None)
-    monkeypatch.setattr(gpu_splitting, "_execute_setup", lambda plan: pytest.fail("changed the host"))
-    monkeypatch.setattr(gpu_splitting, "run_command", lambda args, *a: CommandResult(args, "uuid-test", "", 0))
-
-    result = CliRunner().invoke(gpu_splitting.gpu_splitting_command, [command])
-
-    assert result.exit_code == 0, result.output
-    assert "erase and join /dev/nvme1n1, /dev/nvme2n1" in result.output
-
-
 @pytest.mark.parametrize("signature", ["", "gpt"])
 def test_every_disk_to_join_is_checked_for_a_hidden_signature(monkeypatch, tmp_path, signature):
     checked = []
@@ -437,13 +423,6 @@ def test_every_disk_to_join_is_checked_for_a_hidden_signature(monkeypatch, tmp_p
     else:
         gpu_splitting._check_target_device(plan.preflight, plan.target)
     assert checked == ["/dev/nvme1n1", "/dev/nvme2n1"]
-
-
-def test_joining_without_mdadm_names_the_package(monkeypatch, tmp_path):
-    monkeypatch.setattr(gpu_splitting.shutil, "which", lambda name: None)
-    plan = _raid_plan(tmp_path)
-    with pytest.raises(RuntimeError, match="apt install --no-install-recommends mdadm"):
-        gpu_splitting._check_target_device(plan.preflight, plan.target)
 
 
 @pytest.mark.parametrize("typed,one_disk", [("raid0", None), ("/dev/nvme2n1", "/dev/nvme2n1")])
@@ -466,87 +445,32 @@ def test_any_other_answer_to_the_join_question_changes_nothing(monkeypatch, tmp_
         gpu_splitting._confirm_plan(_raid_plan(tmp_path), yes=False)
 
 
-@pytest.mark.parametrize("options,planned", [(["--yes"], "loop_file"), (["--raid0", "--yes"], "raid0")])
-def test_unattended_setup_joins_two_blank_disks_only_when_told_to(monkeypatch, tmp_path, options, planned):
-    executed = []
-    preflight = _raid_plan(tmp_path).preflight
-    # A larger disk listed first cannot form a RAID0 group by itself.
-    preflight.block_devices.insert(0, _nvme(10, tib=8))
-    image_file = plan_loop_file_target([_filesystem("/", 300)], "/var/lib/docker")
-    monkeypatch.setattr(gpu_splitting, "_preflight", lambda: preflight)
-    monkeypatch.setattr(gpu_splitting, "_storage_already_set_up", lambda: False)
-    monkeypatch.setattr(gpu_splitting, "_check_target_device", lambda *a: None)
-    monkeypatch.setattr(gpu_splitting, "_loop_file_target", lambda *a: image_file)
-    monkeypatch.setattr(gpu_splitting, "_execute_setup", lambda plan: executed.append(plan.target))
-    monkeypatch.setattr(gpu_splitting, "run_command", lambda args, *a: CommandResult(args, "uuid-test", "", 0))
-
-    result = CliRunner().invoke(gpu_splitting.gpu_splitting_command, ["setup", *options])
-
-    assert result.exit_code == 0, result.output
-    assert [target.classification for target in executed] == [planned]
-    assert executed[0].raid_disks == (["/dev/nvme1n1", "/dev/nvme2n1"] if planned == "raid0" else [])
-
-
-def test_yes_alone_never_confirms_erasing_a_disk(monkeypatch, tmp_path):
-    monkeypatch.setattr(gpu_splitting.console, "print", lambda *a, **k: None)
-    assert gpu_splitting._confirm_plan(_raid_plan(tmp_path), yes=True, explicit_disks=True) is None
-    for plan in (_raid_plan(tmp_path), _sample_plan()):
-        with pytest.raises(RuntimeError, match="needs --device naming the disk, or --raid0"):
-            gpu_splitting._confirm_plan(plan, yes=True)
-
-
-def _run_raid_setup(monkeypatch, tmp_path, fail_at=(), still_mounted=False):
+def _run_raid_setup(monkeypatch, tmp_path):
     commands = []
     plan = _raid_plan(tmp_path)
 
     def run_command(args, check=True, capture=True):
         commands.append(args)
-        if (fail_at and args[: len(fail_at)] == fail_at) or (still_mounted and args[0] == "umount"):
-            raise RuntimeError(f"{args[0]} failed")
         return CommandResult(args=args, stdout="", stderr="", returncode=0)
 
     def load_mount_info(runner, target):
-        on_volume = ["mount", "/var/lib/docker"] in commands and ["umount", "/var/lib/docker"] not in commands
-        if on_volume or (still_mounted and ["mount", "/var/lib/docker"] in commands):
+        if ["mount", "/var/lib/docker"] in commands:
             return MountInfo(target="/var/lib/docker", source="/dev/md127", fstype="xfs", options=["rw", "prjquota"])
         return _docker_mount()
 
     _patch_execute_setup_dependencies(monkeypatch, run_command, load_mount_info)
-    exists = os.path.exists
-    monkeypatch.setattr(gpu_splitting.os.path, "exists", lambda path: path == "/dev/md/lium-docker" or exists(path))
-    error = None
-    try:
-        gpu_splitting._execute_setup(plan)
-    except RuntimeError as exc:
-        error = str(exc)
-    return commands, plan, error
-
-
-TAKEN_APART = [["mdadm", "--stop", "/dev/md/lium-docker"], ["mdadm", "--zero-superblock", "/dev/nvme1n1", "/dev/nvme2n1"]]
+    gpu_splitting._execute_setup(plan)
+    return commands, plan
 
 
 def test_setup_joins_the_disks_formats_the_volume_and_mounts_it_by_uuid(monkeypatch, tmp_path):
-    commands, plan, error = _run_raid_setup(monkeypatch, tmp_path)
+    commands, plan = _run_raid_setup(monkeypatch, tmp_path)
 
-    assert error is None
     create = ["mdadm", "--create", "/dev/md/lium-docker", "--run", "--level=0", "--raid-devices=2", "/dev/nvme1n1", "/dev/nvme2n1"]
     assert commands.index(["systemctl", "mask", "docker"]) < commands.index(create)
     assert commands.index(create) < commands.index(["mkfs.xfs", "-f", "/dev/md/lium-docker"])
-    assert not [c for c in commands if c[0] == "parted" or c in TAKEN_APART]
+    assert not [c for c in commands if c[0] == "parted"]
     assert Path(plan.fstab_path).read_text() == "UUID=uuid-test /var/lib/docker xfs defaults,pquota 0 0\n"
-
-
-def test_a_failed_setup_leaves_the_disks_blank_for_the_next_run(monkeypatch, tmp_path):
-    commands, _, error = _run_raid_setup(monkeypatch, tmp_path, fail_at=["mkfs.xfs"])
-
-    assert "mkfs.xfs failed" in error and "The disks are separate again" in error
-    assert [c for c in commands if c[0] == "mdadm"][1:] == TAKEN_APART
-
-
-def test_a_failed_setup_keeps_a_volume_that_is_still_mounted(monkeypatch, tmp_path):
-    commands, _, error = _run_raid_setup(monkeypatch, tmp_path, fail_at=["systemctl", "start"], still_mounted=True)
-
-    assert not [c for c in commands if c in TAKEN_APART]
 
 
 def _lsblk(blockdevices):
@@ -565,34 +489,6 @@ def _lsblk(blockdevices):
 def _dev(name, type_, children=(), mount=None, pkname=None, path=None):
     return {"name": name, "kname": name, "path": path or f"/dev/{name}", "type": type_, "size": 2 * 1024**4,
             "mountpoints": [mount] if mount else [None], "pkname": pkname, "children": list(children)}
-
-
-def test_raid0_keeps_the_fixed_pair_when_a_usb_disk_reports_rm_zero(monkeypatch):
-    disks = [
-        dict(_dev("nvme1n1", "disk"), size=101 * GIB, rm=0, tran="nvme"),
-        dict(_dev("nvme2n1", "disk"), size=101 * GIB, rm=0, tran="nvme"),
-        dict(_dev("sdb", "disk"), size=101 * GIB, rm=0, tran="usb"),
-    ]
-    monkeypatch.setattr(storage, "_device_node_exists", lambda device: True)
-    preflight = _sample_preflight()
-    preflight.block_devices = storage.load_block_devices(_lsblk(disks))
-    commands = []
-
-    def run_command(args, check=True, capture=True):
-        commands.append(args)
-        return CommandResult(args, "", "", 0)
-
-    monkeypatch.setattr(gpu_splitting, "run_command", run_command)
-    monkeypatch.setattr(gpu_splitting.shutil, "which", lambda name: name)
-    monkeypatch.setattr(gpu_splitting, "load_daemon_json", lambda path: {})
-    pair = ["/dev/nvme1n1", "/dev/nvme2n1"]
-    assert storage.joinable_disks(preflight.block_devices) == pair
-    plan = gpu_splitting._build_setup_plan(preflight, None)
-    gpu_splitting._prepare_partition(plan, set())
-
-    create = ["mdadm", "--create", storage.RAID_DEVICE, "--run", "--level=0"]
-    create += ["--raid-devices=2", *pair]
-    assert [cmd for cmd in commands if cmd[0] == "mdadm"] == [create]
 
 
 def _verdicts(runner, root_source):

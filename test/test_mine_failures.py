@@ -353,29 +353,25 @@ def test_storage_setup_formats_only_the_typed_listed_disk_with_no_second_prompt(
     assert calls == ["asked", ("plan", "/dev/sdb"), ("execute", "plan")]
 
 
-@pytest.mark.parametrize("tty", [True, False])
-@pytest.mark.parametrize("removable", [False, True])
-def test_storage_setup_joins_only_fixed_disks(monkeypatch, capsys, tty, removable):
+@pytest.mark.parametrize("smaller_than_the_minimum", [False, True])
+def test_storage_menu_offers_to_join_only_disks_the_installer_takes(monkeypatch, capsys, smaller_than_the_minimum):
     import lium.cli.mine.gpu_splitting as gs
 
-    calls = _storage_host(monkeypatch, tty=tty, typed="raid0")
-    second = gs._preflight().block_devices[1]
+    calls = _storage_host(monkeypatch, typed="raid0")
+    first, second = gs._preflight().block_devices[:2]
     second.serial = "S2"
-    second.is_removable = removable
-    mine._setup_docker_storage(choice=None if tty else "raid0")
-    prompts = ["asked"] if tty else []
-    if removable:
-        assert calls == prompts
-        assert "raid0: join" not in capsys.readouterr().out
+    if smaller_than_the_minimum:
+        first.size_bytes = second.size_bytes = 99 * 1024**3
+    mine._setup_docker_storage()
+    out = " ".join(capsys.readouterr().out.split())
+    if smaller_than_the_minimum:
+        assert calls == ["asked"] and "raid0" not in out
         return
-    assert calls[:-1] == prompts + [("plan", None)] and calls[-1][0] == "execute"
-    assert calls[-1][1].target.raid_disks == ["/dev/nvme1n1", "/dev/sdb"]
-    if tty:
-        out = " ".join(capsys.readouterr().out.split())
-        assert "raid0: join /dev/nvme1n1, /dev/sdb as one volume, 7152 GiB" in out
+    assert calls[:2] == ["asked", ("plan", None)] and calls[2][1].target.raid_disks == ["/dev/nvme1n1", "/dev/sdb"]
+    assert "raid0: join /dev/nvme1n1, /dev/sdb as one volume, 7152 GiB" in out
 
 
-@pytest.mark.parametrize("typed", ["/dev/nvme0n1", "yes", "/dev/sdz", "raid0"])
+@pytest.mark.parametrize("typed", ["/dev/nvme0n1", "yes", "/dev/sdz"])
 def test_storage_setup_anything_but_a_listed_disk_changes_nothing(monkeypatch, typed):
     calls = _storage_host(monkeypatch, typed=typed)
     mine._setup_docker_storage()

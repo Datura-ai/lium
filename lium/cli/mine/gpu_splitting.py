@@ -98,7 +98,6 @@ class _SetupExecutionState:
     docker_root_moved: bool = False
     loop_file_created: bool = False
     loop_file_removed: bool = False
-    raid_created: bool = False
 
 
 # Planning (step 2) runs only read-only commands; each gets this long before it counts as hung.
@@ -560,11 +559,7 @@ def _check_target_device(preflight: PreflightResult, target):
     Every disk of a joined volume is checked as a blank disk.
     """
     if target.raid_disks:
-        if shutil.which("mdadm") is None:
-            raise RuntimeError(
-                "Joining disks needs mdadm: run `sudo apt install --no-install-recommends mdadm`, then this setup again, "
-                "or pick one disk with --device"
-            )
+        _require_binary("mdadm")
         for path in target.raid_disks:
             _check_target_device(
                 preflight,
@@ -951,13 +946,6 @@ def _prepare_partition(plan: SetupPlan, existing_partition_paths: set[str]) -> s
     return target_partition
 
 
-def _take_raid_apart(plan: SetupPlan):
-    # blank again, so that the next run offers the disks again; a volume still in use refuses the stop and keeps its data
-    if os.path.exists(plan.target.resolved_target):
-        run_command(["mdadm", "--stop", plan.target.resolved_target], True, True)
-    run_command(["mdadm", "--zero-superblock", *plan.target.raid_disks], True, True)
-
-
 def _ensure_xfs_compliant(target_path: str):
     """Verify that a partition is XFS with `ftype=1`.
 
@@ -1049,28 +1037,26 @@ def _print_action_details(plan: SetupPlan):
     )
 
 
-def _confirm_plan(plan: SetupPlan, yes: bool, explicit_disks: bool = False) -> Optional[str]:
+def _confirm_plan(plan: SetupPlan, yes: bool, explicit_device: bool = False) -> Optional[str]:
     """Print the destructive plan and gate execution behind confirmation.
 
     No system commands run here. This is intentionally the last stop before the
     setup path starts issuing host-changing commands such as `systemctl stop`,
     `parted`, `mkfs.xfs`, and `mount`. Consent is the operator typing the target's
-    path at a terminal, or `--yes` with the disk named by `--device` or the join by `--raid0`. An image file
+    path or `raid0` at a terminal, or `--yes` with the disk named by `--device`. An image file
     formats nothing that exists, so `--yes` alone is enough for it. Returns the one disk the operator picked instead
     of joining them.
     """
     _print_action_details(plan)
     loop_file = plan.target.classification == "loop_file"
-    disks = plan.target.raid_disks
     if yes:
-        if not explicit_disks and not loop_file:
-            raise RuntimeError(
-                "--yes erases disks without asking, so it needs --device naming the disk, or --raid0 to join blank disks"
-            )
+        if not explicit_device and not loop_file:
+            raise RuntimeError("--yes formats a disk without asking, so it needs --device naming that disk")
         return None
     if not sys.stdin.isatty():
         console.warning("Confirming needs an interactive terminal (or --device <disk> --yes).")
         raise click.Abort()
+    disks = plan.target.raid_disks
     if disks:
         typed = Prompt.ask(
             f"Type `raid0` to erase and join these {len(disks)} disks, or the path of one of them to use only that one",
@@ -1201,12 +1187,6 @@ def _rollback_setup(plan: SetupPlan, state: _SetupExecutionState, target_partiti
             else:
                 state.loop_file_removed = _rollback_attempt(errors, f"remove {target_partition}", lambda: os.unlink(target_partition))
 
-    if state.raid_created:
-        if unmounted:
-            _rollback_attempt(errors, f"take {target_partition} apart", lambda: _take_raid_apart(plan))
-        else:
-            errors.append(f"take {target_partition} apart: skipped, it may still be mounted at {docker_root}")
-
     if state.docker_restart_owed:
         # Docker may come back only with its data under docker_root and no fstab line left to mount the new
         # filesystem over it at boot; otherwise it is masked again (step 10 may have unmasked before the failure)
@@ -1274,7 +1254,10 @@ def _irreversible_note(plan: SetupPlan, state: _SetupExecutionState) -> str:
             return f"The XFS image file {plan.target.resolved_target} was kept; see the rollback errors before removing it."
         return "No XFS image file was created."
     if plan.target.raid_disks:
-        return "The disks are separate again, unless a rollback error says otherwise."
+        return (
+            "RAID0 creation and filesystem formatting were not rolled back. To blank the disks again: "
+            f"`mdadm --stop {plan.target.resolved_target}`, then `mdadm --zero-superblock {' '.join(plan.target.raid_disks)}`."
+        )
     return "Disk partitioning and filesystem formatting were not rolled back."
 
 
@@ -1442,7 +1425,6 @@ def _execute_setup(plan: SetupPlan):
                     target_partition, plan.target.loop_file_size_bytes, lambda: setattr(state, "loop_file_created", True)
                 )
             else:
-                state.raid_created = bool(plan.target.raid_disks)
                 target_partition = _prepare_partition(plan, existing_partition_paths)
 
         with timed_step_status(4, total_steps, "Formatting XFS"):
@@ -1634,19 +1616,16 @@ def gpu_splitting_verify_command():
 @_IMAGE_FILE_OPTION
 @_IMAGE_SIZE_OPTION
 @_MINE_DIR_OPTION
-@click.option("--raid0", is_flag=True, help="ERASE the blank disks of one size and join them as one volume (RAID0)")
 @click.option(
-    "--yes", is_flag=True,
-    help="Skip interactive confirmation; without --device or --raid0 it only creates an XFS image file",
+    "--yes",
+    is_flag=True,
+    help="Skip interactive confirmation; without --device it only creates an XFS image file",
 )
 @gpu_command_errors
 def gpu_splitting_setup_command(
-    device: Optional[Path], image_file: Optional[Path], image_size_gib: Optional[int], mine_dir: Optional[Path],
-    raid0: bool, yes: bool,
+    device: Optional[Path], image_file: Optional[Path], image_size_gib: Optional[int], mine_dir: Optional[Path], yes: bool
 ):
     """Perform end-to-end Docker storage setup for GPU splitting."""
-    if raid0 and (device or image_file or image_size_gib):
-        raise RuntimeError("--raid0 joins blank disks; pass it without --device, --file and --size")
     _print_gpu_splitting_requirements()
     with timed_step_status(1, 2, "Running preflight inspection"):
         preflight = _preflight()
@@ -1660,14 +1639,12 @@ def gpu_splitting_setup_command(
             image_size_gib,
             mine_dir,
             # unattended, a disk is erased only when the command names it
-            force_image_file=yes and not (device or raid0),
+            force_image_file=yes and not device,
             progress=show,
         )
-    if raid0 and not plan.target.raid_disks:
-        raise RuntimeError("--raid0 needs two or more blank disks of one size; `lium gpu-splitting check` lists the disks")
 
     try:
-        one_disk = _confirm_plan(plan, yes, explicit_disks=raid0 or device is not None)
+        one_disk = _confirm_plan(plan, yes, explicit_device=device is not None)
         if one_disk:
             plan = _build_setup_plan(preflight, one_disk)
     except click.Abort:

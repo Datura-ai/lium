@@ -137,7 +137,7 @@ Full reference with every flag and runnable examples: <https://docs.lium.io/deve
 - `lium theme dark|light` - Set the CLI colour theme (the argument is required; there is no `auto`; the value is stored as `[ui] theme` — `lium config get ui.theme` reads it back)
 - `lium mine` - Set up this host as a provider node (the host must be a full VM or bare metal, not a container: `lium mine` and `lium gpu-splitting` stop with that message inside one)
 - `lium mine --register <TOKEN>` - Same, then add the node to your portal account from what the host reports and wait until it is listed (token from the portal's Add Node page; the account, and what the node reports under, come from the token — no `-k`)
-- `sudo lium gpu-splitting setup [--device /dev/... | --raid0] [--yes]` - Prepare Docker storage for LIUM GPU splitting. Without `--device`, two or more blank disks of one size are joined into one volume (RAID0) after one question; `--raid0 --yes` erases and joins them without it. `--yes` alone never touches a disk, it creates an XFS image file
+- `sudo lium gpu-splitting setup [--device /dev/...] [--yes]` - Prepare Docker storage for LIUM GPU splitting. Without `--device`, two or more blank disks of one size are joined into one volume after one question: type `raid0`, or the path of one disk to use only that one. `--yes` alone creates an XFS image file and never formats a disk
 - `lium gpu-splitting check [--device /dev/...]` - Inspect the host and print the GPU-splitting plan
 - `lium gpu-splitting verify` - Verify Docker storage matches LIUM GPU-splitting requirements
 
