@@ -321,7 +321,8 @@ def build_manifest_table(manifest: dict) -> Table:
         table.add_row("Image", template["docker_image"] or "—")
 
     table.add_row("Ports ext→int", _format_ports(manifest["ports"]))
-    table.add_row("SSH", manifest["access"]["ssh_command"] or "—")
+    # the command itself is printed below the table: a cell folds it, and a folded command breaks when pasted
+    table.add_row("SSH", "command below" if manifest["access"]["ssh_command"] else "—")
 
     price = billing["price_per_hour"]
     spent = billing["spent_usd"]

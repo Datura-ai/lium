@@ -38,7 +38,7 @@ def home(monkeypatch):
     shutil.rmtree(short, ignore_errors=True)
 
 
-def _capture_via_run(argv, stdin, max_output_bytes):
+def _capture_via_run(argv, stdin, max_output_bytes, on_output=None):
     done = ssh_mux.subprocess.run(argv, input=stdin, capture_output=True)
     return done.returncode, done.stdout, done.stderr, len(done.stdout) + len(done.stderr) > max_output_bytes
 
@@ -225,7 +225,7 @@ class _CliLium:
 def _run_cli(monkeypatch, *args):
     sent = []
 
-    def over_master(lium, pod, *, command, env=None, max_output_bytes=None):
+    def over_master(lium, pod, *, command, env=None, max_output_bytes=None, on_output=None):
         sent.append((pod.id, command, env))
         return {"stdout": "hi\n", "stderr": "", "exit_code": 0, "success": True}
 
@@ -296,6 +296,23 @@ def test_a_symlinked_socket_dir_is_refused_and_its_target_left_alone(tmp_path):
 
 
 _OUTPUT_600_OUT_401_ERR = [sys.executable, "-c", "import os; os.write(1, b'o' * 600); os.write(2, b'e' * 401)"]
+
+
+def test_output_is_handed_over_while_the_command_runs(tmp_path):
+    seen, go = [], tmp_path / "go"
+    # writes to stderr only once its stdout has been seen, so output held until the end is exit code 1
+    script = ("import os, sys, time\nos.write(1, b'one')\nend = time.time() + 10\n"
+              "while not os.path.exists(sys.argv[1]):\n    time.time() < end or sys.exit(1)\n    time.sleep(0.01)\n"
+              "os.write(2, b'two')")
+
+    def on_output(stream, chunk):
+        seen.append((stream, chunk))
+        go.touch()
+
+    result = ssh_mux._capture([sys.executable, "-c", script, str(go)], b"", 1024, on_output)
+
+    assert result == (0, b"one", b"two", False)
+    assert seen == [("stdout", b"one"), ("stderr", b"two")]
 
 
 def test_a_changed_key_of_a_dot_pod_names_its_own_pin_file(home, monkeypatch):

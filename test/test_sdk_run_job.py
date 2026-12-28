@@ -104,7 +104,7 @@ def test_rent_by_spec_and_up_send_termination_hours(monkeypatch):
     with pytest.raises(LiumError):
         client.rent(gpu_type="H100", ssh_keys=["ssh-ed25519 AAAA k"], termination_hours=3)
     with pytest.raises(LiumError):
-        client.up(executor_id="e1", template_id="t1", ssh_keys=["ssh-ed25519 AAAA k"], termination_hours=4)
+        client.up(executor_id="e1", template_id="11111111-1111-4111-8111-111111111111", ssh_keys=["ssh-ed25519 AAAA k"], termination_hours=4)
     assert [body["termination_hours"] for body in sent] == [3, 4]
 
 

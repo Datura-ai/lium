@@ -107,7 +107,7 @@ def test_up_gpu_count_refusal_names_the_counts_on_offer(server_hint):
             return True
 
         def rent(self, **kwargs):
-            raise LiumError(_REFUSAL, hint=server_hint)
+            raise LiumError(_REFUSAL, code="no_executor_matches_spec", hint=server_hint)
 
     result = ResolveExecutorAction().execute(dict(lium=Refusing(), executor_id=None, gpu="A4000", count=None,
                                                   country=None, min_cpus=None, ports=None))
