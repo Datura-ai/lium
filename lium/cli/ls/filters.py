@@ -13,6 +13,7 @@ class NodeFilters:
     min_vram_gb: Optional[float] = None
     max_price_per_gpu_hour: Optional[float] = None
     tier: Optional[str] = None        # "spot", "flex" or "secure"
+    gpu_count: Optional[int] = None   # --count: the API counts a node's free GPUs for a Secure rent, not for its Spot offer
 
     @property
     def active(self) -> bool:
@@ -71,6 +72,12 @@ def keep(executor: ExecutorInfo, filters: NodeFilters) -> bool:
 def apply(executors: List[ExecutorInfo], filters: NodeFilters) -> List[ExecutorInfo]:
     if not filters.active:
         return list(executors)
+    if filters.tier == "spot":
+        # a Secure node's Spot offer in the node's place, as on lium.io's Spot tab
+        executors = [
+            offer if (offer := e.spot_offer()) and offer.available_gpu_count >= (filters.gpu_count or 1) else e
+            for e in executors
+        ]
     return [e for e in executors if keep(e, filters)]
 
 

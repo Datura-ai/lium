@@ -340,7 +340,7 @@ One object per node, sorted as the table is; the names are stable:
 | field | meaning |
 |---|---|
 | `index` | row number, what `lium up <index>` takes |
-| `id`, `huid` | node UUID (what the API wants) and its human id (`lium up <huid>`) |
+| `id`, `huid` | node UUID (what the API wants) and its human id (`lium up <huid>`). With `--tier spot`, both end in `:spot` on a Secure node its provider also offers as Spot: `lium up <id>` then rents it as Spot at the price shown (in the API: the plain UUID and `"rent_as_spot": true`) |
 | `config`, `gpu_type`, `gpu_count`, `machine_name` | `8×H100`, `H100`, `8`, `NVIDIA H100 80GB HBM3` |
 | `available_gpu_count` | GPUs free on the node now (`null` when the server does not say); rent at most this many with `-c` |
 | `min_gpu_count`, `min_gpu_count_ssh_only` | the fewest GPUs one rent may take, with `--jupyter` and without (SSH-only, the default); `lium up <node> -c` below it is refused before the prompt. `null`: no minimum known |

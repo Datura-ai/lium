@@ -21,7 +21,7 @@ import warnings
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from importlib import import_module
@@ -84,6 +84,7 @@ from .models import (
     PodInfo,
     RentResult,
     RestoreLog,
+    SPOT_OFFER_SUFFIX,
     SSHKey,
     Template,
     VolumeInfo,
@@ -778,7 +779,7 @@ def _int_or_none(row: Dict[str, Any], key: str) -> Optional[int]:
 
 
 def _secure_available_gpu_count(row: Dict[str, Any]) -> Optional[int]:
-    """The node's free GPUs for a rent from this CLI (always Secure: it has no rent-as-Spot).
+    """The node's free GPUs for a Secure rent.
 
     A Secure node held by its own Spot-offer rentals (``spot_offer_only``) lists those GPUs as taken, but a Secure
     rent ends those rentals and takes them, so they are free to us. Same rule as lium.io's Secure tab.
@@ -1362,6 +1363,10 @@ class Lium:
                 and not isinstance(executor_dict.get("intro_price_per_gpu"), bool) else None
             ),
             intro_hours=_int_or_none(executor_dict, "intro_hours"),
+            spot_price_per_gpu=executor_dict.get("spot_price_per_gpu"),
+            spot_available_gpu_count=(
+                _int_or_none(executor_dict, "available_gpu_count") if executor_dict.get("spot_price_per_gpu") else None
+            ),
             provider_notes=(
                 [n for n in executor_dict["provider_notes"] if isinstance(n, str)]
                 if isinstance(executor_dict.get("provider_notes"), list) else None
@@ -1515,7 +1520,8 @@ class Lium:
         """Start a new pod on a specific node.
 
         Args:
-            executor_id: Target node ID string.
+            executor_id: Target node ID string. ``"<id>:spot"``, the id of :meth:`ExecutorInfo.spot_offer`, rents a
+                Secure node as Spot at its Spot price; the plain id rents it as Secure.
             name: Human-friendly pod name (defaults to ``"Your Pod"``).
             template_id: Template ID, or the name or HUID of one of your templates. Defaults to the node's
                 default template.
@@ -1671,6 +1677,9 @@ class Lium:
         executor_info = self.get_executor(executor_id)
         if not executor_info:
             raise ValueError(self.executor_not_found_message(executor_id))
+        rent_as_spot = executor_info.id.endswith(SPOT_OFFER_SUFFIX)
+        if rent_as_spot:
+            executor_info = replace(executor_info, id=executor_info.id.removesuffix(SPOT_OFFER_SUFFIX))
         # Same check as `lium up -c` (DAH-5146): the API refuses a partial count on a node listed
         # whole-host-only, so say so before anything is created or posted.
         # a rent without Jupyter holds one port fewer, so its own minimum applies (DAH-5806)
@@ -1729,6 +1738,8 @@ class Lium:
             payload["build_context_sha256"] = build_context_sha256
         if expected_intro_price_per_gpu_hour is not None:
             payload["expected_intro_price_per_gpu_hour"] = expected_intro_price_per_gpu_hour
+        if rent_as_spot:
+            payload["rent_as_spot"] = True
 
         # The rent call is not idempotent, so it is never retried blindly. A
         # timeout or a 5xx may have created the pod anyway; look for it before
@@ -3596,7 +3607,8 @@ class Lium:
         """Resolve a node by UUID or HUID against the same listing :meth:`ls` returns.
 
         Args:
-            executor: Node UUID, or the HUID ``lium ls`` prints for it (``cosmic-hawk-f2``).
+            executor: Node UUID, or the HUID ``lium ls`` prints for it (``cosmic-hawk-f2``). With ``:spot`` at the
+                end: the node's Spot offer (:meth:`ExecutorInfo.spot_offer`).
 
         Returns:
             Matching :class:`ExecutorInfo` or ``None`` if no listed node has that id.
@@ -3608,7 +3620,10 @@ class Lium:
                 first in API order would rent a different node than the one
                 ``lium ls`` showed, so the caller is asked for the UUID instead.
         """
-        matches = [e for e in self.ls() if executor in (e.id, e.huid)]
+        nodes = self.ls()
+        if executor.endswith(SPOT_OFFER_SUFFIX):
+            nodes = [offer for e in nodes if (offer := e.spot_offer())]
+        matches = [e for e in nodes if executor in (e.id, e.huid)]
         if len(matches) > 1:
             exact = [e for e in matches if e.id == executor]
             if len(exact) == 1:
@@ -3668,6 +3683,8 @@ class Lium:
                 has no quote route yet. A UUID is sent as given, with no listing read.
             ValueError: the HUID names more than one listed node.
         """
+        if executor.endswith(SPOT_OFFER_SUFFIX):
+            raise ValueError("No quote for a Secure node's Spot offer yet; `lium ls --tier spot` shows its price.")
         try:
             node_id = str(uuid.UUID(executor))
         except ValueError:
@@ -6308,7 +6325,7 @@ class Lium:
         resp = self._request(
             "GET",
             "/executors/deployment-estimate",
-            params={"executor_id": executor_id, "template_id": template_id},
+            params={"executor_id": executor_id.removesuffix(SPOT_OFFER_SUFFIX), "template_id": template_id},
         )
         return resp.json()
 

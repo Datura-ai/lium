@@ -57,3 +57,44 @@ def test_ls_shows_the_secure_gpus_of_a_node_its_own_spot_offer_rental_holds(monk
     assert result.exit_code == 0, result.output
     free = {row["id"]: row["available_gpu_count"] for row in json.loads(result.output)}
     assert free == {"held-node": 8, "flex-node": 0}
+
+
+def _offers_fleet() -> list[ExecutorInfo]:
+    rows = [
+        # its Spot offer, 6 GPUs free to Spot, 2 more held by a Spot rental a Secure rent would end
+        _executor_dict("offer", spot_price_per_gpu=2.0, available_gpu_count=6, spot_offer_only=True,
+                       spot_offer_gpu_count=2, intro_price_per_gpu=1.0, intro_hours=24),
+        _executor_dict("offer-taken", spot_price_per_gpu=2.0, available_gpu_count=0, spot_offer_only=True,
+                       spot_offer_gpu_count=8),
+        _executor_dict("secure-only", spot_price_per_gpu=None, available_gpu_count=8),
+        _executor_dict("spot-node", tier="spot", price_per_gpu=2.5, available_gpu_count=8),
+    ]
+    return [Lium(Config(api_key="test-key"))._dict_to_executor_info(row) for row in rows]
+
+
+def test_ls_tier_spot_lists_the_spot_offer_of_a_secure_node(monkeypatch):
+    result, _ = _run_ls(monkeypatch, _offers_fleet(), "--tier", "spot", "--format", "json")
+
+    rows = json.loads(result.output)
+    assert [(r["id"], r["tier"], r["price_per_gpu_hour"], r["available_gpu_count"]) for r in rows] == [
+        ("offer:spot", "spot", 2.0, 6), ("spot-node", "spot", 2.5, 8),
+    ]
+    assert rows[0]["huid"].endswith(":spot") and rows[0]["intro_price_per_gpu"] is None
+
+
+@pytest.mark.parametrize(("args", "ids"), [
+    (["--max-price", "2.2"], ["offer:spot"]),  # judged on the Spot price
+    (["--count", "8"], ["spot-node"]),  # the API counts the 2 held GPUs, which a Spot rent does not get
+])
+def test_ls_tier_spot_filters_the_offer_by_its_own_price_and_gpus(monkeypatch, args, ids):
+    result, _ = _run_ls(monkeypatch, _offers_fleet(), "--tier", "spot", *args, "--format", "json")
+
+    assert [row["id"] for row in json.loads(result.output)] == ids
+
+
+def test_ls_without_a_tier_keeps_the_secure_row_only(monkeypatch):
+    result, _ = _run_ls(monkeypatch, _offers_fleet(), "--format", "json")
+
+    assert {row["id"]: row["price_per_gpu_hour"] for row in json.loads(result.output)} == {
+        "offer": 3.25, "offer-taken": 3.25, "secure-only": 3.25, "spot-node": 2.5,
+    }
