@@ -70,5 +70,5 @@ def bk_restore_command(pod_id: str, backup_id: str, restore_path: Optional[str],
     ui.success(f"Restore started for {pod_name} at {restore_path}")
     ui.warning(
         f"Do not add, modify, or remove files in {restore_path} until the restore completes. "
-        f"To check progress, run\nlium bk restore-logs {pod.id}"
+        f"Check progress with: lium bk restore-logs {pod_name}"
     )

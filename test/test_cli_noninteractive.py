@@ -252,10 +252,11 @@ def test_config_set_of_a_secret_without_a_value_fails_instead_of_asking(monkeypa
 
 def test_missing_api_key_without_a_terminal_names_the_env_var(monkeypatch):
     """The browser login used to open a browser nobody sees and poll for 30 s."""
+    from lium.cli import settings
     from lium.cli.init import actions as init_actions
 
     _terminal(monkeypatch, attached=False)
-    monkeypatch.setattr("lium.sdk.Config.load", lambda **_: SimpleNamespace(api_key=""))
+    monkeypatch.setattr(settings.config, "get", lambda key, default=None: None)
     monkeypatch.setattr(
         init_actions.SetupApiKeyAction, "execute",
         lambda self, ctx: pytest.fail("browser login started"),

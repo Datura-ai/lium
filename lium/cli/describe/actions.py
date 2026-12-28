@@ -18,9 +18,7 @@ def resolve_pod(lium: Lium, target: str, show_progress: bool) -> PodInfo | None:
     with loading_status("Loading pod", "") if show_progress else contextlib.nullcontext():
         pods = lium.ps()
 
-    return next((p for p in pods if p.id == target), None) or next(
-        (p for p in pods if target in (p.huid, p.name)), None
-    )
+    return next((p for p in pods if target in (p.id, p.huid, p.name)), None)
 
 
 def pod_history(lium: Lium, target: str) -> list[dict]:

@@ -283,9 +283,8 @@ def _run(monkeypatch, module, pods, args, fake=None, **kwargs):
     fake = fake or _FakeLium
     fake.pods = pods
     monkeypatch.setattr(module, "Lium", fake)
-    for setup in ("ensure_config", "ensure_api_key"):
-        if hasattr(module, setup):
-            monkeypatch.setattr(module, setup, lambda: None)
+    if hasattr(module, "ensure_config"):
+        monkeypatch.setattr(module, "ensure_config", lambda: None)
     return CliRunner().invoke(cli, args, **kwargs)
 
 
@@ -399,16 +398,6 @@ def test_rm_name_only_does_not_read_numbers_as_indexes(config_dir, monkeypatch):
 
     assert result.exit_code == EXIT_POD_NOT_FOUND, result.output
     assert removed == []
-
-
-def test_rm_removes_a_pod_whose_name_looks_like_a_uuid(config_dir, monkeypatch):
-    """A job that names its pod by a run UUID and removes it by that name must not leave it billing."""
-    named = _pod("eager-wolf-aa", "123e4567-e89b-12d3-a456-426614174000")
-
-    result, removed = _run_rm(monkeypatch, [THEIRS, named], ["--name-only", named.name, "-y"])
-
-    assert result.exit_code == 0, result.output
-    assert removed == ["eager-wolf-aa"]
 
 
 def test_rm_by_huid_is_unaffected(config_dir, monkeypatch):

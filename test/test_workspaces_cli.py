@@ -3,7 +3,7 @@ DAH-2975 / DAH-2986 / DAH-3030 / DAH-3031).
 
 HTTP is answered from the recorded fixtures in test/fixtures/workspaces with `responses`, so the real SDK
 and CLI code paths run. The switch-off cases pin today's behaviour: a server whose GET /users/me has no
-`workspace` gets today's output, plus that one `GET /users/me` under `ps` / `ls` tables and before `up` / `rm` / `move`
+`workspace` gets today's output, plus that one `GET /users/me` under `ps` / `ls` tables and before `up` / `rm`
 (`--format json` paths make no extra request).
 """
 
@@ -307,14 +307,13 @@ def test_a_stored_default_the_key_does_not_act_in_is_a_warning_under_the_table(h
 
 
 @responses.activate
-def test_an_explicit_workspace_whose_saved_key_acts_elsewhere_stops_up_rm_and_move(home):
+def test_an_explicit_workspace_whose_saved_key_acts_elsewhere_stops_up_and_rm(home):
     write_config(
         home,
         "[api]\napi_key = sk_test_default\n[ssh]\nkey_path = /dev/null\n"
         f"[workspace.research]\nid = {RESEARCH}\napi_key = sk_test_stale\n",
     )
     me("users_me_personal")  # the saved key turns out to act in the personal workspace
-    me("users_me_personal")
     me("users_me_personal")
     responses.add(responses.GET, f"{API}/pods", json=fixture("pods_research"))
     responses.add(responses.GET, f"{API}/billing/statement", json=STATEMENT)
@@ -323,21 +322,19 @@ def test_an_explicit_workspace_whose_saved_key_acts_elsewhere_stops_up_rm_and_mo
 
     removed = run("--workspace", "research", "rm", "--all", "-y")
     rented = run("--workspace", "research", "up", "some-node-id", "-y", "--no-ssh")
-    moved = run("--workspace", "research", "move", "train", "--yes")
     listed = run("--workspace", "research", "ps")
     text = " ".join(listed.output.split())
 
     assert removed.exit_code == EXIT_CONFIGURATION_ERROR
     assert "Not acting in 'research'" in " ".join(removed.output.split())
     assert rented.exit_code == EXIT_CONFIGURATION_ERROR and "Not acting in 'research'" in " ".join(rented.output.split())
-    assert moved.exit_code == EXIT_CONFIGURATION_ERROR and "Not acting in 'research'" in " ".join(moved.output.split())
-    # rm, up and move read /users/me and nothing else (no pod list, no executor, no rent); ps lists, then reads it
-    assert _endpoints(responses.calls) == ["me", "me", "me", "pods", "statement", "me"]
+    # rm and up read /users/me and nothing else (no pod list, no executor, no rent); ps lists, then reads it
+    assert _endpoints(responses.calls) == ["me", "me", "pods", "statement", "me"]
     assert listed.exit_code == 0 and "the key saved for 'research' acts in Ana's workspace" in text  # a read: warned
 
 
 @responses.activate
-def test_an_explicit_workspace_that_cannot_be_verified_stops_up_rm_and_move(home):
+def test_an_explicit_workspace_that_cannot_be_verified_stops_up_and_rm(home):
     write_config(
         home,
         "[api]\napi_key = sk_test_default\n[ssh]\nkey_path = /dev/null\n"
@@ -348,13 +345,12 @@ def test_an_explicit_workspace_that_cannot_be_verified_stops_up_rm_and_move(home
 
     removed = run("--workspace", "research", "rm", "--all", "-y")
     rented = run("--workspace", "research", "up", "some-node-id", "-y", "--no-ssh")
-    moved = run("--workspace", "research", "move", "train", "--yes", "--json")
 
-    for result in (removed, rented, moved):
+    for result in (removed, rented):
         text = " ".join(result.output.split())
         assert result.exit_code == EXIT_CONFIGURATION_ERROR, result.output
         assert "Not acting in 'research'" in text and "could not be checked" in text
-    assert [c.request.url.rsplit("/", 1)[-1] for c in responses.calls] == ["me", "me", "me"]  # nothing rented, removed or moved
+    assert [c.request.url.rsplit("/", 1)[-1] for c in responses.calls] == ["me", "me"]  # nothing rented or removed
 
 
 @responses.activate

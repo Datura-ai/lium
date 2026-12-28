@@ -8,7 +8,6 @@ from lium.cli.utils import (
     EXIT_CONFIGURATION_ERROR,
     EXIT_GENERAL_ERROR,
     EXIT_POD_NOT_FOUND,
-    ensure_api_key,
     handle_errors,
 )
 from lium.sdk import Lium
@@ -27,7 +26,6 @@ def bk_restore_logs_command(pod_id: Optional[str], restore_id: Optional[str]):
     if not valid:
         raise CliFailure("invalid_arguments", error, EXIT_CONFIGURATION_ERROR)
 
-    ensure_api_key()
     lium = Lium()
 
     if restore_id:

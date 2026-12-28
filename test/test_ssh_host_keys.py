@@ -175,7 +175,7 @@ def test_describe_manifest_ssh_command_is_restart_safe_and_keeps_the_raw_one(hom
 def test_describe_prints_the_restart_safe_command_on_one_line(home, monkeypatch):
     pod = _pod()
     monkeypatch.setattr(describe_command, "Lium", lambda: SimpleNamespace(ps=lambda: [pod], pod=lambda pod_id: {}))
-    monkeypatch.setattr(describe_command, "ensure_api_key", lambda: None)
+    monkeypatch.setattr(describe_command, "ensure_config", lambda: None)
     monkeypatch.setattr(describe_command, "billed_totals", lambda lium, pods: {})
 
     result = CliRunner().invoke(cli, ["describe", "train"])

@@ -2,12 +2,11 @@
 
 import json
 import click
-import requests
 from rich.text import Text
 
 from lium.sdk import Lium
 from lium.cli import ui
-from lium.cli.utils import CliFailure, EXIT_POD_NOT_FOUND, ensure_api_key, handle_errors, resolve_output_format
+from lium.cli.utils import CliFailure, EXIT_POD_NOT_FOUND, ensure_config, handle_errors, resolve_output_format
 from lium.cli.ps.display import billed_totals
 from . import display
 from .actions import pod_detail, pod_history, resolve_pod
@@ -38,19 +37,15 @@ def describe_command(pod_id: str, json_output: bool, output_format: str):
     # is a script or an agent behind a pipe: it cannot answer a prompt, so a
     # missing key has to surface as the JSON error envelope Lium() raises.
     if not json_output:
-        ensure_api_key()
+        ensure_config()
 
     lium = Lium()
     pod = resolve_pod(lium, pod_id, show_progress=not json_output)
 
-    # A live pod named after an old UUID must not hide that pod's deletion history after a move.
-    try:
-        events = pod_history(lium, pod_id) if pod is None or pod.id != pod_id else []
-    except requests.RequestException:
-        if pod is None:
-            raise
-        events = []  # the listing already answered for the live pod
-    if events:
+    if pod is None:
+        events = pod_history(lium, pod_id)
+        if not events:
+            raise CliFailure("pod_not_found", f"Pod '{pod_id}' not found", EXIT_POD_NOT_FOUND)
         manifest = display.build_gone_manifest(pod_id, events)
         if json_output:
             click.echo(json.dumps(manifest, indent=2, ensure_ascii=False))
@@ -59,10 +54,6 @@ def describe_command(pod_id: str, json_output: bool, output_format: str):
         ui.print(display.build_events_table(manifest))
         return
 
-    if pod is None:
-        raise CliFailure(
-            "pod_not_found", f"Pod '{pod_id}' not found", EXIT_POD_NOT_FOUND
-        )
     manifest = display.build_manifest(pod, pod_detail(lium, pod.id), billed_totals(lium, [pod]))
 
     if json_output:

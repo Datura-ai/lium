@@ -96,9 +96,12 @@ def confirm(message: str, default: bool = False, *, hint: str = "re-run with --y
         )
     # The question is plain text: a pod name or an address with a `[` in it must show as typed, and `[/x]` must not
     # raise. The CliFailure paths above and below keep the raw message — the error renderer escapes it itself.
-    prompt_console = notice_console() if stderr else console
     try:
-        return Confirm.ask(escape(message), default=default, console=prompt_console)
+        if stderr:
+            return Confirm.ask(escape(message), default=default, console=notice_console())
+        # Asked on the themed console, not Rich's global one: under `--json` the
+        # console is on stderr and the question must not land in the JSON on stdout.
+        return Confirm.ask(escape(message), default=default, console=console)
     except EOFError:
         # The terminal went away mid-prompt. No answer is not a yes.
         raise CliFailure(
@@ -106,11 +109,6 @@ def confirm(message: str, default: bool = False, *, hint: str = "re-run with --y
             f"No answer to: {message} ({hint})",
             EXIT_CONFIGURATION_ERROR,
         )
-    finally:
-        # A captured stderr has no echo of Enter, and FORCE_COLOR makes it look like a terminal. Keep the next JSON
-        # error on its own line.
-        if prompt_console.stderr:
-            prompt_console.print()
 
 
 def prompt(message: str, default: Optional[str] = None, *, hint: Optional[str] = None) -> str:

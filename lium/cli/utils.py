@@ -180,8 +180,7 @@ def loading_status(message: str, success_message: str = ""):
     single failure read as two separate problems.
     """
     status = Status(f"{console.get_styled(message + '...', 'info')}", console=console)
-    if console.file.isatty():  # not is_terminal: FORCE_COLOR would put control codes before the JSON in a captured stderr
-        status.start()
+    status.start()
     try:
         yield status
         if success_message:
@@ -1191,8 +1190,6 @@ class TargetMatch:
     pod: PodInfo
     target: str
     via_index: bool = False
-    # TARGET is a pod's name and also a row number that could not be looked up: why the row was refused
-    stale_row: Optional[CliFailure] = None
 
 
 def _resolve_pod_index(
@@ -1247,9 +1244,7 @@ def _resolve_pod_index(
     return current
 
 
-def _exact_match(target: str, all_pods: List[PodInfo], literal: bool = False) -> Optional[PodInfo]:
-    if literal and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", target, re.IGNORECASE):
-        return next((pod for pod in all_pods if pod.id == target), None)
+def _exact_match(target: str, all_pods: List[PodInfo]) -> Optional[PodInfo]:
     return next((pod for pod in all_pods if target in (pod.id, pod.name, pod.huid)), None)
 
 
@@ -1259,19 +1254,16 @@ def resolve_targets(
     *,
     allow_index: Optional[bool] = None,
     now: Optional[datetime] = None,
-    literal: bool = False,
 ) -> List[TargetMatch]:
     """Resolve a comma-separated TARGETS spec against the live pod list.
 
     Each target is a pod id, name, huid, or — when indexes are allowed and the
     last `lium ps` in this shell still applies — a row number of that listing.
-    With ``literal`` the whole text is one target: a comma or ``all`` is part of a name, and a UUID matches only the
-    pod ID, even if another pod has that UUID as its name.
     ``allow_index`` defaults to the ``LIUM_NO_POD_INDEX`` environment setting.
     A number that cannot be honoured as an index is still accepted when it is
     literally a pod's name, id or huid; otherwise it is refused.
     """
-    if targets.lower() == "all" and not literal:
+    if targets.lower() == "all":
         return [TargetMatch(pod, "all") for pod in all_pods]
 
     if allow_index is None:
@@ -1280,25 +1272,26 @@ def resolve_targets(
     snapshot = get_pod_selection() if allow_index else None
 
     matches: List[TargetMatch] = []
-    for target in [targets] if literal else map(str.strip, targets.split(",")):
+    for target in targets.split(","):
+        target = target.strip()
         if not target:
             continue
 
         if allow_index:
             try:
                 pod = _resolve_pod_index(target, all_pods, snapshot, now)
-            except CliFailure as e:
+            except CliFailure:
                 # "42" with no usable listing may still be the pod literally named 42.
-                pod = _exact_match(target, all_pods, literal)
+                pod = _exact_match(target, all_pods)
                 if pod is None:
                     raise
-                matches.append(TargetMatch(pod, target, stale_row=e))
+                matches.append(TargetMatch(pod, target))
                 continue
             if pod is not None:
                 matches.append(TargetMatch(pod, target, via_index=True))
                 continue
 
-        pod = _exact_match(target, all_pods, literal)
+        pod = _exact_match(target, all_pods)
         if pod is not None:
             matches.append(TargetMatch(pod, target))
 
@@ -1313,31 +1306,34 @@ def parse_targets(targets: str, all_pods: List[PodInfo], *, allow_index: Optiona
 def one_pod(target: str, all_pods: List[PodInfo], command: str, literal: bool = False) -> PodInfo:
     """The one pod TARGET names for a command that acts on a single pod.
 
+    With ``literal`` the whole text is one target: a comma or ``all`` is part of a name, and a UUID matches only the
+    pod ID, even if another pod has that UUID as its name.
     A full ID wins over a name; a name or huid that several pods share is refused. A number that is a pod's name is
     refused when it is another pod's row, and when no usable ``lium ps`` listing says whether it is.
     """
     if literal:
         try:
-            target = str(UUID(target))  # an ID without dashes or in capitals is that ID too, never another pod's name
+            pod_id = str(UUID(target))  # an ID without dashes or in capitals is that ID too, never another pod's name
         except ValueError:
-            pass
-    matches = resolve_targets(target, all_pods, literal=literal) if all_pods else []
-    if not matches:
+            pod_id = None
+        selected = [p for p in all_pods if p.id == (pod_id or target)]
+        if target and not pod_id and not selected:
+            row = None
+            if pod_indexes_allowed():
+                row = _resolve_pod_index(target, all_pods, get_pod_selection(), datetime.now(timezone.utc))
+            selected = [p for p in all_pods if target in (p.name, p.huid) or p is row]
+    else:
+        selected = parse_targets(target, all_pods) if all_pods else []
+    if not selected:
         raise CliFailure("pod_not_found", f"No pods match targets: {target}", EXIT_POD_NOT_FOUND)
-    if len(matches) > 1:
-        raise CliFailure("invalid_arguments", f"{command} takes one pod", EXIT_CONFIGURATION_ERROR)
-    (match,) = matches
-    if match.stale_row:
-        raise match.stale_row
-    same = [p for p in all_pods if p.id == match.target] or [
-        p for p in all_pods if match.target in (p.name, p.huid) or (match.via_index and p is match.pod)
-    ]
-    if len(same) > 1:
+    if len(selected) > 1:
+        if not literal:
+            raise CliFailure("invalid_arguments", f"{command} takes one pod", EXIT_CONFIGURATION_ERROR)
         raise CliFailure(
-            "invalid_arguments", f"'{match.target}' names {len(same)} pods: {', '.join(p.id for p in same)}",
+            "invalid_arguments", f"'{target}' names {len(selected)} pods: {', '.join(p.id for p in selected)}",
             EXIT_CONFIGURATION_ERROR, hint="Pass the full ID of the one you want",
         )
-    return (same or [match.pod])[0]  # none for "all" on an account with one pod
+    return selected[0]
 
 
 def wait_for_pod_ready(
@@ -1391,10 +1387,11 @@ def get_pytorch_template_id() -> Optional[str]:
     return newest_template.id
 
 
-def ensure_api_key(sdk_config: Optional[Config] = None):
-    from .init.actions import SetupApiKeyAction
+def ensure_config():
+    from .init.actions import SetupApiKeyAction, SetupSshKeyAction
+    from lium.cli.settings import config
 
-    if not (sdk_config or Config.load(require_key=False)).api_key:
+    if not config.get('api.api_key'):
         if not is_interactive():
             # The browser login needs a person at the keyboard. Without one it
             # would open a browser nobody sees and poll for half a minute
@@ -1414,12 +1411,6 @@ def ensure_api_key(sdk_config: Optional[Config] = None):
         if not result.ok:
             raise CliFailure("api_key_setup_failed", result.error, EXIT_CONFIGURATION_ERROR)
 
-
-def ensure_config(sdk_config: Optional[Config] = None):
-    from .init.actions import SetupSshKeyAction
-    from lium.cli.settings import config
-
-    ensure_api_key(sdk_config)
     if not config.get('ssh.key_path'):
         # Setup SSH key
         action = SetupSshKeyAction()

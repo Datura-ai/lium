@@ -303,8 +303,6 @@ class RentPodAction:
             price_per_hour, gpu_count = result.price_per_hour, result.gpu_count
             backup_notice = result.backup_notice
         else:
-            if getattr(executor, "price_per_gpu", None):
-                rental["expected_price_per_gpu_hour"] = executor.price_per_gpu
             intro = ctx.get("expected_intro_price_per_gpu_hour")
             if intro is not None:
                 rental["expected_intro_price_per_gpu_hour"] = intro

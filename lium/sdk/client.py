@@ -158,13 +158,6 @@ MOVE_CHANGED_HINTS = {
 # "retry", "rent again": the API words most refusals of a move for a rent
 _REPEAT = r"(?:retry(?:ing)?|(?:rent|try|move)(?: it)? again)\b"
 _THEN_REPEAT = re.compile(rf",? (?:then|and|before) {_REPEAT}[^.;(]*(?<!\s)", re.IGNORECASE)
-# Older move endpoints describe an unresolved 409 only in the message or hint.
-UNFINISHED_MOVE_TEXTS = (
-    "already in progress, or its outcome is unknown",
-    "this pod's delete is still running",
-    "ssh key change on this pod is in progress",  # a move holds the same lock
-    "delete the new pod",  # its removal failed; both pods have the same name, so this advice can hit the old one
-)
 # The rent answer's backup_notice repeated as a header (same text as the body field)
 BACKUP_NOTICE_HEADER = "X-Lium-Backup-Notice"
 # `request_same_origin` in `.utils` follows redirects for the credential-bearing HTTP paths of this package — renter SDK,
@@ -852,18 +845,10 @@ def _without_repeat_advice(text: str) -> str:
 
 def _reword_move_refusal(error: LiumError) -> None:
     """Take "retry" and "rent again" out of a refused move: a second ``--yes`` accepts a price and backup unseen."""
-    hint = error.hint or error.data.get("hint") or ""
-    advised = re.search(rf"\b{_REPEAT}", f"{error} {hint}", re.IGNORECASE)
-    if advised and "price changed" in str(error).lower():  # older servers send only the code of the status
-        error.code = "price_changed"
     code = "rate_limited" if isinstance(error, LiumRateLimitError) else error.code
-    if code in MOVE_CHANGED_HINTS:
-        error.hint = MOVE_CHANGED_HINTS[code]
-    elif advised:
-        hint = _without_repeat_advice(hint).rstrip(".")  # it can name what to fix first: the balance, the image
-        error.hint = (f"{hint}. " if hint else "") + MOVE_CHANGED_HINTS["price_changed"]
-    else:
+    if code not in MOVE_CHANGED_HINTS:
         return
+    error.hint = MOVE_CHANGED_HINTS[code]
     error.data.pop("hint", None)
     error.args = (_without_repeat_advice(str(error)) or "The move was refused",)
     if isinstance(error.data.get("message"), str):
@@ -1560,7 +1545,6 @@ class Lium:
         termination_hours: Optional[int] = None,
         enable_backups: bool = True,
         enable_jupyter: bool = False,
-        expected_price_per_gpu_hour: Optional[float] = None,
         expected_intro_price_per_gpu_hour: Optional[float] = None,
     ) -> Union[Dict[str, Any], PodInfo]:
         """Start a new pod on a specific node.
@@ -1636,8 +1620,6 @@ class Lium:
                 account has a paid deposit or existing backup storage. Without either, the pod is
                 still rented but gets no backup, and the result's ``backup_notice`` says so: check
                 it. ``False`` turns the backup off for this pod.
-            expected_price_per_gpu_hour: The quoted rate per GPU-hour. For a Spot offer this defaults
-                to the rate listed when this call looks up the node.
             expected_intro_price_per_gpu_hour: The node's intro price per GPU-hour
                 (:attr:`ExecutorInfo.intro_price_per_gpu`) shown to the renter. The quote is checked
                 only on the billing account's first rental of that node (rentals by the account that
@@ -1673,7 +1655,6 @@ class Lium:
             termination_hours=termination_hours,
             enable_backups=enable_backups,
             enable_jupyter=enable_jupyter,
-            expected_price_per_gpu_hour=expected_price_per_gpu_hour,
             expected_intro_price_per_gpu_hour=expected_intro_price_per_gpu_hour,
         )
         if not wait:
@@ -1713,7 +1694,6 @@ class Lium:
         build_context_sha256: Optional[str] = None,
         enable_backups: bool = True,
         enable_jupyter: bool = False,
-        expected_price_per_gpu_hour: Optional[float] = None,
         expected_intro_price_per_gpu_hour: Optional[float] = None,
     ) -> Dict[str, Any]:
         """The rent call itself. :meth:`up` adds the optional wait on top."""
@@ -1790,10 +1770,6 @@ class Lium:
             payload["expected_intro_price_per_gpu_hour"] = expected_intro_price_per_gpu_hour
         if rent_as_spot:
             payload["rent_as_spot"] = True
-            if expected_price_per_gpu_hour is None:
-                expected_price_per_gpu_hour = executor_info.price_per_gpu
-        if expected_price_per_gpu_hour is not None:
-            payload["expected_price_per_gpu_hour"] = expected_price_per_gpu_hour
 
         # The rent call is not idempotent, so it is never retried blindly. A
         # timeout or a 5xx may have created the pod anyway; look for it before
@@ -3088,7 +3064,6 @@ class Lium:
         *,
         expected_price_per_gpu_hour: Optional[float] = None,
         expected_backup_id: Optional[str] = UNSET,
-        move_on_failed_start: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Move a pod from a dead machine to another one with the same GPUs.
 
@@ -3115,8 +3090,6 @@ class Lium:
             expected_backup_id: Pass the ``backup_id`` from :meth:`move_targets`, including ``None`` for an empty
                 preview. If it changed by the time this call checks, the move is refused (``backup_gone``).
                 Omit this argument to use the latest backup at the start of this call.
-            move_on_failed_start: If startup fails, try another matching machine, possibly in another country; never
-                with a backup to restore or an attached volume. Default: only when you name no machine.
 
         Returns:
             The new pod as :meth:`up` returns it. It is still starting: pass it to :meth:`wait_ready`.
@@ -3147,7 +3120,7 @@ class Lium:
             "expected_price_per_gpu_hour": price,
             "allow_empty": allow_empty,
             "backup_id": backup_id,
-            "move_on_failed_start": executor_id is None if move_on_failed_start is None else move_on_failed_start,
+            "move_on_failed_start": False,
         }
         try:
             # Rent and deletion can take longer than 30 s. Only v2 honors the backup and machine choices,
@@ -3173,24 +3146,13 @@ class Lium:
                     "the answer does not confirm a new pod",
                     request_id=reply.headers.get("X-Request-Id"),
                 )
-        except LiumNotFoundError as e:
-            if not str(e).endswith(": Not Found"):  # the pod, the machine or the template is gone, not the route
-                _reword_move_refusal(e)
-                raise
-            raise self._move_unavailable() from e
         except (requests.RequestException, LiumError, KeyboardInterrupt) as e:
             # rental() skips removal for IDs in _failed_moves even if the caller catches this error.
             reason = f"{type(e).__name__}: {e}"
             if isinstance(e, KeyboardInterrupt):
                 reason = "interrupted"
             elif isinstance(e, LiumError) and not isinstance(e, LiumServerError):
-                # Older servers put structured refusals in detail, which the SDK exposes as data.
-                if not e.code and isinstance(e.data.get("code"), str):
-                    e.code = e.data["code"]
-                legacy_text = f"{e} {e.hint or ''} {e.data.get('hint') or ''}".lower()
-                if e.code in MOVE_CHANGED_HINTS or e.code != "rent_outcome_unknown" and not any(
-                    text in legacy_text for text in UNFINISHED_MOVE_TEXTS
-                ):
+                if e.code != "rent_outcome_unknown":
                     _reword_move_refusal(e)
                     raise
                 reason = "a move may still be in progress"
@@ -3207,17 +3169,17 @@ class Lium:
                 message, executor_id=target["executor_id"], code="rent_outcome_unknown", hint=hint,
                 request_id=request_id,
             ) from e
-        moved_to = created.get("executor_id")
-        if moved_to and moved_to != target["executor_id"]:  # the API answers a second move with the first one's pod
-            raise LiumError(
-                f"Pod {pod.id} had already been moved: its new pod {created['id']} is on machine {moved_to}, "
-                f"not on {target['executor_id']}. Nothing was rented for this move",
-                code="already_moved", data={"id": created["id"], "executor_id": moved_to},
-                hint="Keep the new pod and do not move again. 'lium ps' shows its machine and price",
-                request_id=reply.headers.get("X-Request-Id"),
-            )
-        self._failed_moves.discard(pod.id)
         try:
+            moved_to = created.get("executor_id")
+            if moved_to and moved_to != target["executor_id"]:  # the API answers a second move with the first one's pod
+                raise LiumError(
+                    f"Pod {pod.id} had already been moved: its new pod {created['id']} is on machine {moved_to}, "
+                    f"not on {target['executor_id']}. Nothing was rented for this move",
+                    code="already_moved", data={"id": created["id"], "executor_id": moved_to},
+                    hint="Keep the new pod and do not move again. 'lium ps' shows its machine and price",
+                    request_id=reply.headers.get("X-Request-Id"),
+                )
+            self._failed_moves.discard(pod.id)
             self._release_ssh(pod)  # waits up to 10 s for ssh; the old pod can still answer, so its host key stays pinned
             return {
                 "id": created["id"],

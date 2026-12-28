@@ -2,6 +2,7 @@
 
 import json
 import sys
+from contextlib import nullcontext
 from typing import Optional
 
 import click
@@ -12,7 +13,6 @@ from lium.cli.utils import (
     EXIT_API_ERROR,
     EXIT_CONFIGURATION_ERROR,
     EXIT_GENERAL_ERROR,
-    ensure_api_key,
     format_date,
     handle_errors,
     json_output_requested,
@@ -30,7 +30,7 @@ from lium.sdk.utils import generate_huid
 @click.option(
     "--to", "node", metavar="NODE",
     help="Use only this node (ID or HUID) among the 10 cheapest free nodes with the same GPUs. "
-    "By default, Lium tries the cheapest and may switch countries if startup fails.",
+    "By default, Lium picks the cheapest.",
 )
 @click.option("--empty", is_flag=True, help="Allow a move without a backup. Files outside attached volumes are lost.")
 @click.option(
@@ -60,12 +60,10 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
       lium move my-pod --to cosmic-hawk-f2
       lium move 11111111-1111-4111-8111-111111111111 --yes --json
     """
-    if not json_output:
-        ensure_api_key()
     lium = Lium()
     show_workspace(lium, acting=True, on_stderr=json_output)
     try:
-        pods = ui.load("Loading pods", lambda: lium.ps())
+        pods = lium.ps()
     except (LiumRateLimitError, LiumServerError) as e:
         e.hint = MOVE_CHANGED_HINTS["rate_limited"]  # not "retry": with --yes that accepts a price and backup unseen
         raise
@@ -76,10 +74,9 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             "invalid_arguments", f"With --yes, lium move takes only a full pod ID, not '{target}'. Nothing was moved.",
             EXIT_CONFIGURATION_ERROR, hint="'lium ps --json' shows the ID. Without --yes the question names the pod",
         )
-    options = ui.load("Looking for machines", lambda: lium.move_targets(pod))
+    options = lium.move_targets(pod)
     machine = lium.pick_move_target(options["targets"], node)
     backup = options["backup_completed_at"]
-    move_on_failed_start = node is None
 
     paused = ", billing paused now" if pod.billing_paused else ""
     old_price = f" (this pod: ${pod.executor.price_per_hour:.2f}/h{paused})" if pod.executor else ""
@@ -90,9 +87,6 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         f"Price: ${machine['hourly_price']:.2f}/h{old_price}. "
         "The move accepts a price increase of up to $0.01 per GPU-hour."
     )
-    if move_on_failed_start and not backup:  # Lium tries no other machine for a pod that restores a backup
-        ui.warning("If the pod has no attached volume and fails to start, Lium may try another machine, possibly in another country. "
-                   f"To use only this machine, pass --to {machine['executor_id']}")
     if backup:
         ui.info(
             f"Backup completed {format_date(backup)}. Local files outside the backup and later changes are lost."
@@ -122,7 +116,12 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         hint = (
             f"to move without a prompt, pass the full pod ID ({pod.id}) and --yes" + ("" if backup else " --empty")
         )
-        if not ui.confirm(question, hint=hint, stderr=json_output):
+        try:
+            confirmed = ui.confirm(question, hint=hint, stderr=json_output)
+        finally:
+            if json_output:
+                click.echo(err=True)  # keep the next JSON error on its own line
+        if not confirmed:
             if json_output:
                 raise CliFailure("cancelled", "Nothing moved: the question was answered with no", EXIT_GENERAL_ERROR)
             ui.warning("Nothing moved")
@@ -130,11 +129,10 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
 
     new = None
     try:
-        with ui.loading(f"Moving {pod.huid}"):
+        with ui.loading(f"Moving {pod.huid}") if not json_output else nullcontext():
             new = lium.move(
                 pod, machine["executor_id"], allow_empty=empty or not backup,
                 expected_price_per_gpu_hour=machine["price_per_gpu"], expected_backup_id=options["backup_id"],
-                move_on_failed_start=move_on_failed_start,
             )
         if json_output:
             result = json.dumps(new, sort_keys=True)

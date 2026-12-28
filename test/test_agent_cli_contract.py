@@ -465,7 +465,7 @@ def _run_ps_raising(monkeypatch, error: Exception):
             raise error
 
     monkeypatch.setattr(ps_module, "Lium", _RaisingLium)
-    monkeypatch.setattr(ps_module, "ensure_api_key", lambda: None)
+    monkeypatch.setattr(ps_module, "ensure_config", lambda: None)
     return CliRunner().invoke(cli, ["ps"])
 
 
@@ -487,7 +487,7 @@ def test_other_api_failures_exit_with_the_api_code(monkeypatch):
 def test_ps_named_target_that_matches_nothing_fails(monkeypatch, extra_args):
     """Asking for one pod by name and getting none is a miss in every format."""
     monkeypatch.setattr(ps_module, "Lium", _FakeLium)
-    monkeypatch.setattr(ps_module, "ensure_api_key", lambda: None)
+    monkeypatch.setattr(ps_module, "ensure_config", lambda: None)
 
     result = CliRunner().invoke(cli, ["ps", "no-such-pod-zz", *extra_args])
 
@@ -792,9 +792,10 @@ def test_config_get_of_a_missing_key_fails(monkeypatch):
 
 def test_config_setup_failure_stops_the_command(monkeypatch):
     """ensure_config() gates ~15 commands — a failed setup must not read as ready."""
+    from lium.cli import settings
     from lium.cli.init import actions as init_actions
 
-    monkeypatch.setattr("lium.sdk.Config.load", lambda **_: SimpleNamespace(api_key=""))
+    monkeypatch.setattr(settings.config, "get", lambda key, default=None: None)
 
     class _FailingSetup:
         def execute(self, ctx):
@@ -826,9 +827,9 @@ def test_missing_api_key_points_a_new_user_at_signup(monkeypatch):
 
 def test_missing_api_key_in_a_pipe_points_a_new_user_at_signup(monkeypatch):
     """ensure_config()'s non-interactive no_api_key carries its own hint; it must name signup too."""
-    from lium.cli import utils as utils_module
+    from lium.cli import settings, utils as utils_module
 
-    monkeypatch.setattr("lium.sdk.Config.load", lambda **_: SimpleNamespace(api_key=""))
+    monkeypatch.setattr(settings.config, "get", lambda key, default=None: None)
     monkeypatch.setattr(utils_module, "is_interactive", lambda: False)
 
     result = CliRunner().invoke(cli, ["ps", "--format", "json"])
@@ -848,7 +849,7 @@ def test_ps_empty_account_is_not_a_failure(monkeypatch):
             return []
 
     monkeypatch.setattr(ps_module, "Lium", _EmptyLium)
-    monkeypatch.setattr(ps_module, "ensure_api_key", lambda: None)
+    monkeypatch.setattr(ps_module, "ensure_config", lambda: None)
 
     result = CliRunner().invoke(cli, ["ps"])
 
