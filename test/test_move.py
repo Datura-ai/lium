@@ -1,5 +1,6 @@
 """`lium move` / `Lium.move`: a pod from a dead machine goes to another one with the same GPUs (DAH-8958)."""
 
+import copy
 import json
 from contextlib import contextmanager
 
@@ -63,6 +64,9 @@ def api(monkeypatch, tmp_path):
             answer = state.answers[len(state.sent) - 1]
             if isinstance(answer, BaseException):
                 raise answer
+            if answer._body is NEW:  # a fresh move answers with the machine it was asked for
+                answer = copy.copy(answer)
+                answer._body = {**NEW, "executor_id": kwargs["json"]["executor_id"]}
             return answer
         if url.endswith("/users/me"):
             return _Resp({})  # a server without workspaces
