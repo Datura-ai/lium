@@ -294,15 +294,29 @@ def test_cli_moves_nothing_when_the_backup_changes_during_confirmation(
     assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "backup_gone" and not api.sent
 
 
-def test_cli_moves_nothing_on_an_api_that_does_not_name_the_backup(api, monkeypatch):
-    monkeypatch.setattr(client_module.requests, "request", lambda method, url, **kwargs: _Resp(
-        {"targets": TARGETS, "backup_completed_at": api.backup} if url.endswith("/move-targets")
-        else {} if url.endswith("/users/me") else api.pods
-    ))
+def test_missing_backup_id_stops_sdk_and_cli_before_the_move(api, monkeypatch):
+    request = client_module.requests.request
+
+    def legacy(method, url, **kwargs):
+        if url.endswith("/move-targets"):
+            return _Resp({"targets": TARGETS, "backup_completed_at": api.backup})
+        return request(method, url, **kwargs)
+
+    monkeypatch.setattr(client_module.requests, "request", legacy)
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    for call in (lium.move_targets, lium.move):
+        with pytest.raises(LiumError) as refused:
+            call(pod)
+        assert refused.value.code == "move_unavailable"
+
     result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert error["code"] == "move_unavailable" and error["exit_code"] == EXIT_API_ERROR
-    assert "does not support moves" in error["message"] and error["hint"].startswith("Move it on its page")
+    assert "does not support moves" in error["message"] and error["hint"].startswith(
+        "Move it on its page"
+    )
+    assert not api.sent
 
 
 def test_ctrl_c_during_a_move_ends_a_loop_that_catches_lium_errors(api):
