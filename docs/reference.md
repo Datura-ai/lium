@@ -73,7 +73,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 ### Schedule Commands
 
 - `lium schedules list` - List scheduled terminations
-- `lium schedules rm <POD>` - Cancel scheduled termination
+- `lium schedules rm <INDEX>` - Cancel scheduled termination, by its number in `lium schedules list`
 
 ### Workspace Commands
 
@@ -309,7 +309,7 @@ lium bk rm my-pod
 
 # Manage schedules
 lium schedules list
-lium schedules rm my-pod
+lium schedules rm 1
 
 # Configuration management
 lium config show
