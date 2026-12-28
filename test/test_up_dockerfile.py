@@ -79,6 +79,28 @@ def test_a_failed_template_lookup_refuses_to_rent_rather_than_drop_encryption(mo
     assert not captured  # nothing was rented
 
 
+@pytest.mark.parametrize(("entry", "server_side"), [("up", False), ("rent", False), ("rent", True)])
+def test_a_template_name_is_rented_by_its_id(monkeypatch, entry, server_side):
+    """`lium up --gpu X --template_id axolotl` sent the name, and the API refused it with a 422."""
+    template_id = "11111111-1111-4111-8111-111111111111"
+    client = Lium(Config(api_key="test"))
+    captured: dict = {}
+    looked_up = []
+    _stub_up(monkeypatch, client, captured)
+    monkeypatch.setattr(client, "get_template", lambda selector: looked_up.append(selector) or SimpleNamespace(id=template_id))
+    monkeypatch.setattr(client, "supports", lambda feature: server_side)
+    monkeypatch.setattr(client, "_server_rent_result", lambda *a: SimpleNamespace(pod=None))
+    monkeypatch.setattr(client, "_pod_ids_before_rent", frozenset)
+    monkeypatch.setattr(client, "_rent_client_side", lambda spec, rental, dry_run: captured.update(payload=rental))
+    target = {"executor_id": "exec-1"} if entry == "up" else {"gpu_type": "H100"}
+
+    for selector in ("axolotl", template_id):
+        getattr(client, entry)(**target, template_id=selector, ssh_keys=["ssh-ed25519 AAA"], enable_volume_encryption=True)
+        assert captured.pop("payload")["template_id"] == template_id
+
+    assert looked_up == ["axolotl"]  # an ID costs no lookup
+
+
 def test_up_with_dockerfile_does_not_request_encryption(monkeypatch):
     client = Lium(Config(api_key="test"))
     captured: dict = {}

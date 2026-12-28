@@ -21,7 +21,7 @@ import warnings
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from importlib import import_module
@@ -85,6 +85,7 @@ from .models import (
     PodInfo,
     RentResult,
     RestoreLog,
+    SPOT_OFFER_SUFFIX,
     SSHKey,
     Template,
     VolumeInfo,
@@ -796,7 +797,7 @@ def _int_or_none(row: Dict[str, Any], key: str) -> Optional[int]:
 
 
 def _secure_available_gpu_count(row: Dict[str, Any]) -> Optional[int]:
-    """The node's free GPUs for a rent from this CLI (always Secure: it has no rent-as-Spot).
+    """The node's free GPUs for a Secure rent.
 
     A Secure node held by its own Spot-offer rentals (``spot_offer_only``) lists those GPUs as taken, but a Secure
     rent ends those rentals and takes them, so they are free to us. Same rule as lium.io's Secure tab.
@@ -1406,6 +1407,10 @@ class Lium:
                 and not isinstance(executor_dict.get("intro_price_per_gpu"), bool) else None
             ),
             intro_hours=_int_or_none(executor_dict, "intro_hours"),
+            spot_price_per_gpu=executor_dict.get("spot_price_per_gpu"),
+            spot_available_gpu_count=(
+                _int_or_none(executor_dict, "available_gpu_count") if executor_dict.get("spot_price_per_gpu") else None
+            ),
             provider_notes=(
                 [n for n in executor_dict["provider_notes"] if isinstance(n, str)]
                 if isinstance(executor_dict.get("provider_notes"), list) else None
@@ -1559,9 +1564,11 @@ class Lium:
         """Start a new pod on a specific node.
 
         Args:
-            executor_id: Target node ID string.
+            executor_id: Target node ID string. ``"<id>:spot"``, the id of :meth:`ExecutorInfo.spot_offer`, rents a
+                Secure node as Spot at its Spot price; the plain id rents it as Secure.
             name: Human-friendly pod name (defaults to ``"Your Pod"``).
-            template_id: Template ID. Defaults to the node's default template.
+            template_id: Template ID, or the name or HUID of one of your templates. Defaults to the node's
+                default template.
                 Mutually exclusive with ``image`` and ``dockerfile_content``.
             image: Docker image to run, passed to the backend whole
                 (``"repo/name:tag"``, ``"registry:5000/team/img"``,
@@ -1714,6 +1721,9 @@ class Lium:
         executor_info = self.get_executor(executor_id)
         if not executor_info:
             raise ValueError(self.executor_not_found_message(executor_id))
+        rent_as_spot = executor_info.id.endswith(SPOT_OFFER_SUFFIX)
+        if rent_as_spot:
+            executor_info = replace(executor_info, id=executor_info.id.removesuffix(SPOT_OFFER_SUFFIX))
         # Same check as `lium up -c` (DAH-5146): the API refuses a partial count on a node listed
         # whole-host-only, so say so before anything is created or posted.
         # a rent without Jupyter holds one port fewer, so its own minimum applies (DAH-5806)
@@ -1728,6 +1738,7 @@ class Lium:
         if not ssh_material:
             raise ValueError("No SSH keys found")
 
+        template_id = self._resolve_template_id(template_id)
         if image is not None:
             template_id = self.create_template(
                 name=f"ephemeral-{hashlib.md5(image.encode()).hexdigest()[:8]}",
@@ -1771,6 +1782,8 @@ class Lium:
             payload["build_context_sha256"] = build_context_sha256
         if expected_intro_price_per_gpu_hour is not None:
             payload["expected_intro_price_per_gpu_hour"] = expected_intro_price_per_gpu_hour
+        if rent_as_spot:
+            payload["rent_as_spot"] = True
 
         # The rent call is not idempotent, so it is never retried blindly. A
         # timeout or a 5xx may have created the pod anyway; look for it before
@@ -2289,7 +2302,8 @@ class Lium:
             gpu_count: GPUs to rent (default 1). Server-side this also admits a split of a
                 larger node when its provider allows one; client-side it is the node's size.
             name: Pod name.
-            template_id: Template to run. Omitted: the node's recommended image.
+            template_id: Template to run: its ID, or the name or HUID of one of your templates.
+                Omitted: the node's recommended image.
                 Mutually exclusive with ``dockerfile_content``.
             dockerfile_content: Build the image from this Dockerfile instead (see :meth:`up`).
             build_context_sha256: The build context of ``dockerfile_content`` (see :meth:`up`).
@@ -2357,6 +2371,7 @@ class Lium:
             "interconnect": interconnect,
         }
         spec = {key: value for key, value in spec.items() if value is not None}
+        template_id = self._resolve_template_id(template_id)
         if enable_volume_encryption is None and (template_id is not None or dockerfile_content is not None):
             enable_volume_encryption = self._template_offers_volume_encryption(template_id)
         # with no template, None stays: _rent_on_server defaults it, up() reads the default template
@@ -3740,6 +3755,22 @@ class Lium:
             return max(runnable, key=lambda t: (cuda_of(t), torch_of(t)))
         return min(official, key=lambda t: (cuda_of(t), tuple(-v for v in torch_of(t))))
 
+    def _resolve_template_id(self, template_id: Optional[str]) -> Optional[str]:
+        """A rent takes only a template's UUID: a name or HUID is looked up as :meth:`get_template` does."""
+        if template_id is None:
+            return None
+        try:
+            uuid.UUID(str(template_id))
+            return template_id
+        except ValueError:
+            template = self.get_template(template_id)
+        if template is None:
+            raise LiumNotFoundError(
+                f"Could not look up template {template_id!r}: none of your templates has that name. "
+                "A public template is chosen by its ID ('lium templates' lists them)."
+            )
+        return template.id
+
     def _template_offers_volume_encryption(
         self, template_id: Optional[str], template: Optional[Template] = None
     ) -> bool:
@@ -3835,7 +3866,8 @@ class Lium:
         """Resolve a node by UUID or HUID against the same listing :meth:`ls` returns.
 
         Args:
-            executor: Node UUID, or the HUID ``lium ls`` prints for it (``cosmic-hawk-f2``).
+            executor: Node UUID, or the HUID ``lium ls`` prints for it (``cosmic-hawk-f2``). With ``:spot`` at the
+                end: the node's Spot offer (:meth:`ExecutorInfo.spot_offer`).
 
         Returns:
             Matching :class:`ExecutorInfo` or ``None`` if no listed node has that id.
@@ -3847,7 +3879,10 @@ class Lium:
                 first in API order would rent a different node than the one
                 ``lium ls`` showed, so the caller is asked for the UUID instead.
         """
-        matches = [e for e in self.ls() if executor in (e.id, e.huid)]
+        nodes = self.ls()
+        if executor.endswith(SPOT_OFFER_SUFFIX):
+            nodes = [offer for e in nodes if (offer := e.spot_offer())]
+        matches = [e for e in nodes if executor in (e.id, e.huid)]
         if len(matches) > 1:
             exact = [e for e in matches if e.id == executor]
             if len(exact) == 1:
@@ -3907,6 +3942,8 @@ class Lium:
                 has no quote route yet. A UUID is sent as given, with no listing read.
             ValueError: the HUID names more than one listed node.
         """
+        if executor.endswith(SPOT_OFFER_SUFFIX):
+            raise ValueError("No quote for a Secure node's Spot offer yet; `lium ls --tier spot` shows its price.")
         try:
             node_id = str(uuid.UUID(executor))
         except ValueError:
@@ -4584,6 +4621,7 @@ class Lium:
         log_path: Optional[str] = None,
         output_tail_bytes: Optional[int] = None,
         max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+        on_output: Optional[Callable[[str, bytes], None]] = None,
     ) -> Dict[str, Any]:
         """Execute a shell command on a pod over SSH.
 
@@ -4623,6 +4661,8 @@ class Lium:
                 and more when a wider character such as an emoji makes the text
                 take up to 4 bytes per character. Past the limit the channel is
                 closed and :class:`OutputLimitExceeded` is raised.
+            on_output: Called with ``"stdout"`` or ``"stderr"`` and the raw bytes as they arrive,
+                from one thread per stream; it must not raise. Not used with ``output_tail_bytes``.
 
         Returns:
             Dict containing stdout, stderr, exit_code, and success flag; with
@@ -4659,7 +4699,7 @@ class Lium:
             # remote command, which then never sends the exit status waited for below.
             total, over, lock = [0], threading.Event(), threading.Lock()
 
-            def drain(read) -> bytearray:
+            def drain(read, stream) -> bytearray:
                 # ``read`` returns as soon as any bytes arrive (paramiko's ``stream.read(n)`` waits for
                 # n of them), so the limit is checked per chunk and a slow trickle cannot outrun it.
                 # One bytearray per stream, returned as is: no list of parts, no join or bytes() copy.
@@ -4676,12 +4716,14 @@ class Lium:
                             channel.close()
                             return b""
                     buf += chunk
+                    if on_output:
+                        on_output(stream, chunk)
 
             raw = hasattr(channel, "recv_stderr")
             read_out = channel.recv if raw else stdout.read
             read_err = channel.recv_stderr if raw else stderr.read
             readers = ThreadPoolExecutor(max_workers=2)
-            out, err = readers.submit(drain, read_out), readers.submit(drain, read_err)
+            out, err = readers.submit(drain, read_out, "stdout"), readers.submit(drain, read_err, "stderr")
             readers.shutdown(wait=False)
             if timeout is not None:
                 deadline = time.monotonic() + timeout
@@ -6542,7 +6584,7 @@ class Lium:
         resp = self._request(
             "GET",
             "/executors/deployment-estimate",
-            params={"executor_id": executor_id, "template_id": template_id},
+            params={"executor_id": executor_id.removesuffix(SPOT_OFFER_SUFFIX), "template_id": template_id},
         )
         return resp.json()
 

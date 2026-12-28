@@ -1,16 +1,20 @@
 """Port forward command implementation."""
 
+import shutil
 import socket
+import subprocess
 import threading
-from typing import Optional
+from typing import List, Optional
 import click
 
 from lium.sdk import Lium, PodInfo
 from lium.cli import ui
+from lium.cli.ssh.actions import with_ssh_options
 from lium.cli.utils import (
     CliFailure,
     EXIT_GENERAL_ERROR,
     EXIT_POD_NOT_FOUND,
+    EXIT_SSH_ERROR,
     handle_errors,
     parse_targets,
 )
@@ -56,6 +60,25 @@ def forward_connection(client_sock: socket.socket, remote_host: str, remote_port
         client_sock.close()
 
 
+def forward_over_ssh(ssh_argv: List[str], huid: str, port: int, local_port: int) -> None:
+    """Tunnel to a port only the pod itself can reach, until Ctrl+C."""
+    ui.success(f"Forwarding localhost:{local_port} -> {huid} port {port}, over SSH")
+    ui.dim("Press Ctrl+C to stop")
+    try:
+        result = subprocess.run(with_ssh_options(ssh_argv, [
+            "-N", "-L", f"127.0.0.1:{local_port}:localhost:{port}",
+            "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15",
+            # not over a ControlMaster of the user's: the master would keep the forward after Ctrl+C
+            "-S", "none",
+        ]), check=False)
+    except KeyboardInterrupt:
+        ui.dim("\nPort forwarding stopped")
+        return
+    raise CliFailure(
+        "ssh_failed", f"The SSH tunnel to pod '{huid}' ended (ssh exit code {result.returncode})", EXIT_SSH_ERROR
+    )
+
+
 @click.command("port-forward")
 @click.argument("target")
 @click.argument("port", type=int)
@@ -69,7 +92,11 @@ def port_forward_command(target: str, port: int, local_port: Optional[int]):
       - Pod name/ID (eager-wolf-aa)
       - Index from 'lium ps' (1, 2, 3)
 
-    PORT: The internal port on the pod to forward to.
+    PORT: The port on the pod to forward to.
+
+    A port the pod publishes (Ports in 'lium ps') is reached at its public
+    address over plain TCP. Any other port goes through an SSH tunnel, which
+    also reaches a server that listens on 127.0.0.1 in the pod.
 
     \b
     Examples:
@@ -101,10 +128,18 @@ def port_forward_command(target: str, port: int, local_port: Optional[int]):
 
     external_port = get_port_mapping(pod, port)
     if not external_port:
+        try:
+            if not shutil.which("ssh"):
+                raise ValueError("no 'ssh' command on this computer")
+            ssh_argv = lium.ssh_argv(pod)
+        except ValueError as e:
+            no_tunnel = str(e)
+        else:
+            return forward_over_ssh(ssh_argv, pod.huid, port, local_port)
         available_ports = list(pod.ports.keys()) if pod.ports else []
         # The hint travels inside the message: printed on its own it would land
         # above the error it explains, because the error is rendered on the way out.
-        message = f"Port {port} is not exposed on pod '{pod.huid}'"
+        message = f"Port {port} is not exposed on pod '{pod.huid}', and an SSH tunnel is not possible: {no_tunnel}"
         if available_ports:
             message += f"\nAvailable internal ports: {', '.join(available_ports)}"
         raise CliFailure("port_not_exposed", message, EXIT_GENERAL_ERROR)

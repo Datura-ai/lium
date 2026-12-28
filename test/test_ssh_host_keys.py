@@ -11,9 +11,13 @@ things left: the same command in `lium ps --format json` / `lium describe --json
 """
 
 import shlex
+from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 
+from lium.cli.cli import cli
+from lium.cli.describe import command as describe_command
 from lium.cli.describe import display as describe_display
 from lium.cli.ps import display as ps_display
 from lium.sdk import Config, Lium, LiumNotFoundError, PodInfo, pod_ssh_command
@@ -168,12 +172,17 @@ def test_describe_manifest_ssh_command_is_restart_safe_and_keeps_the_raw_one(hom
     assert access["ssh_cmd"] == RAW
 
 
-def test_describe_table_ssh_row_is_the_restart_safe_command(home):
+def test_describe_prints_the_restart_safe_command_on_one_line(home, monkeypatch):
     pod = _pod()
-    table = describe_display.build_manifest_table(describe_display.build_manifest(pod))
+    monkeypatch.setattr(describe_command, "Lium", lambda: SimpleNamespace(ps=lambda: [pod], pod=lambda pod_id: {}))
+    monkeypatch.setattr(describe_command, "ensure_config", lambda: None)
+    monkeypatch.setattr(describe_command, "billed_totals", lambda lium, pods: {})
 
-    rows = {str(label): str(value) for label, value in zip(table.columns[0]._cells, table.columns[1]._cells)}
-    assert rows["SSH"] == pod_ssh_command(pod)
+    result = CliRunner().invoke(cli, ["describe", "train"])
+
+    assert result.exit_code == 0, result.output
+    assert len(pod_ssh_command(pod)) > 80  # the width Rich gives a pipe
+    assert pod_ssh_command(pod) in result.output.splitlines()
 
 
 def test_describe_without_ssh_keeps_none(home):
