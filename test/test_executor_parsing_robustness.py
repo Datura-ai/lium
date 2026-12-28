@@ -74,6 +74,7 @@ def test_a_cmp_card_is_typed_by_its_model_not_its_memory(name):
     assert extract_gpu_type(name) == "CMP170HX"
     assert all(gpu_short_matches(typed, "CMP170HX") for typed in ("cmp 170hx", "170HX"))
     assert not gpu_short_matches("a100", extract_gpu_type(name))
+    assert gpu_short_matches("90hx", extract_gpu_type("NVIDIA CMP 90HX"))
 
 
 @pytest.mark.parametrize(

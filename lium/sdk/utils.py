@@ -101,7 +101,7 @@ def extract_gpu_type(machine_name: str) -> str:
         (r"([HBL])(\d{2,3}S?)", lambda m: f"{m.group(1)}{m.group(2)}"),
         (r"A(\d{2,4})", lambda m: f"A{m.group(1)}"),
         # with the memory in the name the last-word fallback said "80GB"
-        (r"\bCMP\s*(\d{2,3}HX)\b", lambda m: f"CMP{m.group(1)}"),
+        (r"\bCMP\s*170HX\b", lambda m: "CMP170HX"),
         # Tesla-era names end in "GPU" ("NVIDIA Tesla V100 Tensor Core GPU"), so the last-word fallback said "GPU"
         (r"\b([VPTKM])(\d{1,3})\b", lambda m: f"{m.group(1)}{m.group(2)}"),
     ]

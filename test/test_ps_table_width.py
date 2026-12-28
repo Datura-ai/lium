@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from rich.console import Console
 
-from lium.cli.ps import display
+from lium.cli.ps import display, selection
 from lium.sdk import PodInfo
 
 
@@ -39,6 +39,11 @@ def test_ps_table_at_80_columns_keeps_each_huid_on_one_line():
         assert "noble-matrix-27" in text and "eager-wolf-aa" in text
         assert max(len(line) for line in text.splitlines()) <= 80
         assert ("22:20301 +10" in text) is not short
+
+
+@pytest.mark.parametrize("value, kept", [("170HX", True), ("170", True), ("cmp170hx", True), ("CMP", True), ("A100", False)])
+def test_a_cmp_pod_is_filtered_by_its_number_or_its_full_type(value, kept):
+    assert selection.matches(_pod("noble-matrix-27", gpu="CMP170HX"), selection.parse_filters([f"gpu={value}"])) is kept
 
 
 @pytest.mark.parametrize("status", ["RUNNING", "REBOOT_FAILED"])
