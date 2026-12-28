@@ -114,8 +114,9 @@ Group-level flags inherited by every subcommand: `-w/--coldkey`, `-k/--hotkey`, 
 
 - `lium provider portal {login,logout,whoami}` - Manage the cached portal JWT
 - `lium provider status [--netuid 51]` - Aggregated provider snapshot (registration, portal session, nodes, validator weights)
-- `lium provider node list|get|add|rm|update-price|intro-price|update-gpu|address` - Node lifecycle on the portal; `node list [--all | --miner-hotkey HK]` shows the active hotkey's nodes by default, `--all` every provider's
+- `lium provider node list|get|add|rm|update-price|intro-price|update-gpu|set-tier|address` - Node lifecycle on the portal; `node list [--all | --miner-hotkey HK]` shows the active hotkey's nodes by default, `--all` every provider's
 - `lium provider node address <NODE_ID> <IP> <PORT>` - Change a node's IP and port in place (keeps its id and history), e.g. after an ISP changes the IP
+- `lium provider node set-tier <NODE_ID> secure|flex|spot` - Set a node's tier (once every 24 hours); `node add --tier` picks it for a new node, which is Spot by default
 - `lium provider node min-gpu set|unset <NODE_ID> [COUNT]` - Min GPU count for rental matchmaking
 - `lium provider node pods <NODE_ID>` - Pods currently rented on a node
 - `lium provider node machine-requests <NODE_ID>` - Pending tenant requests on a node
