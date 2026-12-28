@@ -9,7 +9,6 @@ from lium.cli.utils import (
     EXIT_CONFIGURATION_ERROR,
     EXIT_POD_NOT_FOUND,
     handle_errors,
-    ensure_config,
 )
 from . import validation, parsing
 from .actions import RestoreBackupAction
@@ -27,8 +26,6 @@ from .actions import RestoreBackupAction
 @handle_errors
 def bk_restore_command(pod_id: str, backup_id: str, restore_path: Optional[str], yes: bool):
     """Restore a backup to a pod."""
-    ensure_config()
-
     # Validate
     valid, error = validation.validate(pod_id, backup_id)
     if not valid:
@@ -70,5 +67,6 @@ def bk_restore_command(pod_id: str, backup_id: str, restore_path: Optional[str],
     ui.success(f"Restore started for {pod_name} at {restore_path}")
     ui.warning(
         f"Do not add, modify, or remove files in {restore_path} until the restore completes. "
-        f"Check progress with: lium bk restore-logs {pod_name}"
+        "To check progress, run"
     )
+    click.echo(f"lium bk restore-logs {pod.id}")

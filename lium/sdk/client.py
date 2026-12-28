@@ -3082,8 +3082,9 @@ class Lium:
         backup. The new pod can start before the old machine confirms it has stopped the old one. If the new pod writes to
         an attached volume at startup, check that the old workload has stopped before you move. Otherwise write to that
         volume only once :meth:`pod_events` of the old pod has an event with ``to_status`` ``DELETED`` and ``reason``
-        ``user_initiated``. The stop is not confirmed after ``undeploy_failed``, or on bare metal (a whole server
-        without a container) whatever the event says: ask support first.
+        ``user_initiated``. If history is unavailable, check with an account-wide read key in the original workspace
+        or ask support before writing. After ``undeploy_failed`` or on bare metal (a whole server without a container),
+        ask support first regardless of the event.
         The API allows a move only while the pod's machine is down (:attr:`PodInfo.node_offline`) or its container
         runtime is (:attr:`PodInfo.node_runtime_down`), or after a failed reboot. After a conflict, check :meth:`ps` for
         the pod's current status and any replacement.

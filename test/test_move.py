@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import sys
 from contextlib import redirect_stdout
 from io import TextIOWrapper
@@ -11,7 +12,7 @@ import requests
 from click.testing import CliRunner
 
 from lium.cli.cli import cli
-from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR
+from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, EXIT_POD_NOT_FOUND
 from lium.sdk import (
     Config, Lium, LiumError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError,
 )
@@ -30,6 +31,7 @@ NEW = {
     "id": "pod-new", "pod_name": "train", "status": "PENDING", "ssh_connect_cmd": "", "executor_id": "node-a",
     "replayed": False,
 }
+RECOVERY_ID = "22222222-2222-4222-8222-222222222222"
 
 
 class _Resp:
@@ -69,10 +71,12 @@ def api(monkeypatch, tmp_path):
             if isinstance(answer, BaseException):
                 raise answer
             return answer
-        if url.endswith("/pods/pod-recovery/restore"):
+        if method == "POST" and url.endswith(f"/pods/{RECOVERY_ID}/restore"):
             state.restored = kwargs["json"]
             state.restore_key = kwargs["headers"]["X-API-KEY"]
             return _Resp({})
+        if url.endswith(f"/pods/{RECOVERY_ID}/restore-logs"):
+            return _Resp([])
         if url.endswith("/users/me"):
             return _Resp({})  # a server without workspaces
         assert method == "GET" and url.endswith("/pods"), (method, url)
@@ -101,12 +105,66 @@ def test_restore_uses_the_saved_backup_id_from_the_move_preview(api):
     (old,) = lium.ps()
     backup_id = lium.move_targets(old)["backup_id"]
     lium.move(old, expected_backup_id=backup_id)
-    api.pods = [{**POD, "id": "pod-recovery", "node_offline": False}]
+    api.pods = [{**POD, "id": RECOVERY_ID, "node_offline": False}]
     owner = Lium(Config(api_key="workspace-owner"))
     (running,) = owner.ps()
     owner.restore(running, backup_id=backup_id, restore_path="/root/recovery")
     assert api.restored["backup_id"] == api.sent[0]["backup_id"] == "backup-1"
     assert api.restore_key == "workspace-owner" and api.restored["restore_path"] == "/root/recovery"
+
+
+def test_cli_restore_uses_the_destination_uuid_for_restore_and_progress(api):
+    api.pods = [{**POD, "pod_name": RECOVERY_ID}, {**POD, "id": RECOVERY_ID, "node_offline": False}]
+    args = ["bk", "restore", RECOVERY_ID, "--id", "backup-1", "--yes"]
+    restored = CliRunner().invoke(cli, args)
+    assert restored.exit_code == 0, restored.output
+    assert f"lium bk restore-logs {RECOVERY_ID}" in restored.output
+
+    api.pods.pop()
+    missing = CliRunner().invoke(cli, args)
+    assert missing.exit_code == EXIT_POD_NOT_FOUND
+
+
+@pytest.mark.parametrize("workspace_only", [True, False])
+def test_cli_restore_from_move_preview_needs_only_an_api_key(api, monkeypatch, tmp_path, workspace_only):
+    if workspace_only:
+        monkeypatch.delenv("LIUM_API_KEY")
+        (tmp_path / ".lium").mkdir()
+        (tmp_path / ".lium" / "config.ini").write_text(
+            "[workspaces]\nactive = research\n[workspace.research]\napi_key = workspace-owner\n"
+        )
+    monkeypatch.setenv("LIUM_SSH_KEY_PATH", "")
+    monkeypatch.setattr("lium.cli.init.actions.SetupSshKeyAction.execute", lambda *_: pytest.fail("SSH setup"))
+    api.backup_id = "11111111-1111-4111-8111-111111111111"
+    moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    assert moved.exit_code == 0, moved.output
+    command = next(line for line in moved.stderr.splitlines() if line.startswith("lium bk restore "))
+    command = command.replace("$POD_ID", RECOVERY_ID).replace("$RESTORE_PATH", "/root/saved files")
+    api.pods = [{**POD, "id": RECOVERY_ID, "node_offline": False}]
+    restored = CliRunner().invoke(cli, [*shlex.split(command)[1:], "--yes"])
+    assert restored.exit_code == 0, restored.output
+    assert api.restore_key == ("workspace-owner" if workspace_only else "test")
+    assert api.restored == {"backup_id": api.backup_id, "restore_path": "/root/saved files"}
+    logs = CliRunner().invoke(cli, ["bk", "restore-logs", RECOVERY_ID])
+    assert logs.exit_code == 0, logs.output
+
+
+def test_cli_describe_checks_the_old_pods_history_by_id(api, monkeypatch):
+    old_id = "33333333-3333-4333-8333-333333333333"
+    api.pods = [{**POD, "id": "pod-new", "pod_name": old_id, "node_offline": False}]
+
+    def history(self, pod_id):
+        assert pod_id == old_id
+        return [{"to_status": "DELETED", "reason": "user_initiated"}] if self.config.api_key == "account-read" else []
+
+    monkeypatch.setattr(Lium, "pod_events", history)
+    args = ["describe", old_id, "--json"]
+    assert CliRunner().invoke(cli, args).exit_code == EXIT_POD_NOT_FOUND
+    monkeypatch.setenv("LIUM_API_KEY", "account-read")
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    event = json.loads(result.stdout)["last_event"]
+    assert (event["to_status"], event["reason"]) == ("DELETED", "user_initiated")
 
 
 @pytest.mark.parametrize("answer", [{**NEW, "executor_id": "node-b"}, {**NEW, "replayed": True}])
@@ -296,10 +354,13 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     assert "$3.00/h (this pod: $2.00/h)" in result.stderr
     assert "\nlium describe pod-old --json\n" in result.stderr
     preview = " ".join(result.stderr.split())
+    assert "If history is unavailable (including pod_not_found)" in preview
+    assert "check with an account-wide read key in the original workspace or ask support before writing" in preview
     assert "a running pod in the original workspace" in preview
     assert "an API key with access to both the backup and the pod" in preview
+    assert "Set POD_ID to the destination pod's full ID and RESTORE_PATH to" in preview
     assert "a new or empty directory inside the destination pod's local volume" in preview
-    assert "\nlium bk restore <pod-id> --id backup-1 --to <path>\n" in result.stderr
+    assert '\nlium bk restore "$POD_ID" --id backup-1 --to "$RESTORE_PATH"\n' in result.stderr
     assert api.sent == [{
         "executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False,
         "backup_id": "backup-1", "move_on_failed_start": False,

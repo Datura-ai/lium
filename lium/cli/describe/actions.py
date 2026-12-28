@@ -18,6 +18,8 @@ def resolve_pod(lium: Lium, target: str, show_progress: bool) -> PodInfo | None:
     with loading_status("Loading pod", "") if show_progress else contextlib.nullcontext():
         pods = lium.ps()
 
+    if _UUID.fullmatch(target):
+        return next((p for p in pods if p.id.lower() == target.lower()), None)
     return next((p for p in pods if target in (p.id, p.huid, p.name)), None)
 
 

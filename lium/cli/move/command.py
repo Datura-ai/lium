@@ -96,8 +96,12 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             "Lium requests deletion of the old pod before the files are restored. "
             "If the restore fails, the backup may be the only copy left. Save its ID. "
             "To restore it, use a running pod in the original workspace and an API key with access to both the backup "
-            "and the pod. For --to, choose a new or empty directory inside the destination pod's local volume.\n"
-            f"lium bk restore <pod-id> --id {options['backup_id']} --to <path>"
+            "and the pod. To select a saved workspace key, add --workspace NAME after lium. "
+            "Set POD_ID to the destination pod's full ID and RESTORE_PATH to a new or empty directory "
+            "inside the destination pod's local volume."
+        )
+        click.echo(
+            f'lium bk restore "$POD_ID" --id {options["backup_id"]} --to "$RESTORE_PATH"', err=json_output,
         )
     else:
         ui.warning("Backup: none; the files of this pod are lost, except on an attached volume")
@@ -111,6 +115,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         "The old pod can still be running when the new one starts. If the new pod writes to an attached volume at startup, "
         "check that the old workload has stopped before you move. Otherwise, before writing to that volume, "
         f"run\nlium describe {pod.id} --json\nuntil last_event.to_status is DELETED and last_event.reason is user_initiated. "
+        "If history is unavailable (including pod_not_found), check with an account-wide read key "
+        "in the original workspace or ask support before writing. "
         "If the reason is undeploy_failed, or you rent the whole server without a container (bare metal), "
         "the stop was not confirmed: ask support before writing"
     )
