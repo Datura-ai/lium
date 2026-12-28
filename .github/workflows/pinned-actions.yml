@@ -1,9 +1,9 @@
 name: Pinned actions
 
 # no path filter: an action manifest can live anywhere in the repo, and a required check must report on every PR
-# pull_request, not pull_request_target: GitHub does not start pull_request_target in a public repository by default. Main's
-# copy judges every PR once the organization ruleset in .github/rulesets/pinned-actions-required-workflow.json is active
-# (.github/rulesets/README.md). The candidate's tree is read as data only (nothing from it runs, the token is read-only)
+# pull_request, as in lium-io: GitHub does not start pull_request_target in a public repository by default. Once the
+# organization ruleset is active, lium-io main's copy of this file is the required one (.github/rulesets/README.md).
+# The candidate's tree is read as data only (nothing from it runs, the token is read-only)
 on:
   pull_request:
     # edited: a retarget to main (a stacked PR) with no new push still gets this check on the new merge ref
