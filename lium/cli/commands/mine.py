@@ -297,7 +297,12 @@ def _setup_advice(compute_dir: Path) -> str:
     if not script.exists():
         return ""
     checks = f". {shlex.quote(str(script))}; check_nvidia_driver || true; check_total_disk_for_vram || true"
-    out = _run(["env", "SYSBOX_SETUP_LIB=1", "bash", "-c", checks], check=False, timeout=_QUICK_CHECK_SECS)[0]
+    cmd = ["env", "SYSBOX_SETUP_LIB=1", "bash", "-c", checks]
+    try:
+        out, _ = _run(cmd, check=False, timeout=_QUICK_CHECK_SECS)
+    except RuntimeError:
+        console.warning(f"Driver and disk checks timed out after {_QUICK_CHECK_SECS}s.")
+        return ""
     results = re.split(r"\n(?=  (?:PASS|FIX|SKIP) )", "\n" + re.sub(r"\x1b\[[0-9;]*m", "", out))
     return "\n".join(r for r in results if r.startswith("  FIX "))
 

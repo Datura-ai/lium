@@ -414,6 +414,39 @@ def test_mine_register_never_formats_a_disk_for_the_storage_limit(
     assert "lium gpu-splitting setup --device" in result.output
 
 
+def test_mine_register_continues_when_setup_advice_times_out(monkeypatch, tmp_path):
+    real_run = mine._run
+    target, executor_dir = _stub_host(monkeypatch, tmp_path)
+    executor_dir.mkdir(parents=True)
+    script = executor_dir / "nvidia_docker_sysbox_setup.sh"
+    script.write_text("check_nvidia_driver() { exit 124; }\n")  # 90s check timed out
+    host_run = mine._run
+
+    def run(cmd, **kw):
+        runner = real_run if "SYSBOX_SETUP_LIB=1" in cmd else host_run
+        return runner(cmd, **kw)
+
+    def terminal():  # CliRunner has replaced stdin by the time setup starts.
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine, "_settle_sudo", terminal)
+    monkeypatch.setattr(mine, "_docker_storage_limited", lambda: False)
+    monkeypatch.setattr("lium.cli.mine.gpu_splitting._container_kind", lambda: None)
+    monkeypatch.setattr(mine, "_says_yes_in_time", lambda question: False)
+    portal = _Portal()
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors", _listing())
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    token = _token(exp=int(time.time()) + 3600)
+    args = ["--register", token, "--dir", str(target), "--wait", "0"]
+    result = CliRunner().invoke(mine.mine_command, args)
+    assert result.exit_code == 0, result.output
+    assert "Skipped." in result.output and "timed out after 60s" in result.output
+    assert portal.calls[0]["method"] == "POST"
+
+
 def test_mine_register_repeated_with_the_same_claim_does_not_recreate_the_executor(
     monkeypatch, tmp_path: Path
 ) -> None:
