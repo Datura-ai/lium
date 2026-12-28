@@ -292,6 +292,12 @@ def _storage_host(monkeypatch, *, root: bool = True, tty: bool = True, typed: st
         calls.append(("plan", "image-file" if force_image_file else device))
         if plan_error:
             raise plan_error
+        if spare_disk and not (device or force_image_file):
+            root = SimpleNamespace(source="/dev/nvme0n1p2")
+            target = st.auto_select_target(
+                lambda *a: pytest.fail("host command"), pf.block_devices, root, root
+            )
+            return SimpleNamespace(target=target)
         return "plan" if device else image_file_plan
 
     def execute(p):
@@ -348,12 +354,22 @@ def test_storage_setup_formats_only_the_typed_listed_disk_with_no_second_prompt(
 
 
 @pytest.mark.parametrize("tty", [True, False])
-def test_storage_setup_offers_to_join_blank_disks_of_one_size(monkeypatch, capsys, tty):
-    # typed at the terminal, or --storage raid0 without one; the plan without a named disk is the one that joins them
+@pytest.mark.parametrize("removable", [False, True])
+def test_storage_setup_joins_only_fixed_disks(monkeypatch, capsys, tty, removable):
+    import lium.cli.mine.gpu_splitting as gs
+
     calls = _storage_host(monkeypatch, tty=tty, typed="raid0")
-    monkeypatch.setattr("lium.cli.mine.storage.joinable_disks", lambda disks: [d.path for d in disks])
+    second = gs._preflight().block_devices[1]
+    second.serial = "S2"
+    second.is_removable = removable
     mine._setup_docker_storage(choice=None if tty else "raid0")
-    assert calls[:-1] == (["asked"] if tty else []) + [("plan", None)] and calls[-1][0] == "execute"
+    prompts = ["asked"] if tty else []
+    if removable:
+        assert calls == prompts
+        assert "raid0: join" not in capsys.readouterr().out
+        return
+    assert calls[:-1] == prompts + [("plan", None)] and calls[-1][0] == "execute"
+    assert calls[-1][1].target.raid_disks == ["/dev/nvme1n1", "/dev/sdb"]
     if tty:
         out = " ".join(capsys.readouterr().out.split())
         assert "raid0: join /dev/nvme1n1, /dev/sdb as one volume, 7152 GiB" in out

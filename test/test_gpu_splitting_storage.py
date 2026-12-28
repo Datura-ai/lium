@@ -470,6 +470,8 @@ def test_any_other_answer_to_the_join_question_changes_nothing(monkeypatch, tmp_
 def test_unattended_setup_joins_two_blank_disks_only_when_told_to(monkeypatch, tmp_path, options, planned):
     executed = []
     preflight = _raid_plan(tmp_path).preflight
+    # A larger disk listed first cannot form a RAID0 group by itself.
+    preflight.block_devices.insert(0, _nvme(10, tib=8))
     image_file = plan_loop_file_target([_filesystem("/", 300)], "/var/lib/docker")
     monkeypatch.setattr(gpu_splitting, "_preflight", lambda: preflight)
     monkeypatch.setattr(gpu_splitting, "_storage_already_set_up", lambda: False)

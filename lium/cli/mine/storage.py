@@ -514,10 +514,13 @@ def joinable_disks(blank_disks: list[BlockDevice]) -> list[str]:
     """The disks of one size to join into one volume (RAID0): the size with the most space in all, two disks or more."""
     by_size: dict[int, dict[str, str]] = {}
     for disk in blank_disks:
+        if disk.is_removable:
+            continue
         # a drive seen twice (two paths, two namespaces) shows one serial and must not be joined with itself
         by_size.setdefault(disk.size_bytes, {}).setdefault(disk.serial or disk.path, disk.path)
-    paths = max(by_size.items(), key=lambda item: item[0] * len(item[1]), default=(0, {}))[1].values()
-    return sorted(paths) if len(paths) > 1 else []
+    sizes = (size for size, disks in by_size.items() if len(disks) >= 2)
+    size = max(sizes, key=lambda s: s * len(by_size[s]), default=None)
+    return sorted(by_size[size].values()) if size is not None else []
 
 
 def auto_select_target(

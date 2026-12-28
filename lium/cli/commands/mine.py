@@ -404,13 +404,22 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
     if choice == "file" or (not offered and not choice):
         _offer_and_run_image_file_setup(preflight, lines, manual, mine_dir, consent=choice == "file")
         return
+
+    def disk_plan(typed):
+        plan = _build_setup_plan(
+            preflight, targets[typed], mine_dir=mine_dir, progress=console.dim
+        )
+        if typed == "raid0" and plan.target.raid_disks != joined:
+            raise RuntimeError("The RAID0 plan does not match the listed disks")
+        return plan
+
     if choice:
         typed = choice
         if typed not in targets:
             console.warning("\n".join(lines) + f"\n\n--storage {typed} is not one of the disks listed; nothing was changed.\n{manual}")
             return
         try:
-            _execute_setup(_build_setup_plan(preflight, targets[typed], mine_dir=mine_dir, progress=console.dim))
+            _execute_setup(disk_plan(typed))
         except RuntimeError as exc:
             console.warning(f"Docker storage was not set up: {exc}\n{manual}")
         return
@@ -431,7 +440,7 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
         console.warning(f"{typed} is not one of the disks listed above; nothing was changed.\n{manual}")
         return
     try:
-        _execute_setup(_build_setup_plan(preflight, targets[typed], mine_dir=mine_dir, progress=console.dim))
+        _execute_setup(disk_plan(typed))
     except RuntimeError as exc:
         # a refusal (containers running, Docker down, no backup space, target checks) stops only the storage setup
         console.warning(f"Docker storage was not set up: {exc}\n{manual}")
