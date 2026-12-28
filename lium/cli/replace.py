@@ -31,8 +31,7 @@ def replace_command(target: str, max_price: float | None, off: bool, json_output
     has been silent for an hour, or as soon as its provider takes it back, and
     starts the pod there: same image, start command and SSH keys, with the last
     backup. You pay for the new pod from its start. If the old machine comes
-    back, the old pod runs and is billed again for up to 12 hours after the new
-    one started.
+    back, both pods run and you pay for both until you delete one.
 
     Without an option it shows the setting. Deleting the pod, scheduling its end
     or attaching a volume turns it off. It needs a paid top-up and the personal

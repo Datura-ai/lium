@@ -3093,8 +3093,8 @@ class Lium:
         On: once the pod's machine has been silent for an hour, or as soon as its provider takes it back, Lium
         rents the same GPUs on another machine of the same tier at or below ``max_price_per_gpu_hour`` and starts
         the pod there: same image, start command and SSH keys, with the last backup. If the old machine comes
-        back, the old pod is billed again for up to 12 hours after the new one started. Deleting the pod,
-        scheduling its end or attaching a volume turns it off.
+        back, both pods run and both are billed until one is deleted. Deleting the pod, scheduling its end or
+        attaching a volume turns it off.
 
         Returns:
             The same answer as :meth:`automatic_replacement`.
