@@ -13,7 +13,8 @@ from lium.cli.cli import cli
 from lium.cli.mine import gpu_splitting
 from lium.cli.mine.models import BlockDevice, CommandResult, TargetPlan
 
-from test_gpu_splitting_storage import _execution_plan, _no_spinner, _sample_plan, _sample_preflight
+from test_gpu_splitting_loop_file import _loop_file_host, _loop_file_plan
+from test_gpu_splitting_storage import _execution_plan, _filesystem, _no_spinner, _nvme, _sample_plan, _sample_preflight
 
 
 def _disk(path="/dev/nvme1n1", size_gib=500, removable=False, transport="nvme") -> BlockDevice:
@@ -39,6 +40,38 @@ def _wipefs(monkeypatch, stdout=""):
 
 
 # --- consent -----------------------------------------------------------------------------------------------------
+
+
+def test_setup_yes_with_two_blank_disks_formats_only_the_image_file(monkeypatch, tmp_path):
+    host = _loop_file_plan(tmp_path)
+    host.preflight.block_devices = [_nvme(1), _nvme(2)]
+    commands = _loop_file_host(monkeypatch, host)
+    monkeypatch.setattr(gpu_splitting.shutil, "which", lambda name: f"/usr/sbin/{name}")
+    monkeypatch.setattr(gpu_splitting, "DEFAULT_DOCKER_ROOT", host.preflight.docker_state.docker_root_dir)
+    monkeypatch.setattr(gpu_splitting, "_preflight", lambda: host.preflight)
+    monkeypatch.setattr(gpu_splitting, "_storage_already_set_up", lambda: False)
+    monkeypatch.setattr(gpu_splitting, "load_mounted_filesystems", lambda *a: [_filesystem(str(tmp_path), 250)])
+    monkeypatch.setattr(gpu_splitting, "_docker_data_bytes", lambda *_: 0)
+    monkeypatch.setattr(gpu_splitting, "_node_images_present", lambda *_: False)
+    monkeypatch.setattr(gpu_splitting, "load_daemon_json", lambda *_: {})
+    monkeypatch.setattr(gpu_splitting, "_fstab_would_change", lambda *_: True)
+    execute_setup = gpu_splitting._execute_setup
+
+    def execute(plan):
+        assert plan.target.classification == "loop_file"
+        # Keep the planner's target and redirect the writes under /etc to the test directory.
+        plan.daemon_json_path = host.daemon_json_path
+        plan.fstab_path = host.fstab_path
+        plan.drop_in_path = host.drop_in_path
+        plan.udev_rule_path = host.udev_rule_path
+        execute_setup(plan)
+
+    monkeypatch.setattr(gpu_splitting, "_execute_setup", execute)
+    result = CliRunner().invoke(cli, ["gpu-splitting", "setup", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not [c for c in commands if c[:2] == ["mdadm", "--create"]]
+    assert [c[-1] for c in commands if c[0].startswith("mkfs")] == [str(tmp_path / "lium-docker.xfs")]
 
 
 def test_setup_yes_without_device_refuses_before_any_change(monkeypatch):
