@@ -94,11 +94,11 @@ def _select_executor(executors: List[ExecutorInfo], spec: str) -> ExecutorInfo:
     """
     count, gpu = _parse_machine(spec)
     offered = [e for e in executors if _rentable(e) > 0]   # a fully rented split host has nothing to rent
-    matches = [e for e in offered if _rentable(e) == count and gpu_short_matches(gpu, e.gpu_type)]
+    matches = [e for e in offered if _rentable(e) == count and gpu_short_matches(gpu, e.gpu_type, e.machine_name)]
     if not matches:
         same_type = sorted(
             {f"{_rentable(e)}x{e.gpu_type} ${_rent_price(e):.2f}/h"
-             for e in offered if gpu_short_matches(gpu, e.gpu_type)}
+             for e in offered if gpu_short_matches(gpu, e.gpu_type, e.machine_name)}
         )
         if same_type:
             hint = f" Available: {', '.join(same_type)}."

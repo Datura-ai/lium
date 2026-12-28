@@ -122,7 +122,7 @@ def normalize_gpu_short(gpu_short: str) -> str:
     return GPU_TYPE_ALIASES.get(key, key)
 
 
-def gpu_short_matches(gpu_short: str, gpu_type: str) -> bool:
+def gpu_short_matches(gpu_short: str, gpu_type: str, machine_name: str = "") -> bool:
     """Whether a user-typed short name names the GPU type extracted from a machine name.
 
     Exact after normalisation (``"rtx 4090"`` → ``RTX4090``), or a bare model number
@@ -130,6 +130,7 @@ def gpu_short_matches(gpu_short: str, gpu_type: str) -> bool:
     ``RTX6000``, ``RTXPRO6000`` and ``A6000`` alike (the caller gets every match).
     The number has to match whole: ``"100"`` matches ``H100`` and ``A100`` (both are
     "the 100s"), while ``"90"`` matches nothing.
+    Pass ``machine_name`` to keep the old CMP 170HX selector (``80GB`` or ``80``) tied to its capacity suffix.
     """
     wanted = normalize_gpu_short(gpu_short)
     # both sides normalised (DAH-2903): a fall-through name keeps its casing ("Ti", "Xp") and `--gpu ti` must still match
@@ -138,6 +139,10 @@ def gpu_short_matches(gpu_short: str, gpu_type: str) -> bool:
         return False
     if wanted == have:
         return True
+    if have == "CMP170HX" and machine_name:
+        capacity = re.search(r"\s(\d+)GB\s*$", machine_name, re.I)
+        if capacity and wanted in (capacity[1], f"{capacity[1]}GB"):
+            return True
     if wanted.isdigit():
         return _trailing_model_number(have) == wanted
     return False

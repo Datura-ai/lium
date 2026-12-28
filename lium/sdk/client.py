@@ -3730,7 +3730,7 @@ class Lium:
                 # Both sides go through normalize_gpu_short inside gpu_short_matches: pattern hits
                 # are already upper-case, but a name with no pattern hit keeps its casing ("Ti", "Xp"),
                 # and `--gpu ti` must still find it; a bare "4090" names RTX4090 — the form users type most.
-                if gpu_short_matches(gpu_short, extract_gpu_type(machine_name)):
+                if gpu_short_matches(gpu_short, extract_gpu_type(machine_name), machine_name):
                     matching_machines.append(machine_name)
 
             # Return comma-separated list of all matches
@@ -3784,7 +3784,7 @@ class Lium:
         # those), then every extracted type, fall-through spellings included (`ti`, `xp`) — so a
         # spelling the listing resolves is never called a typo; the list shown back is the typed
         # one gpu_short_types keeps (the fall-through words are not something --gpu can usefully take).
-        if gpu_short in names or any(gpu_short_matches(gpu_short, extract_gpu_type(name)) for name in names):
+        if gpu_short in names or any(gpu_short_matches(gpu_short, extract_gpu_type(name), name) for name in names):
             return None
         return sorted({t for t in (extract_gpu_type(n) for n in names) if re.fullmatch(r"[A-Z]*\d{2,4}[A-Z]*", t)})
 
@@ -3821,7 +3821,7 @@ class Lium:
         if gpu in names:
             machine_name = gpu
         else:
-            matches = [name for name in names if gpu_short_matches(gpu, extract_gpu_type(name))]
+            matches = [name for name in names if gpu_short_matches(gpu, extract_gpu_type(name), name)]
             if not matches:
                 raise ValueError(f"No GPU type matches '{gpu}'")
             if len(matches) > 1:
