@@ -31,6 +31,7 @@ from ..utils import (
     CliFailure,
     console,
     handle_errors,
+    json_output_requested,
     loading_status,
     parse_targets,
     remember_pods,
@@ -84,7 +85,17 @@ class PodExecution:
         return self.exit_code == 0
 
 
-def print_execution_for_a_human(execution: PodExecution, show_pod_header: bool) -> None:
+def show_output(stream: str, chunk: bytes) -> None:
+    """Write the command's output through as it arrives, to our own stream of the same name."""
+    out = click.get_binary_stream(stream)
+    try:
+        out.write(chunk)
+        out.flush()
+    except BrokenPipeError:  # `| head` has read enough: the command still runs to its end, its output goes nowhere
+        os.dup2(os.open(os.devnull, os.O_WRONLY), out.fileno())
+
+
+def print_execution_for_a_human(execution: PodExecution, show_pod_header: bool, output_shown: bool = False) -> None:
     """Print output the same way whether the command succeeded or not.
 
     The log a caller needs to diagnose a failure is exactly the log a failing
@@ -94,9 +105,9 @@ def print_execution_for_a_human(execution: PodExecution, show_pod_header: bool) 
     if show_pod_header:
         console.info(f"\n── {execution.pod} ──")
 
-    if execution.stdout:
+    if execution.stdout and not output_shown:
         print(execution.stdout, end="")
-    if execution.stderr:
+    if execution.stderr and not output_shown:
         # Real stderr, unstyled: a caller reading the stream must not have to
         # strip Rich markup out of the command's own output.
         click.echo(execution.stderr, err=True, nl=False)
@@ -186,8 +197,7 @@ def report_detached_executions(executions: list[DetachedExecution], json_output:
                 f"Started on {console.get_styled(execution.pod, 'pod_id')}: "
                 f"PID {execution.pid}, log {execution.log}"
             )
-            # `lium exec` returns the command's output once it exits, so the
-            # hint is a bounded read; a `tail -f` there would never come back.
+            # A bounded read: a `tail -f` there would never come back by itself.
             console.dim(f"  follow with: lium exec {execution.pod} \"tail -n 200 {execution.log}\"")
         else:
             console.error(_error_line(f"Failed to start on {execution.pod}: {execution.error}"))
@@ -288,7 +298,7 @@ def pods_with_live_masters(lium: Lium, targets: str) -> Optional[list[PodInfo]]:
     return pods
 
 
-def report_executions(executions: list[PodExecution], json_output: bool) -> None:
+def report_executions(executions: list[PodExecution], json_output: bool, output_shown: bool = False) -> None:
     """Render every pod's result, then leave the exit code to the caller."""
     if json_output:
         payload = {
@@ -300,7 +310,7 @@ def report_executions(executions: list[PodExecution], json_output: bool) -> None
 
     show_pod_header = len(executions) > 1
     for execution in executions:
-        print_execution_for_a_human(execution, show_pod_header=show_pod_header)
+        print_execution_for_a_human(execution, show_pod_header=show_pod_header, output_shown=output_shown)
 
     if show_pod_header:
         succeeded = sum(1 for execution in executions if execution.succeeded)
@@ -415,15 +425,20 @@ def exec_command(
         else:
             command_to_run = build_detached_command(prelude + command_to_run, log_path)
 
+    # one pod's output is shown while the command runs; several pods' would mix, --json is one document, and
+    # LIUM_OUTPUT=json promises that a failure's last stderr line is the error alone
+    live = len(selected_pods) == 1 and not (json_output or json_output_requested() or detach)
+    on_output = show_output if live else None
     if use_master:
         if len(selected_pods) == 1:
             results = [ssh_mux.exec_over_master(lium, selected_pods[0], command=command_to_run, env=env_dict,
-                                                max_output_bytes=max_output_bytes)]
+                                                max_output_bytes=max_output_bytes, on_output=on_output)]
         else:
             results = ssh_mux.exec_all_over_masters(lium, selected_pods, command=command_to_run, env=env_dict,
                                                     max_output_bytes=max_output_bytes)
     elif len(selected_pods) == 1:
-        results = [lium.exec(selected_pods[0], command=command_to_run, env=env_dict, max_output_bytes=max_output_bytes)]
+        results = [lium.exec(selected_pods[0], command=command_to_run, env=env_dict, max_output_bytes=max_output_bytes,
+                             on_output=on_output)]
     else:
         results = lium.exec_all(selected_pods, command=command_to_run, env=env_dict, max_output_bytes=max_output_bytes)
 
@@ -441,7 +456,7 @@ def exec_command(
         PodExecution.from_sdk_result(pod, result)
         for pod, result in zip(selected_pods, results)
     ]
-    report_executions(executions, json_output)
+    report_executions(executions, json_output, output_shown=on_output is not None)
 
     # Any pod failing fails the whole invocation, like a shell pipeline would.
     raise SystemExit(max(execution.exit_code for execution in executions))

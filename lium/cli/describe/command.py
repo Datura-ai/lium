@@ -2,6 +2,7 @@
 
 import json
 import click
+from rich.text import Text
 
 from lium.sdk import Lium
 from lium.cli import ui
@@ -60,3 +61,5 @@ def describe_command(pod_id: str, json_output: bool, output_format: str):
         return
 
     ui.print(display.build_manifest_table(manifest))
+    if manifest["access"]["ssh_command"]:
+        ui.print(Text(manifest["access"]["ssh_command"]), soft_wrap=True)

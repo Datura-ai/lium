@@ -18,6 +18,7 @@ from lium.sdk import (
 )
 from lium.sdk import build_context
 from lium.sdk.client import BUILD_CONTEXT, pod_ssh_command
+from lium.sdk.models import SPOT_OFFER_SUFFIX
 from lium.cli import ui
 from lium.cli.workspaces.context import show_workspace
 from lium.cli.utils import (
@@ -156,7 +157,7 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
 @click.command("up")
 @click.argument("executor_id", required=False, metavar="NODE_ID")
 @click.option("--name", "-n", help="Custom pod name")
-@click.option("--template_id", "-t", help="Template ID")
+@click.option("--template_id", "-t", help="Template ID, or the name of one of your templates")
 @click.option("--volume", "-v", help="Volume spec: 'id:<HUID>' or 'new:name=<NAME>[,desc=<DESC>]'")
 @click.option("--yes", "-y", is_flag=True, help="Skip confirmation prompt")
 @click.option("--gpu", help="Filter nodes by GPU type (e.g., H200, A6000)", shell_complete=get_gpu_completions)
@@ -651,7 +652,8 @@ def up_command(
     # renters wrote "I didn't even know it was a spot" and "throttled to 410 W, not shown before rental":
     # say both before renting, with or without --yes (on stderr, so --json stdout stays one document)
     if getattr(executor, "tier", None) == "spot":
-        ui.notice_warning(f"{executor.huid} is a Spot node: the provider can reclaim it at any time, with no refund.")
+        by = "a Secure renter or the provider" if executor.id.endswith(SPOT_OFFER_SUFFIX) else "the provider"
+        ui.notice_warning(f"{executor.huid} is a Spot node: {by} can reclaim it at any time, with no refund.")
     if getattr(executor, "tier", None) == "flex":
         ui.notice_warning(
             f"{executor.huid} is a FLEX node: the pod may move to other GPUs of the same model and count. "
@@ -805,7 +807,7 @@ def up_command(
         raise CliFailure(
             "api_timeout",
             f"The rent request for {executor.huid} got no answer from the API ({exc.__class__.__name__}). "
-            f"Run 'lium ps' before retrying: a pod named {name or executor.huid} may exist and be billing.{kept}",
+            f"Run 'lium ps' before retrying: a pod named {name or executor.huid.removesuffix(SPOT_OFFER_SUFFIX)} may exist and be billing.{kept}",
             EXIT_API_ERROR,
             data={**((_api_error_data(exc) if isinstance(exc, LiumError) else None) or {}), **created_volume} or None,
             hint="Do not run 'lium up' again until 'lium ps' shows whether the first request created a pod.",

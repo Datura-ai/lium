@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -81,6 +81,9 @@ class SetPasswordPayload(ProviderCredentials):
 # --- Executors ----------------------------------------------------------
 
 
+NodeTier = Literal["secure", "flex", "spot"]
+
+
 class AddExecutorPayload(BaseModel):
     """Mirrors ``lium-miner-portal/src/dtos/executor.py::AddExecutorPayload``.
 
@@ -93,6 +96,7 @@ class AddExecutorPayload(BaseModel):
     port: int = Field(ge=1, le=65535)
     price_per_gpu: float = Field(ge=0)
     gpu_count: int = Field(ge=1, le=64)
+    tier: NodeTier | None = None
 
 
 class UpdatePricePayload(BaseModel):
@@ -123,6 +127,10 @@ class UpdateAddressPayload(BaseModel):
 class UpdateGpuPayload(BaseModel):
     gpu_type: str = Field(min_length=1, max_length=64)
     gpu_count: int = Field(ge=1, le=64)
+
+
+class UpdateTierPayload(BaseModel):
+    tier: NodeTier
 
 
 class SetMinGpuCountForRentalPayload(BaseModel):
@@ -389,5 +397,6 @@ __all__ = [
     "UpdateAddressPayload",
     "UpdateGpuPayload",
     "UpdatePricePayload",
+    "UpdateTierPayload",
     "ValidatorWeight",
 ]

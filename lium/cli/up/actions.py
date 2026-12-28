@@ -5,6 +5,7 @@ import time
 from lium.cli.actions import ActionResult
 from lium.sdk import ExecutorInfo, Template, PodInfo, Lium, LiumError, LiumRateLimitError
 from lium.sdk.client import RENT_BY_SPEC
+from lium.sdk.models import SPOT_OFFER_SUFFIX
 from lium.sdk.client import paramiko  # the lazy stand-in (DAH-3053): `paramiko.SSHException` below resolves when the except runs, not at import
 from lium.cli.utils import (
     _api_error_data,
@@ -68,14 +69,13 @@ class ResolveExecutorAction:
                     dry_run=True,
                 )
             except LiumError as exc:
-                if type(exc) is not LiumError or (exc.code or "").startswith("image_"):
-                    # auth, permission, not-found, rate-limit and server errors keep their own codes; an
-                    # image refusal is the image's fault, not a node-selection outcome (the command names it)
+                if exc.code != "no_executor_matches_spec":
+                    # auth, template, image, validation and server errors keep their own codes: more supply
+                    # of this GPU fixes none of them
                     raise
-                # "No node matches …" (client-side) or the server's 409: the same outcome as the
-                # ls path's empty list below — node_selection_failed, not an API error. The
-                # server's hint and request_id ride along in data (DAH-3057); the command lifts
-                # the hint out into the failure's own.
+                # The same outcome as the ls path's empty list below — node_selection_failed, not an
+                # API error. The server's hint and request_id ride along in data (DAH-3057); the
+                # command lifts the hint out into the failure's own.
                 data = {**(_api_error_data(exc) or {}), **({"hint": exc.hint} if exc.hint else {})}
                 error = str(exc)
                 if gpu:
@@ -269,7 +269,7 @@ class RentPodAction:
         requested_gpu_count: Optional[int] = ctx.get("gpu_count")
 
         if not name:
-            name = executor.huid
+            name = executor.huid.removesuffix(SPOT_OFFER_SUFFIX)
 
         rental = dict(
             name=name,

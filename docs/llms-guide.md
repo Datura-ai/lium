@@ -92,7 +92,7 @@ lium quote NODE_ID --hours 24 --format json                                   # 
 - Main fields: `id`, `huid`, `gpu_type`, `gpu_count`, `available_gpu_count`, `min_gpu_count_ssh_only`, `price_per_gpu_hour`, `price_per_hour`, `country_code`, `vram_gb`, `disk_gb`, `download_mbps`, `max_cuda_version`, `tier`, `link`, `p2p`.
 - `gpu_count` in `ls` is what the node has and `available_gpu_count` what is free. In `lium ps`, `gpu_count` is what your pod has.
 - `--count N` lists nodes with **exactly** N GPUs free. When there are none, stdout is `[]` and stderr shows `lium up <id> -c N` lines for larger nodes.
-- `tier`: **secure** should stay on the same GPUs. **flex** may move to other GPUs of the same model, with a short break. **spot** can be taken back by the provider at any time.
+- `tier`: **secure** should stay on the same GPUs. **flex** may move to other GPUs of the same model, with a short break. **spot** can be taken back at any time. An `id` that ends in `:spot` is a Secure node offered as Spot: `lium up` with that `id` rents it at the Spot price, and a Secure renter can take it too.
 - No match prints `[]` with exit 0. An unknown GPU name is `unknown_gpu_type`, exit 2.
 - Prices without an account: https://lium.io/pricing.json (one row per model) and https://lium.io/api/public/v1/nodes (every free node). Providers set the prices and they move.
 
@@ -221,14 +221,14 @@ Upload speed differs a lot between nodes. Send big results from the pod straight
 ```bash
 lium ps "$POD" --format json | jq '.[0] | {ip, ports, ssh_command, jupyter_url}'     # ports: internal -> external
 lium update "$POD" --jupyter                                       # on the first exposed port besides SSH; the URL is jupyter_url
-lium port-forward "$POD" 8000 -l 3000                              # localhost:3000 -> an exposed pod port
+lium port-forward "$POD" 8000 -l 3000                              # localhost:3000 -> port 8000 in the pod, exposed or not
 curl -fsS -X POST $API/pods/$POD_ID/multiple-ssh-keys -H "X-API-Key: $LIUM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"user_public_keys": ["ssh-ed25519 AAAA... colleague"]}'     # works at once, no restart
 ```
 
 - Only ports in the `ports` map are reachable: `http://<ip>:<external port>`. Bind the server to `0.0.0.0` on the internal port. The port is public, so give the service a password or key.
 - Ask for ports when you rent: `--ports 3`, or `--internal-ports 22,8000` with `--image`. `up --jupyter` installs Jupyter at the start. To open a port later, see "Change a running pod".
-- A port that is not exposed still works through an SSH tunnel: `eval "$SSH_COMMAND -N -L 8000:127.0.0.1:8000"` with `ssh_command` from `lium ps`.
+- `lium port-forward` runs until you stop it. It also reaches ports that are not exposed and servers on `127.0.0.1` in the pod; those go over SSH.
 - `lium ssh-keys sync` registers keys for new pods only.
 
 ## Lifetime and restart
@@ -338,7 +338,7 @@ The trap removes the pod in every case. To keep a failed pod for a look, drop th
 |---|---|---|
 | 1 | general failure, or part of a batch failed | read `error.message`; the message names the failed pods |
 | 2 | bad arguments, no key, `confirmation_required`, `stale_pod_index` | fix the command |
-| 3 | API refused or failed: 401, 404, 429, 5xx | 401: `lium whoami`, fix the key. Others: wait, retry a few times. After a rent check `lium ps` first. After `rent_outcome_unknown` from `lium move` do not retry and remove no pod: the old one may hold the only copy of the files. Write to support@lium.io with the pod's ID |
+| 3 | API refused or failed: 401, 404, 429, 5xx | 401: `lium whoami`, fix the key. Others: wait, retry a few times. After a rent check `lium ps` first. Never repeat `lium move` on your own, whatever the exit code. After its `rent_outcome_unknown` remove no pod: the old one may hold the only copy of the files. Write to support@lium.io with the pod's ID |
 | 4 | SSH does not answer | the pod may still boot: retry |
 | 5 | pod not found | `lium ps`; `lium describe POD_ID` for a removed pod |
 | 6 | not allowed: `insufficient_balance`, `missing_scope`, `API_KEY_BUDGET_EXCEEDED` | stop and tell the user. Never repeat a `transfer_outcome_unknown` |

@@ -119,6 +119,9 @@ def ls_command(
     when the platform cannot say) with gpu_power_limit_w and
     gpu_power_limit_default_w in watts.
 
+    --tier spot also lists Secure nodes that their provider offers as Spot too, at the
+    Spot price. Their Id ends in :spot, and `lium up <Id>` rents them as Spot.
+
     \b
     Examples:
       lium ls
@@ -142,6 +145,7 @@ def ls_command(
         min_vram_gb=min_vram_gb,
         max_price_per_gpu_hour=max_price,
         tier=tier,
+        gpu_count=gpu_count,
     )
 
     # Load data

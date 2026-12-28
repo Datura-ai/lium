@@ -26,7 +26,7 @@ import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .client import DEFAULT_MAX_OUTPUT_BYTES, ssh_insecure
 from .exceptions import LiumError, LiumHostKeyError, LiumSSHError, OutputLimitExceeded
@@ -206,10 +206,11 @@ class ControlMaster:
         if not self.alive():
             self.start()
 
-    def run(self, command: str, stdin: bytes = b"", max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES) -> Dict[str, Any]:
+    def run(self, command: str, stdin: bytes = b"", max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+            on_output: Optional[Callable[[str, bytes], None]] = None) -> Dict[str, Any]:
         """Run ``command`` on the pod over the master; the same dict and output limit as :meth:`Lium.exec`."""
         argv = self._argv("-o", "ControlMaster=no", "-o", "LogLevel=ERROR", "-T", command=command)
-        code, out, err, over = _capture(argv, stdin, max_output_bytes)
+        code, out, err, over = _capture(argv, stdin, max_output_bytes, on_output)
         if over:
             raise OutputLimitExceeded(
                 f"Output of the command on pod {self.pod.name or self.pod.huid} is more than {max_output_bytes} bytes"
@@ -232,13 +233,15 @@ class ControlMaster:
                                timeout=10)
 
 
-def _capture(argv: List[str], stdin: bytes, max_output_bytes: int) -> Tuple[int, bytes, bytes, bool]:
-    """Run ``argv`` and read stdout and stderr as they arrive; once both together pass ``max_output_bytes`` the
-    ssh client is killed (closing the command's channel; the master stays up) and ``over`` is True."""
+def _capture(argv: List[str], stdin: bytes, max_output_bytes: int,
+             on_output: Optional[Callable[[str, bytes], None]] = None) -> Tuple[int, bytes, bytes, bool]:
+    """Run ``argv`` and read stdout and stderr as they arrive (``on_output`` as in :meth:`Lium.exec`); once both
+    together pass ``max_output_bytes`` the ssh client is killed (closing the command's channel; the master stays
+    up) and ``over`` is True."""
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     total, over, lock = [0], threading.Event(), threading.Lock()
 
-    def drain(pipe) -> bytearray:
+    def drain(pipe, stream) -> bytearray:
         buf = bytearray()
         while chunk := pipe.read1(65536):  # read1 returns what has arrived, so a slow trickle is counted too
             with lock:
@@ -248,10 +251,12 @@ def _capture(argv: List[str], stdin: bytes, max_output_bytes: int) -> Tuple[int,
                     proc.kill()
                     return buf
             buf += chunk
+            if on_output:
+                on_output(stream, chunk)
         return buf
 
     with ThreadPoolExecutor(max_workers=2) as readers:
-        out, err = readers.submit(drain, proc.stdout), readers.submit(drain, proc.stderr)
+        out, err = readers.submit(drain, proc.stdout, "stdout"), readers.submit(drain, proc.stderr, "stderr")
         try:
             proc.stdin.write(stdin)
             proc.stdin.close()
@@ -273,7 +278,8 @@ def has_live_master(lium: Any, pod: PodInfo) -> bool:
 
 
 def exec_over_master(lium: Any, pod: PodInfo, *, command: str, env: Optional[Dict[str, str]] = None,
-                     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES) -> Dict[str, Any]:
+                     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+                     on_output: Optional[Callable[[str, bytes], None]] = None) -> Dict[str, Any]:
     """:meth:`Lium.exec` over the pod's control master (started when there is none).
 
     ``env`` travels over stdin exactly as :meth:`Lium.exec` sends it, so no value reaches
@@ -285,7 +291,7 @@ def exec_over_master(lium: Any, pod: PodInfo, *, command: str, env: Optional[Dic
         command = f"{lium._ENV_FROM_STDIN} && {command}"
     master = ControlMaster(lium, pod)
     master.ensure()
-    result = master.run(command, stdin=exports.encode("utf-8"), max_output_bytes=max_output_bytes)
+    result = master.run(command, stdin=exports.encode("utf-8"), max_output_bytes=max_output_bytes, on_output=on_output)
     if result["exit_code"] == 255 and not master.alive():
         # 255 is also a command's own status; with the master gone it is ssh's: the connection dropped
         lines = result["stderr"].strip().splitlines()
