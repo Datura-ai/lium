@@ -611,7 +611,7 @@ print(pod.to_dict())                                             # JSON-ready
 
 `rent(confirmed_only=True)` requires a pod ID from the rental response or its replay. Without this option, `rent()` can recover by name after a lost reply. Names can be shared. If a request has an unknown outcome, check `lium.ps()` before renting again. A pod may already be billing.
 
-For work that should end when your code finishes, `rental()` rents a named node for a `with` block. It requires a confirmed ID before entering the block and removes that pod on exit, including when your code raises an error. Run the work to completion inside the block. Pass `termination_hours` so a pod whose rent could not be confirmed still ends on its own.
+For work that should end when your code finishes, `rental()` rents a named node for a `with` block. It requires a confirmed ID before entering the block and removes that pod on exit, including when your code raises an error. A pod whose `lium.move()` failed stays, because it can hold the only copy of its files. Run the work to completion inside the block. Pass `termination_hours` so a pod whose rent could not be confirmed still ends on its own.
 
 ```python
 with lium.rental(executor_id=node.id, name="eval", termination_hours=2) as pod:
@@ -657,7 +657,7 @@ Omitting `expected_backup_id` selects the latest backup. If the preview showed n
 - Before writing to a shared volume, check `lium.pod_events(old.id)` for `to_status=DELETED` with `reason=user_initiated`. Ask support if history is missing, the reason is `undeploy_failed`, or the old pod was bare metal (a whole server without a container).
 - Once `ready = lium.wait_ready(new)` returns a pod, check `lium.restore_logs(ready)` for completion before using `<volume>/restored`.
 - If startup or restore fails, use `lium.backup_logs(old)` and `lium.restore` before the backup expires. For workspace pods, ask the billing owner to open Backups in the original workspace, find the old pod ID and restore to a running pod there.
-- For `move_unavailable`, use the pod's page on lium.io, or support@lium.io for bare metal. After `LiumRentOutcomeUnknownError` or `LiumMoveInterruptedError`, remove nothing and never retry. For `move_interrupted`, keep the new pod in `error.pod_id` and verify any restore. Otherwise send the old pod ID and any `error.request_id` to support@lium.io.
+- For `move_unavailable`, use the pod's page on lium.io, or support@lium.io for bare metal. After `LiumRentOutcomeUnknownError` or `LiumMoveInterruptedError`, remove nothing and never retry. For `already_moved`, keep the new pod in `error.data["id"]`: the pod was moved before, to another machine. For `move_interrupted`, keep the new pod in `error.pod_id` and verify any restore. Otherwise send the old pod ID and any `error.request_id` to support@lium.io.
 
 A server or a training run should outlive the call that starts it. `run_background()` starts it detached with a PID file, an exit-code file and a log on the pod (plus the process's boot id and start time in a `.id` file, so `status()` and `kill()` never take a PID reused after a pod restart for the job; a job without that file reads `gone` and is not signalled), and the returned `Job` knows how to wait for it:
 

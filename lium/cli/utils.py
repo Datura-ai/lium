@@ -620,6 +620,8 @@ def _api_error_data(e: LiumError) -> dict | None:
             data["api_key_id"] = e.api_key_id
     if isinstance(e, LiumScopeError) and e.scope:
         data["scope"] = e.scope
+    if e.code == "already_moved":  # the new pod and its machine
+        data.update(e.data)
     return data or None
 
 

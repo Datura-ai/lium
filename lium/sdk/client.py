@@ -1041,6 +1041,7 @@ class Lium:
             "X-Lium-Client-Version": _get_client_version(),
         }
         self._features: Optional[set] = None
+        self._failed_moves: set = set()  # pod ids rental() must not remove: a pod can hold the only copy of its files
         self.workspaces = WorkspacesClient(self)
         self.api_keys = ApiKeysClient(self)
         self._ssh_sessions: Dict[str, paramiko.SSHClient] = {}  # pod id -> connection held by ssh_session()
@@ -2105,6 +2106,8 @@ class Lium:
         because the original request may have started a billing pod; pass
         ``termination_hours`` so such a pod still ends on its own (the hours
         count from when the pod is running, not from the request).
+        A pod whose :meth:`move` failed is kept, with a warning: it can hold
+        the only copy of its files.
 
         Args:
             executor_id: Target node ID.
@@ -2142,7 +2145,12 @@ class Lium:
                 )
             yield ready
         finally:
-            if created is not None:
+            if created is not None and created["id"] in self._failed_moves:
+                warnings.warn(
+                    f"lium: pod {created['id']} was not removed: its move failed, and it may hold the only copy of its files",
+                    stacklevel=3,
+                )
+            elif created is not None:
                 self._remove_quietly(created)
 
     def run_job(
@@ -3089,6 +3097,8 @@ class Lium:
             The new pod as :meth:`up` returns it. It is still starting: pass it to :meth:`wait_ready`.
 
         Raises:
+            LiumError: with code ``already_moved`` when the pod had been moved before, to another machine than this call
+                chose; ``data`` has the new pod's ``id`` and ``executor_id``. Keep that pod and do not move again.
             LiumRentOutcomeUnknownError: no usable answer, an earlier move of this pod is not finished, or the new pod of
                 a refused move could not be removed. The request is sent once and the pod may have moved: remove no pod,
                 do not move it again, and write to support@lium.io with the pod's ID and ``request_id``.
@@ -3096,6 +3106,7 @@ class Lium:
                 After confirmation, ``pod_id`` identifies the new pod. Wait for it to start and, if the move used
                 a backup, for the restore to finish before using those files.
         """
+        self._failed_moves.add(pod.id)  # until it succeeds
         options = self.move_targets(pod)
         target = self.pick_move_target(options["targets"], executor_id)
         backup_id = options["backup_id"]
@@ -3170,6 +3181,16 @@ class Lium:
                 message, executor_id=target["executor_id"], code="rent_outcome_unknown", hint=hint,
                 request_id=request_id,
             ) from e
+        moved_to = created.get("executor_id")
+        if moved_to and moved_to != target["executor_id"]:  # the API answers a second move with the first one's pod
+            raise LiumError(
+                f"Pod {pod.id} had already been moved: its new pod {created['id']} is on machine {moved_to}, "
+                f"not on {target['executor_id']}. Nothing was rented for this move",
+                code="already_moved", data={"id": created["id"], "executor_id": moved_to},
+                hint="Keep the new pod and do not move again. 'lium ps' shows its machine and price",
+                request_id=reply.headers.get("X-Request-Id"),
+            )
+        self._failed_moves.discard(pod.id)
         try:
             self._release_ssh(pod)  # waits up to 10 s for ssh; the old pod can still answer, so its host key stays pinned
             return {

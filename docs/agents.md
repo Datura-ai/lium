@@ -77,6 +77,7 @@ Exit codes:
 **Never let a script repeat `lium move`**, whatever the exit code or hint. With `--yes` each run accepts the machine, price and backup of that moment: after `backup_gone`, `price_changed` or `rate_limited`, a second run can accept an older backup or a higher price and delete the old pod.
 
 - After `rent_outcome_unknown`, do not move again. Send the old pod's ID and any `data.request_id` to support@lium.io.
+- After `already_moved`, do not move again. The pod was moved before, for example by a teammate: keep the new pod in `data.id`. It runs on machine `data.executor_id`, not on the one you chose.
 - After `move_interrupted`, do not move again. Wait for the pod in `data.id` to run. If the move used a backup, check `lium bk restore-logs <data.id>` for completion before using those files. If no logs appear for a workspace pod, ask the billing owner to check the new pod's Backups tab in the original workspace.
 - Before writing to an attached volume, wait for `lium describe <old pod ID>` to show `DELETED (user_initiated)`. If it shows `undeploy_failed`, or the old pod was bare metal (a whole server without a container), the stop was not confirmed: ask support first. If the new pod writes at startup, confirm the old workload has stopped before moving.
 - A refusal leaves the old pod unchanged. If the preview or move returns `move_unavailable`, the API does not support moves from the CLI or SDK. Use the pod's page on lium.io; bare metal has no Move there, so write to support@lium.io.

@@ -568,23 +568,6 @@ def test_cli_the_target_is_one_whole_name_and_never_a_list(api, monkeypatch, tar
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output  # the API double answers only for pod-old
 
 
-@pytest.mark.parametrize("code", ["backup_gone", "price_changed"])
-def test_a_changed_backup_or_price_never_passes_on_the_hint_to_move_again(api, code):
-    detail = {"code": code, "message": "changed", "hint": "Move again with allow_empty=true"}
-    refusal = _Resp({"error": {**detail, "request_id": "req-1"}, "message": detail, "success": False})
-    refusal.ok, refusal.status_code = False, 409
-    api.answers = [refusal, refusal]
-    lium = Lium(Config(api_key="test"))
-    with pytest.raises(LiumError) as refused:
-        lium.move(next(p for p in lium.ps() if p.id == "pod-old"))
-    assert "decide again" in refused.value.hint and refused.value.data == {"code": code, "message": "changed"}
-    api.sent.clear()
-    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
-    error = json.loads(result.stderr.splitlines()[-1])["error"]
-    assert error["code"] == code and error["exit_code"] == EXIT_API_ERROR and len(api.sent) == 1
-    assert "decide again" in error["hint"] and "allow_empty" not in error["hint"]
-
-
 LOOK = "price and backup, then decide again"
 
 
@@ -593,8 +576,10 @@ LOOK = "price and backup, then decide again"
      "The node's price changed.", "The pod was not changed. Look at its current " + LOOK),
     (409, "conflict", "The node's tier changed. Please retry the rental.", "It changed; re-read it and retry.",
      "The node's tier changed.", "It changed; re-read it. The pod was not changed. Look at its current " + LOOK),
+    (409, "backup_gone", {"code": "backup_gone", "message": "changed", "hint": "Move again with allow_empty=true"},
+     "Move again with allow_empty=true", "changed", "The pod was not changed. Look at its current backup, then decide again"),
     (409, "price_changed", {
-        "code": "price_changed", "price_per_gpu_hour": 2.52,
+        "code": "price_changed", "price_per_gpu_hour": 2.52, "hint": "Move again",
         "message": "This node's price changed to $2.52/GPU/hr since it was shown ($2.50). Check the new price and rent again.",
     }, "It asks more now; rent again with the new price, or pick another node.",
      "This node's price changed to $2.52/GPU/hr since it was shown ($2.50). Check the new price.",
@@ -634,7 +619,8 @@ def test_a_refusal_worded_for_a_rent_never_tells_to_send_the_move_again(
     assert message in str(error) and "retry" not in str(error) and "rent again" not in str(error)
     assert (error.code, error.hint, error.request_id) == (code, new_hint, "req-1") and len(api.sent) == 1
     if isinstance(detail, dict):
-        assert error.data == {**detail, "message": message}  # the quote and the running operation stay
+        # the quote and the running operation stay
+        assert error.data == {**{k: v for k, v in detail.items() if k != "hint"}, "message": message}
     api.sent.clear()
     result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     printed = json.loads(result.stderr.splitlines()[-1])["error"]
@@ -724,6 +710,42 @@ def test_cli_with_yes_takes_only_the_full_id(api, monkeypatch, tmp_path, target)
     monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
     asked = CliRunner().invoke(cli, ["move", target], input="y\n")  # the question names the pod
     assert asked.exit_code == 0 and len(api.sent) == 1, asked.output
+
+
+@pytest.mark.parametrize("node", [["--to", "node-b"], []])
+def test_cli_a_pod_that_was_already_moved_elsewhere_is_not_reported_as_this_move(api, node):
+    api.answers = [_Resp({**NEW, "executor_id": "node-de"})]  # a teammate moved it while this one read the quote
+    result = CliRunner().invoke(cli, ["move", "pod-old", *node, "--yes", "--json"])
+    envelope = json.loads(result.stderr.splitlines()[-1])
+    error = envelope["error"]
+    assert result.exit_code == EXIT_API_ERROR and result.stdout == "" and len(api.sent) == 1
+    assert (error["code"], envelope["data"]) == ("already_moved", {"id": "pod-new", "executor_id": "node-de"})
+    assert "pod-new is on machine node-de" in error["message"] and "do not move again" in error["hint"]
+
+
+@pytest.mark.parametrize("failure", [
+    requests.ConnectionError("reset"), LiumError("API error 409: refused", code="conflict"),
+    _Resp({**NEW, "executor_id": "node-de"}),
+])
+def test_a_rental_block_keeps_the_pod_whose_move_failed(api, monkeypatch, failure):
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    removed = []
+    monkeypatch.setattr(lium, "_rent", lambda **_: {"id": pod.id})
+    monkeypatch.setattr(lium, "wait_ready", lambda *_, **__: pod)
+    monkeypatch.setattr(lium, "_remove_quietly", removed.append)
+    api.answers = [failure, failure, _Resp(NEW)]
+    with pytest.warns(UserWarning, match="pod-old was not removed"), pytest.raises(LiumError):
+        with lium.rental(executor_id="node-dead"):
+            lium.move(pod)
+    with pytest.warns(UserWarning, match="pod-old was not removed"), lium.rental(executor_id="node-dead"):
+        with pytest.raises(LiumError):
+            lium.move(pod)
+    assert removed == []
+
+    with lium.rental(executor_id="node-dead"):
+        lium.move(pod)
+    assert removed == [{"id": "pod-old"}]
 
 
 def test_a_move_keeps_the_old_pods_host_key(api):
