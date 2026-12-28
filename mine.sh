@@ -31,6 +31,9 @@ NC='\033[0m'
 log_ok() { echo -e "${GREEN}✓${NC} $1"; }
 log_err() { echo -e "${RED}✗${NC} $1"; }
 
+# Exit 2 is no failure: `lium mine` uses it for a node that is registered and not listed yet, and for a wrong option.
+trap 'rc=$?; [[ $rc -eq 0 || $rc -eq 2 ]] || echo "Stuck? Send the lines above to support@lium.io: we help until your node is listed."' EXIT
+
 LIUM_ARGS=("$@")
 
 command_exists() { command -v "$1" >/dev/null 2>&1; }
@@ -206,12 +209,8 @@ main() {
         fi
     fi
 
-    # Execute lium mine
-    if [[ ${#LIUM_ARGS[@]} -gt 0 ]]; then
-        exec "$LIUM_BIN" mine "${LIUM_ARGS[@]}"
-    else
-        exec "$LIUM_BIN" mine
-    fi
+    # Execute lium mine; not `exec`, which would drop the EXIT trap
+    "$LIUM_BIN" mine "${LIUM_ARGS[@]}"
 }
 
 main

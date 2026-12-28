@@ -111,3 +111,31 @@ def test_mine_sh_without_apt_names_the_missing_tools_and_stops(stock_ubuntu):
     assert result.returncode == 1
     assert "Missing: git curl" in result.stdout
     assert not log.exists()
+
+
+STUCK = "Send the lines above to support@lium.io"
+
+
+@pytest.mark.parametrize("code, says_where_to_write", [(0, False), (1, True), (2, False)])
+def test_mine_sh_says_where_to_write_when_lium_mine_fails_and_keeps_its_exit_code(
+    stock_ubuntu, code, says_where_to_write
+):
+    env, _ = stock_ubuntu
+    for tool in ("git", "curl"):
+        _stub(Path(env["PATH"]) / tool, "exit 0\n")
+    _stub(Path(env["PATH"]) / "lium", f'[ "$2" = --help ] && echo "  --register TOKEN" && exit 0\nexit {code}\n')
+
+    result = subprocess.run(["bash", str(MINE_SH), "--register", "tok"], env=env, capture_output=True, text=True)
+
+    assert result.returncode == code, result.stdout + result.stderr
+    assert (STUCK in result.stdout) is says_where_to_write
+
+
+def test_mine_sh_says_where_to_write_when_it_stops_before_lium(stock_ubuntu):
+    env, log = stock_ubuntu
+    (Path(env["PATH"]) / "python3").unlink()
+
+    result = subprocess.run(["bash", str(MINE_SH), "--register", "tok"], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1 and not log.exists()
+    assert result.stdout.rstrip().splitlines()[-1].startswith("Stuck? " + STUCK)
