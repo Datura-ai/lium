@@ -106,8 +106,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     ui.warning(
         "The old pod can still be running when the new one starts. If the new pod writes to an attached volume at startup, "
         "check that the old workload has stopped before you move. Otherwise, before writing to that volume, "
-        f"wait for DELETED (user_initiated) in the output of\nlium describe {pod.id}\n"
-        "If it shows undeploy_failed, or you rent the whole server without a container (bare metal), "
+        f"run\nlium describe {pod.id} --json\nuntil last_event.to_status is DELETED and last_event.reason is user_initiated. "
+        "If the reason is undeploy_failed, or you rent the whole server without a container (bare metal), "
         "the stop was not confirmed: ask support before writing"
     )
     ui.warning("Moving ends any reserved term on this pod and may forfeit its deposit")

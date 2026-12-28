@@ -151,6 +151,7 @@ IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 MOVE_CHANGED_HINTS = {
     "backup_gone": "The pod was not changed. Look at its current backup, then decide again",
     "price_changed": "The pod was not changed. Look at its current price and backup, then decide again",
+    "conflict": "The pod was not changed. Look at its current price and backup, then decide again",
     "rate_limited": "The pod was not changed. Wait a minute, look at its current price and backup, then decide again",
     "BACKUP_STORAGE_BUSY": "The pod was not changed. When that backup or restore has ended, look at the pod's current "
                            "price and backup, then decide again",
@@ -3122,6 +3123,7 @@ class Lium:
             "backup_id": backup_id,
             "move_on_failed_start": False,
         }
+        confirmed_id = None
         try:
             # Rent and deletion can take longer than 30 s. Only v2 honors the backup and machine choices,
             # so even a same-origin redirect must not replay the POST on another route.
@@ -3137,16 +3139,40 @@ class Lium:
                 created = reply.json() if 200 <= reply.status_code < 300 else None
             except ValueError:
                 created = None
-            if (
-                not isinstance(created, dict)
-                or not _has_rent_id(created.get("id"))
-                or created["id"] == pod.id
-            ):
+            new_id = created.get("id") if isinstance(created, dict) else None
+            confirmed_id = new_id if _has_rent_id(new_id) and new_id != pod.id else None
+            if confirmed_id is None:
                 raise LiumServerError(
                     "the answer does not confirm a new pod",
                     request_id=reply.headers.get("X-Request-Id"),
                 )
+            moved_to = created.get("executor_id")
+            if moved_to and moved_to != target["executor_id"]:  # the API answers a second move with the first one's pod
+                raise LiumError(
+                    f"Pod {pod.id} had already been moved: its new pod {confirmed_id} is on machine {moved_to}, "
+                    f"not on {target['executor_id']}. Nothing was rented for this move",
+                    code="already_moved", data={"id": confirmed_id, "executor_id": moved_to},
+                    hint="Keep the new pod and do not move again. 'lium ps' shows its machine and price",
+                    request_id=reply.headers.get("X-Request-Id"),
+                )
+            self._failed_moves.discard(pod.id)
+            self._release_ssh(pod)  # waits up to 10 s for ssh; the old pod can still answer, so its host key stays pinned
+            return {
+                "id": confirmed_id,
+                "name": created.get("pod_name"),
+                "status": created.get("status"),
+                "huid": generate_huid(confirmed_id),
+                "ssh_cmd": created.get("ssh_connect_cmd") or None,
+                "executor_id": created.get("executor_id"),
+            }
         except (requests.RequestException, LiumError, KeyboardInterrupt) as e:
+            if confirmed_id is not None:
+                if not isinstance(e, KeyboardInterrupt):
+                    raise
+                raise LiumMoveInterruptedError.after_confirmation(
+                    pod.id, confirmed_id, executor_id=target["executor_id"],
+                    request_id=reply.headers.get("X-Request-Id"),
+                ) from e
             # rental() skips removal for IDs in _failed_moves even if the caller catches this error.
             reason = f"{type(e).__name__}: {e}"
             if isinstance(e, KeyboardInterrupt):
@@ -3168,31 +3194,6 @@ class Lium:
             raise LiumRentOutcomeUnknownError(
                 message, executor_id=target["executor_id"], code="rent_outcome_unknown", hint=hint,
                 request_id=request_id,
-            ) from e
-        try:
-            moved_to = created.get("executor_id")
-            if moved_to and moved_to != target["executor_id"]:  # the API answers a second move with the first one's pod
-                raise LiumError(
-                    f"Pod {pod.id} had already been moved: its new pod {created['id']} is on machine {moved_to}, "
-                    f"not on {target['executor_id']}. Nothing was rented for this move",
-                    code="already_moved", data={"id": created["id"], "executor_id": moved_to},
-                    hint="Keep the new pod and do not move again. 'lium ps' shows its machine and price",
-                    request_id=reply.headers.get("X-Request-Id"),
-                )
-            self._failed_moves.discard(pod.id)
-            self._release_ssh(pod)  # waits up to 10 s for ssh; the old pod can still answer, so its host key stays pinned
-            return {
-                "id": created["id"],
-                "name": created.get("pod_name"),
-                "status": created.get("status"),
-                "huid": generate_huid(created["id"]),
-                "ssh_cmd": created.get("ssh_connect_cmd") or None,
-                "executor_id": created.get("executor_id"),
-            }
-        except KeyboardInterrupt as e:
-            raise LiumMoveInterruptedError.after_confirmation(
-                pod.id, created["id"], executor_id=target["executor_id"],
-                request_id=reply.headers.get("X-Request-Id"),
             ) from e
 
     def reset_gpu(

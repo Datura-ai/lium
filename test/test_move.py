@@ -1,6 +1,7 @@
 """`lium move` / `Lium.move`: a pod from a dead machine goes to another one with the same GPUs (DAH-8958)."""
 
 import json
+import sys
 
 import pytest
 import requests
@@ -110,6 +111,16 @@ def test_a_rate_limited_move_is_a_refusal_and_is_not_sent_again(api):
     assert len(api.sent) == 1 and "decide again" in refused.value.hint
 
 
+def test_a_refused_move_never_says_retry(api):
+    api.answers = [LiumError("API error 409: The node's price changed. Please retry the rental.", code="conflict", hint="Re-read it and retry.")]
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    with pytest.raises(LiumError) as refused:
+        lium.move(pod)
+    assert str(refused.value) == "API error 409: The node's price changed."
+    assert "retry" not in refused.value.hint and "decide again" in refused.value.hint
+
+
 @pytest.mark.parametrize("empty_preview", [False, True])
 def test_cli_moves_nothing_when_the_backup_changes_during_confirmation(
     api, monkeypatch, empty_preview
@@ -148,15 +159,30 @@ def test_missing_backup_id_stops_sdk_and_cli_before_the_move(api, monkeypatch):
     assert not api.sent
 
 
-def test_ctrl_c_after_a_confirmed_move_names_the_new_pod(api, monkeypatch):
+@pytest.mark.parametrize("when", ["handoff", "ssh"])
+def test_ctrl_c_after_a_confirmed_move_names_the_new_pod(api, monkeypatch, when):
     def interrupted(self, pod):
         raise KeyboardInterrupt
+
+    def interrupt_after_validation(frame, event, arg):
+        if frame.f_code is Lium.move.__code__:
+            if event == "line" and frame.f_locals.get("confirmed_id"):
+                raise KeyboardInterrupt
+            return interrupt_after_validation
 
     confirmed = _Resp(NEW)
     confirmed.headers = {"X-Request-Id": "req-1"}
     api.answers = [confirmed]
-    monkeypatch.setattr(Lium, "_release_ssh", interrupted)
-    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    previous = sys.gettrace()
+    try:
+        if when == "handoff":
+            sys.settrace(interrupt_after_validation)
+        else:
+            monkeypatch.setattr(Lium, "_release_ssh", interrupted)
+        result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    finally:
+        sys.settrace(previous)
+    assert result.exit_code == EXIT_API_ERROR, result.output
     failure = json.loads(result.stderr.splitlines()[-1])
     assert failure["error"]["code"] == "move_interrupted" and "new pod is pod-new" in failure["error"]["message"]
     assert failure["data"] == {"id": "pod-new", "request_id": "req-1"} and len(api.sent) == 1
@@ -168,6 +194,7 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["id"] == "pod-new"
     assert "$3.00/h (this pod: $2.00/h)" in result.stderr
+    assert "\nlium describe pod-old --json\n" in result.stderr
     assert api.sent == [{
         "executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False,
         "backup_id": "backup-1", "move_on_failed_start": False,
