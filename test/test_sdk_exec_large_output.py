@@ -126,7 +126,7 @@ def _probe(wire_bytes, tail, limit):
         ssh_connection=lambda pod: nullcontext(ssh),
         _remote_command=lambda pod, command, **kwargs: nullcontext(ssh.exec_command(command)),
     )
-    run = lambda: Lium.exec(client, SimpleNamespace(name="p", huid="p"), command="probe", max_output_bytes=limit)
+    run = lambda **kw: Lium.exec(client, SimpleNamespace(name="p", huid="p"), command="probe", max_output_bytes=limit, **kw)
     return run, closed
 
 
@@ -136,6 +136,14 @@ def test_exec_output_past_the_limit_closes_the_channel_only(wire_bytes, limit):
     with pytest.raises(OutputLimitExceeded):
         run()
     assert "channel" in closed and "connection" not in closed
+
+
+def test_exec_hands_every_chunk_to_on_output():
+    run, _ = _probe(200_000, b"end", 1024**2)
+    chunks = []
+    result = run(on_output=lambda stream, chunk: chunks.append((stream, chunk)))
+    assert len(chunks) > 1 and {stream for stream, _ in chunks} == {"stdout"}
+    assert b"".join(chunk for _, chunk in chunks).decode() == result["stdout"]
 
 
 def test_exec_limit_counts_raw_bytes_not_decoded_text():
