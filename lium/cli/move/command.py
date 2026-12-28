@@ -94,8 +94,10 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         )
         ui.warning(
             "Lium requests deletion of the old pod before the files are restored. "
-            "If the restore fails, the backup may be the only copy left. Save its ID to restore it to any running pod:\n"
-            f"lium bk restore <running pod> --id {options['backup_id']}"
+            "If the restore fails, the backup may be the only copy left. Save its ID. "
+            "To restore it, use a running pod in the original workspace and an API key with access to both the backup "
+            "and the pod. For --to, choose a new or empty directory inside the destination pod's local volume.\n"
+            f"lium bk restore <pod-id> --id {options['backup_id']} --to <path>"
         )
     else:
         ui.warning("Backup: none; the files of this pod are lost, except on an attached volume")

@@ -295,7 +295,11 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     assert json.loads(result.stdout)["id"] == "pod-new"
     assert "$3.00/h (this pod: $2.00/h)" in result.stderr
     assert "\nlium describe pod-old --json\n" in result.stderr
-    assert "\nlium bk restore <running pod> --id backup-1\n" in result.stderr
+    preview = " ".join(result.stderr.split())
+    assert "a running pod in the original workspace" in preview
+    assert "an API key with access to both the backup and the pod" in preview
+    assert "a new or empty directory inside the destination pod's local volume" in preview
+    assert "\nlium bk restore <pod-id> --id backup-1 --to <path>\n" in result.stderr
     assert api.sent == [{
         "executor_id": "node-b", "expected_price_per_gpu_hour": 3.0, "allow_empty": False,
         "backup_id": "backup-1", "move_on_failed_start": False,
