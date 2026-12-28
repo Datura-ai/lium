@@ -684,7 +684,7 @@ def unset_notice_period(ctx: click.Context, node_id: str) -> None:
     render(ctx, body, summary=f"notice period cleared: {node_id}")
 
 
-@node_command.command("notify-added", short_help="Mark a machine request fulfilled.")
+@node_command.command("notify-added", short_help="Mail the renter that this node fits their request.")
 @click.argument("node_id", required=True)
 @click.option("--request-id", "machine_request_id", required=True)
 @with_provider_overrides
