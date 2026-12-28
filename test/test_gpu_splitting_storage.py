@@ -567,6 +567,34 @@ def _dev(name, type_, children=(), mount=None, pkname=None, path=None):
             "mountpoints": [mount] if mount else [None], "pkname": pkname, "children": list(children)}
 
 
+def test_raid0_keeps_the_fixed_pair_when_a_usb_disk_reports_rm_zero(monkeypatch):
+    disks = [
+        dict(_dev("nvme1n1", "disk"), size=101 * GIB, rm=0, tran="nvme"),
+        dict(_dev("nvme2n1", "disk"), size=101 * GIB, rm=0, tran="nvme"),
+        dict(_dev("sdb", "disk"), size=101 * GIB, rm=0, tran="usb"),
+    ]
+    monkeypatch.setattr(storage, "_device_node_exists", lambda device: True)
+    preflight = _sample_preflight()
+    preflight.block_devices = storage.load_block_devices(_lsblk(disks))
+    commands = []
+
+    def run_command(args, check=True, capture=True):
+        commands.append(args)
+        return CommandResult(args, "", "", 0)
+
+    monkeypatch.setattr(gpu_splitting, "run_command", run_command)
+    monkeypatch.setattr(gpu_splitting.shutil, "which", lambda name: name)
+    monkeypatch.setattr(gpu_splitting, "load_daemon_json", lambda path: {})
+    pair = ["/dev/nvme1n1", "/dev/nvme2n1"]
+    assert storage.joinable_disks(preflight.block_devices) == pair
+    plan = gpu_splitting._build_setup_plan(preflight, None)
+    gpu_splitting._prepare_partition(plan, set())
+
+    create = ["mdadm", "--create", storage.RAID_DEVICE, "--run", "--level=0"]
+    create += ["--raid-devices=2", *pair]
+    assert [cmd for cmd in commands if cmd[0] == "mdadm"] == [create]
+
+
 def _verdicts(runner, root_source):
     from unittest import mock
 

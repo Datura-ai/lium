@@ -514,7 +514,7 @@ def joinable_disks(blank_disks: list[BlockDevice]) -> list[str]:
     """The disks of one size to join into one volume (RAID0): the size with the most space in all, two disks or more."""
     by_size: dict[int, dict[str, str]] = {}
     for disk in blank_disks:
-        if disk.is_removable:
+        if disk.is_removable or (disk.transport or "").lower() in NON_LOCAL_TRANSPORTS:
             continue
         # a drive seen twice (two paths, two namespaces) shows one serial and must not be joined with itself
         by_size.setdefault(disk.size_bytes, {}).setdefault(disk.serial or disk.path, disk.path)
