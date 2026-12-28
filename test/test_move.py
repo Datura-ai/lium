@@ -3,6 +3,7 @@
 import copy
 import json
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import click
 import pytest
@@ -445,6 +446,42 @@ def test_cli_describe_finds_the_old_pods_history_before_a_matching_name(
         manifest["pod"]["id"] == old_id
         and manifest["last_event"]["reason"] == "undeploy_failed"
     )
+
+
+@pytest.mark.parametrize("listed, code", [(True, 0), (False, EXIT_API_ERROR)])
+def test_cli_describe_shows_the_live_pod_when_the_history_lookup_drops(api, monkeypatch, listed, code):
+    old_id = "11111111-1111-4111-8111-111111111111"
+    api.pods = [{**POD, "pod_name": old_id}] if listed else []
+
+    def dropped(self, pod_id):
+        raise requests.ConnectionError("reset")
+
+    monkeypatch.setattr(Lium, "pod_events", dropped)
+    monkeypatch.setattr(Lium, "pod", lambda self, pod_id: {})
+    monkeypatch.setattr("lium.cli.describe.command.billed_totals", lambda lium, pods: {})
+    result = CliRunner().invoke(cli, ["describe", old_id, "--json"])
+    assert result.exit_code == code, result.output
+    assert ("pod-old" in result.stdout) is listed
+
+
+@pytest.mark.parametrize("args", [["bk", "restore-logs", "pod-old"], ["move", "pod-old", "--yes"]])
+def test_cli_starts_the_login_on_a_terminal_without_an_api_key(api, monkeypatch, args):
+    from lium.cli import settings
+
+    logins = []
+
+    def login(self, ctx):
+        logins.append(1)
+        monkeypatch.setenv("LIUM_API_KEY", "test")
+        return SimpleNamespace(ok=True)
+
+    monkeypatch.delenv("LIUM_API_KEY")
+    monkeypatch.setattr(settings.config, "get", lambda key, default=None: None)
+    monkeypatch.setattr(utils, "is_interactive", lambda: True)
+    monkeypatch.setattr("lium.cli.init.actions.SetupApiKeyAction.execute", login)
+    monkeypatch.setattr(Lium, "restore_logs", lambda self, pod: [])
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0 and logins == [1], result.output
 
 
 def test_cli_restore_hint_follows_only_the_replacement_uuid(api, monkeypatch):

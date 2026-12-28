@@ -2119,8 +2119,8 @@ class Lium:
         because the original request may have started a billing pod; pass
         ``termination_hours`` so such a pod still ends on its own (the hours
         count from when the pod is running, not from the request).
-        A pod whose :meth:`move` failed is kept, with a warning: it can hold
-        the only copy of its files.
+        A pod whose :meth:`move` on this client failed is kept, with a
+        warning: it can hold the only copy of its files.
 
         Args:
             executor_id: Target node ID.

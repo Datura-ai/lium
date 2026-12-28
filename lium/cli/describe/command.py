@@ -2,6 +2,7 @@
 
 import json
 import click
+import requests
 from rich.text import Text
 
 from lium.sdk import Lium
@@ -43,7 +44,12 @@ def describe_command(pod_id: str, json_output: bool, output_format: str):
     pod = resolve_pod(lium, pod_id, show_progress=not json_output)
 
     # A live pod named after an old UUID must not hide that pod's deletion history after a move.
-    events = pod_history(lium, pod_id) if pod is None or pod.id != pod_id else []
+    try:
+        events = pod_history(lium, pod_id) if pod is None or pod.id != pod_id else []
+    except requests.RequestException:
+        if pod is None:
+            raise
+        events = []  # the listing already answered for the live pod
     if events:
         manifest = display.build_gone_manifest(pod_id, events)
         if json_output:

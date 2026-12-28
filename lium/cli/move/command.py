@@ -12,6 +12,7 @@ from lium.cli.utils import (
     EXIT_API_ERROR,
     EXIT_CONFIGURATION_ERROR,
     EXIT_GENERAL_ERROR,
+    ensure_api_key,
     format_date,
     handle_errors,
     json_output_requested,
@@ -59,6 +60,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
       lium move my-pod --to cosmic-hawk-f2
       lium move 11111111-1111-4111-8111-111111111111 --yes --json
     """
+    if not json_output:
+        ensure_api_key()
     lium = Lium()
     show_workspace(lium, acting=True, on_stderr=json_output)
     try:
