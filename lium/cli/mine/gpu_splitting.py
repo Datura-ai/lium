@@ -1049,22 +1049,24 @@ def _print_action_details(plan: SetupPlan):
     )
 
 
-def _confirm_plan(plan: SetupPlan, yes: bool, explicit_device: bool = False) -> Optional[str]:
+def _confirm_plan(plan: SetupPlan, yes: bool, explicit_disks: bool = False) -> Optional[str]:
     """Print the destructive plan and gate execution behind confirmation.
 
     No system commands run here. This is intentionally the last stop before the
     setup path starts issuing host-changing commands such as `systemctl stop`,
     `parted`, `mkfs.xfs`, and `mount`. Consent is the operator typing the target's
-    path at a terminal, or `--yes` with the disk named by `--device`. An image file
-    formats nothing that exists, so `--yes` alone is enough for it; so it is for joining blank disks. Returns the one
-    disk the operator picked instead of joining them.
+    path at a terminal, or `--yes` with the disk named by `--device` or the join by `--raid0`. An image file
+    formats nothing that exists, so `--yes` alone is enough for it. Returns the one disk the operator picked instead
+    of joining them.
     """
     _print_action_details(plan)
     loop_file = plan.target.classification == "loop_file"
     disks = plan.target.raid_disks
     if yes:
-        if not explicit_device and not loop_file and not disks:
-            raise RuntimeError("--yes formats a disk without asking, so it needs --device naming that disk")
+        if not explicit_disks and not loop_file:
+            raise RuntimeError(
+                "--yes erases disks without asking, so it needs --device naming the disk, or --raid0 to join blank disks"
+            )
         return None
     if not sys.stdin.isatty():
         console.warning("Confirming needs an interactive terminal (or --device <disk> --yes).")
@@ -1632,12 +1634,19 @@ def gpu_splitting_verify_command():
 @_IMAGE_FILE_OPTION
 @_IMAGE_SIZE_OPTION
 @_MINE_DIR_OPTION
-@click.option("--yes", is_flag=True, help="Skip interactive confirmation")
+@click.option("--raid0", is_flag=True, help="ERASE the blank disks of one size and join them as one volume (RAID0)")
+@click.option(
+    "--yes", is_flag=True,
+    help="Skip interactive confirmation; without --device or --raid0 it only creates an XFS image file",
+)
 @gpu_command_errors
 def gpu_splitting_setup_command(
-    device: Optional[Path], image_file: Optional[Path], image_size_gib: Optional[int], mine_dir: Optional[Path], yes: bool
+    device: Optional[Path], image_file: Optional[Path], image_size_gib: Optional[int], mine_dir: Optional[Path],
+    raid0: bool, yes: bool,
 ):
     """Perform end-to-end Docker storage setup for GPU splitting."""
+    if raid0 and (device or image_file or image_size_gib):
+        raise RuntimeError("--raid0 joins blank disks; pass it without --device, --file and --size")
     _print_gpu_splitting_requirements()
     with timed_step_status(1, 2, "Running preflight inspection"):
         preflight = _preflight()
@@ -1650,11 +1659,15 @@ def gpu_splitting_setup_command(
             str(image_file) if image_file else None,
             image_size_gib,
             mine_dir,
+            # unattended, a disk is erased only when the command names it
+            force_image_file=yes and not (device or raid0),
             progress=show,
         )
+    if raid0 and not plan.target.raid_disks:
+        raise RuntimeError("--raid0 needs two or more blank disks of one size; `lium gpu-splitting check` lists the disks")
 
     try:
-        one_disk = _confirm_plan(plan, yes, explicit_device=device is not None)
+        one_disk = _confirm_plan(plan, yes, explicit_disks=raid0 or device is not None)
         if one_disk:
             plan = _build_setup_plan(preflight, one_disk)
     except click.Abort:

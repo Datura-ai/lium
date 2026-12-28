@@ -466,11 +466,31 @@ def test_any_other_answer_to_the_join_question_changes_nothing(monkeypatch, tmp_
         gpu_splitting._confirm_plan(_raid_plan(tmp_path), yes=False)
 
 
-def test_yes_joins_blank_disks_but_does_not_format_a_single_one(monkeypatch, tmp_path):
+@pytest.mark.parametrize("options,planned", [(["--yes"], "loop_file"), (["--raid0", "--yes"], "raid0")])
+def test_unattended_setup_joins_two_blank_disks_only_when_told_to(monkeypatch, tmp_path, options, planned):
+    executed = []
+    preflight = _raid_plan(tmp_path).preflight
+    image_file = plan_loop_file_target([_filesystem("/", 300)], "/var/lib/docker")
+    monkeypatch.setattr(gpu_splitting, "_preflight", lambda: preflight)
+    monkeypatch.setattr(gpu_splitting, "_storage_already_set_up", lambda: False)
+    monkeypatch.setattr(gpu_splitting, "_check_target_device", lambda *a: None)
+    monkeypatch.setattr(gpu_splitting, "_loop_file_target", lambda *a: image_file)
+    monkeypatch.setattr(gpu_splitting, "_execute_setup", lambda plan: executed.append(plan.target))
+    monkeypatch.setattr(gpu_splitting, "run_command", lambda args, *a: CommandResult(args, "uuid-test", "", 0))
+
+    result = CliRunner().invoke(gpu_splitting.gpu_splitting_command, ["setup", *options])
+
+    assert result.exit_code == 0, result.output
+    assert [target.classification for target in executed] == [planned]
+    assert executed[0].raid_disks == (["/dev/nvme1n1", "/dev/nvme2n1"] if planned == "raid0" else [])
+
+
+def test_yes_alone_never_confirms_erasing_a_disk(monkeypatch, tmp_path):
     monkeypatch.setattr(gpu_splitting.console, "print", lambda *a, **k: None)
-    assert gpu_splitting._confirm_plan(_raid_plan(tmp_path), yes=True) is None
-    with pytest.raises(RuntimeError, match="needs --device"):
-        gpu_splitting._confirm_plan(_sample_plan(), yes=True)
+    assert gpu_splitting._confirm_plan(_raid_plan(tmp_path), yes=True, explicit_disks=True) is None
+    for plan in (_raid_plan(tmp_path), _sample_plan()):
+        with pytest.raises(RuntimeError, match="needs --device naming the disk, or --raid0"):
+            gpu_splitting._confirm_plan(plan, yes=True)
 
 
 def _run_raid_setup(monkeypatch, tmp_path, fail_at=(), still_mounted=False):
