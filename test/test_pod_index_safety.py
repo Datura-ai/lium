@@ -283,8 +283,9 @@ def _run(monkeypatch, module, pods, args, fake=None, **kwargs):
     fake = fake or _FakeLium
     fake.pods = pods
     monkeypatch.setattr(module, "Lium", fake)
-    if hasattr(module, "ensure_config"):
-        monkeypatch.setattr(module, "ensure_config", lambda: None)
+    for setup in ("ensure_config", "ensure_api_key"):
+        if hasattr(module, setup):
+            monkeypatch.setattr(module, setup, lambda: None)
     return CliRunner().invoke(cli, args, **kwargs)
 
 
