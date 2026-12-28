@@ -373,6 +373,7 @@ def test_config_dir_is_created_with_its_parents(monkeypatch, tmp_path):
 @pytest.mark.parametrize("ttl, init_delay, latency, approved_at, end", [
     (600, 0, lambda t: 0, 597, 599),
     (45, 0, lambda t: 1, None, 45),
+    (600, 5, lambda t: 0, 597, 599),
     (600, 5, lambda t: 4.2 if t == 595 else 0, 597, 599.2),
 ])
 def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch, capsys, ttl, init_delay, latency, approved_at, end):
@@ -387,7 +388,8 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
     class Answer:
         status_code = 200
 
-        def __init__(self, delay):
+        def __init__(self, delay, *, init=False):
+            self.init = init
             self.approved = approved_at is not None and approved_at <= now < ttl
             advance(delay)
 
@@ -395,14 +397,15 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
             pass
 
         def json(self):
+            if self.init:
+                return {"browser_url": url, "session_id": "session", "expires_in_seconds": ttl}
             if self.approved:
                 return {"status": "approved", "api_key": "sk_x"}
-            return {"status": "pending", "browser_url": url, "session_id": "session", "expires_in_seconds": ttl,
-                    "expires_at": "1970-01-01T01:10:00Z" if init_delay else None}
+            return {"status": "pending", "expires_at": "1970-01-01T01:10:00Z" if init_delay else None}
 
     monkeypatch.setattr(init_auth_module.ui.console, "_width", 64)
     monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: True)
-    monkeypatch.setattr(init_auth_module.requests, "post", lambda *a, **k: Answer(init_delay))
+    monkeypatch.setattr(init_auth_module.requests, "post", lambda *a, **k: Answer(init_delay, init=True))
     monkeypatch.setattr(init_auth_module.requests, "get", lambda *a, **k: Answer(latency(now)))
     monkeypatch.setattr(init_auth_module.time, "time", lambda: 3600 + now)
     monkeypatch.setattr(init_auth_module.time, "monotonic", lambda: now)

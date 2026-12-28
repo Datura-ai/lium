@@ -32,20 +32,13 @@ class quiet_fds:
 def init_auth() -> tuple[str, str, float]:
     """Request a new auth session. Returns (browser_url, session_id, expires_in_seconds)."""
     url = "https://lium.io/api/cli-auth/init"
-    requested_at = time.monotonic()
     resp = requests.post(url, timeout=10)
     resp.raise_for_status()
     data = resp.json()
-    expires_in = data.get("expires_in_seconds", 600)
-    if expires_at := parse_api_timestamp(data.get("expires_at")):
-        left = expires_at.timestamp() - time.time()
-        # Even with clock skew, a newly issued session cannot be older than this request.
-        if "expires_in_seconds" in data:
-            left = max(left, expires_in - (time.monotonic() - requested_at))
-        expires_in = min(expires_in, left)
-    return data["browser_url"], data["session_id"], expires_in
+    return data["browser_url"], data["session_id"], data.get("expires_in_seconds", 600)
 
-def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5, deadline: float = float("inf")) -> Optional[str]:
+def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
+              deadline: float = float("inf"), earliest_deadline: Optional[float] = None) -> Optional[str]:
     """Poll for auth approval until max_attempts or the deadline. Returns API key or None on timeout."""
     url = f"https://lium.io/api/cli-auth/poll/{session_id}"
     while max_attempts > 0 and (left := deadline - time.monotonic()) > 0:
@@ -57,6 +50,12 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5, deadl
                 data = resp.json()
                 if data.get("status") == "approved":
                     return data.get("api_key")
+                if earliest_deadline is not None and data.get("status") == "pending":
+                    if expires_at := parse_api_timestamp(data.get("expires_at")):
+                        # Even with clock skew, the session was issued during the init POST.
+                        remaining = expires_at.timestamp() - time.time()
+                        deadline = min(deadline, max(earliest_deadline, time.monotonic() + remaining))
+                        earliest_deadline = None
         except KeyboardInterrupt:
             return None
         except Exception:
@@ -71,6 +70,7 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5, deadl
 def browser_auth() -> Optional[str]:
     """Open browser for authentication and poll for approval."""
     try:
+        requested_at = time.monotonic()
         browser_url, session_id, expires_in = init_auth()
         deadline = time.monotonic() + expires_in
     except Exception as e:
@@ -82,7 +82,8 @@ def browser_auth() -> Optional[str]:
     with quiet_fds():
         webbrowser.open(browser_url)
     ui.info("Waiting up to 10 minutes for your approval; Ctrl-C stops.")
-    return poll_auth(session_id, max_attempts=float("inf"), deadline=deadline)
+    return poll_auth(session_id, max_attempts=float("inf"), deadline=deadline,
+                     earliest_deadline=requested_at + expires_in)
 
 
 class _HandBack(BaseHTTPRequestHandler):
