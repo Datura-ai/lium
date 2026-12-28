@@ -28,20 +28,21 @@ class quiet_fds:
         os.close(self._stdout); os.close(self._stderr)
         self._null.close()
 
-def init_auth() -> tuple[str, str]:
-    """Request a new auth session. Returns (browser_url, session_id)."""
+def init_auth() -> tuple[str, str, int]:
+    """Request a new auth session. Returns (browser_url, session_id, expires_in_seconds)."""
     url = "https://lium.io/api/cli-auth/init"
     resp = requests.post(url, timeout=10)
     resp.raise_for_status()
     data = resp.json()
-    return data["browser_url"], data["session_id"]
+    return data["browser_url"], data["session_id"], data.get("expires_in_seconds", 600)
 
-def poll_auth(session_id: str, max_attempts: int = 120, interval: int = 5) -> Optional[str]:
-    """Poll for auth approval, by default for the 10 minutes the approval page accepts it. Returns API key or None on timeout."""
+def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5, deadline: float = float("inf")) -> Optional[str]:
+    """Poll for auth approval until max_attempts or the deadline. Returns API key or None on timeout."""
     url = f"https://lium.io/api/cli-auth/poll/{session_id}"
-    for _ in range(max_attempts):
+    while max_attempts > 0 and (left := deadline - time.monotonic()) > 0:
+        max_attempts -= 1
         try:
-            resp = requests.get(url, timeout=5)
+            resp = requests.get(url, timeout=min(5, left))
             if resp.status_code == 200:
                 data = resp.json()
                 if data.get("status") == "approved":
@@ -50,22 +51,26 @@ def poll_auth(session_id: str, max_attempts: int = 120, interval: int = 5) -> Op
             return None
         except Exception:
             pass
-        time.sleep(interval)
+        left = deadline - time.monotonic()
+        # wake one second before the deadline for a last poll
+        time.sleep(max(0, min(interval, left - 1 if left > 1 else left)))
     return None
 
 def browser_auth() -> Optional[str]:
     """Open browser for authentication and poll for approval."""
     try:
-        browser_url, session_id = init_auth()
+        browser_url, session_id, expires_in = init_auth()
+        deadline = time.monotonic() + expires_in
     except Exception as e:
         ui.error(f"Failed to request auth URL: {e}")
         return None
 
-    ui.info(f"Approve this login in your browser: {browser_url}")
+    ui.info("Approve this login in your browser:")
+    ui.print(browser_url, soft_wrap=True)
     with quiet_fds():
         webbrowser.open(browser_url)
     ui.info("Waiting up to 10 minutes for your approval; Ctrl-C stops.")
-    return poll_auth(session_id)
+    return poll_auth(session_id, max_attempts=float("inf"), deadline=deadline)
 
 
 class _HandBack(BaseHTTPRequestHandler):

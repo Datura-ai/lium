@@ -153,7 +153,7 @@ class RequestAuthUrlAction:
         if current_key and not self.replace:
             return ActionResult(ok=True, data={"already_configured": True})
 
-        browser_url, session_id = init_auth()
+        browser_url, session_id, _ = init_auth()
 
         ui.info("Open this URL to authenticate:")
         ui.print(f"\n  {browser_url}\n")

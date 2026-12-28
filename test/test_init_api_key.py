@@ -370,21 +370,35 @@ def test_config_dir_is_created_with_its_parents(monkeypatch, tmp_path):
     assert manager.config_dir.is_dir()
 
 
-def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch, capsys):
+@pytest.mark.parametrize("ttl, latency, approved_at, end", [(600, 0, 597, 599), (45, 1, None, 45)])
+def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch, capsys, ttl, latency, approved_at, end):
     """The page accepts an approval for 10 minutes; a person who needed 35 seconds got "Authentication failed"."""
-    polls = []
+    now = 0
+    url = "https://lium.io/cli/approve/" + "x" * 43
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
 
     class Answer:
         status_code = 200
 
+        def raise_for_status(self):
+            pass
+
         def json(self):
-            return {"status": "approved", "api_key": "sk_x"} if len(polls) == 119 else {"status": "pending"}
+            if approved_at is not None and now >= approved_at:
+                return {"status": "approved", "api_key": "sk_x"}
+            return {"status": "pending", "browser_url": url, "session_id": "session", "expires_in_seconds": ttl}
 
-    monkeypatch.setattr(init_auth_module, "init_auth", lambda: ("https://lium.io/cli/approve/abc", "session"))
+    monkeypatch.setattr(init_auth_module.ui.console, "_width", 64)
     monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: True)
-    monkeypatch.setattr(init_auth_module.requests, "get", lambda *a, **k: polls.append(1) or Answer())
-    monkeypatch.setattr(init_auth_module.time, "sleep", lambda s: None)
+    monkeypatch.setattr(init_auth_module.requests, "post", lambda *a, **k: Answer())
+    monkeypatch.setattr(init_auth_module.requests, "get", lambda *a, **k: advance(latency) or Answer())
+    monkeypatch.setattr(init_auth_module.time, "monotonic", lambda: now)
+    monkeypatch.setattr(init_auth_module.time, "sleep", advance)
 
-    assert init_auth_module.browser_auth() == "sk_x"
-    # the link is there also when the browser "opened": over SSH or in a coding agent nobody sees that page
-    assert "https://lium.io/cli/approve/abc" in capsys.readouterr().out.replace("\n", "")
+    assert init_auth_module.browser_auth() == ("sk_x" if approved_at else None)
+    assert now == end
+    # the link is there, unbroken, also when the browser "opened": over SSH or in a coding agent nobody sees that page
+    assert url in capsys.readouterr().out
