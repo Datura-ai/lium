@@ -3026,7 +3026,9 @@ class Lium:
 
     @staticmethod
     def _move_unavailable(error: Optional[LiumNotFoundError] = None) -> LiumError:
-        if error and (error.code not in (None, "not_found") or str(error) != "Resource not found: Not Found"):
+        if error and (
+            error.code not in (None, "not_found", "route_not_found") or str(error) != "Resource not found: Not Found"
+        ):
             return error  # keep the API's error for a missing pod, node or template
         return LiumError(
             "This API does not support moves from the CLI or SDK. The pod was not changed.",

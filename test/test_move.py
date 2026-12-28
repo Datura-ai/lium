@@ -71,6 +71,7 @@ def api(monkeypatch, tmp_path):
             return answer
         if url.endswith("/pods/pod-recovery/restore"):
             state.restored = kwargs["json"]
+            state.restore_key = kwargs["headers"]["X-API-KEY"]
             return _Resp({})
         if url.endswith("/users/me"):
             return _Resp({})  # a server without workspaces
@@ -101,9 +102,11 @@ def test_restore_uses_the_saved_backup_id_from_the_move_preview(api):
     backup_id = lium.move_targets(old)["backup_id"]
     lium.move(old, expected_backup_id=backup_id)
     api.pods = [{**POD, "id": "pod-recovery", "node_offline": False}]
-    (running,) = lium.ps()
-    lium.restore(running, backup_id=backup_id)
+    owner = Lium(Config(api_key="workspace-owner"))
+    (running,) = owner.ps()
+    owner.restore(running, backup_id=backup_id, restore_path="/root/recovery")
     assert api.restored["backup_id"] == api.sent[0]["backup_id"] == "backup-1"
+    assert api.restore_key == "workspace-owner" and api.restored["restore_path"] == "/root/recovery"
 
 
 @pytest.mark.parametrize("answer", [{**NEW, "executor_id": "node-b"}, {**NEW, "replayed": True}])
@@ -216,6 +219,10 @@ def test_an_unsupported_preview_stops_sdk_and_cli_before_the_move(api, monkeypat
 @pytest.mark.parametrize("body, code", [
     ({"detail": "Not Found"}, "move_unavailable"),
     ({"message": "Not Found", "error": {"code": "not_found"}}, "move_unavailable"),
+    ({"success": False, "status_code": 404, "message": "Not Found", "request_id": "req-1",
+      "error": {"code": "route_not_found", "message": "Not Found", "hint": None, "request_id": "req-1"}},
+     "move_unavailable"),
+    ({"message": "Not Found.", "error": {"code": "route_not_found"}}, "route_not_found"),
     ({"message": "Not Found", "error": {"code": "pod_not_found"}}, "pod_not_found"),
     ({"detail": "Node not found"}, "not_found"),
     ({"detail": "Template not found"}, "not_found"),
@@ -229,6 +236,7 @@ def test_cli_only_a_missing_move_route_gives_the_portal_hint(api, body, code):
     failure = json.loads(result.stderr.splitlines()[-1])
     assert failure["error"]["code"] == code and failure["data"]["request_id"] == "req-1"
     assert failure["error"]["hint"].startswith("Move it on its page") == (code == "move_unavailable")
+    assert ("bare metal" in failure["error"]["hint"]) == (code == "move_unavailable")
 
 
 @pytest.mark.parametrize("when", ["handoff", "ssh"])

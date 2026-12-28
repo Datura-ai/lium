@@ -163,15 +163,18 @@ def test_sort_by_spent_uses_the_billed_total():
     assert [p.id for p in ordered] == ["p1", "p2"]
 
 
-def test_a_pod_that_is_not_charged_says_so_beside_its_status():
-    paused, billed = _pod("p1"), _pod("p2")
+def test_ps_and_describe_show_billing_pauses_beside_the_status():
+    paused, billed, pending = _pod("p1"), _pod("p2"), _pod("fast-deploy")
+    paused.node_offline = True
     paused.billing_paused = True
+    pending.status = "PENDING"
+    totals = {paused.id: 0.0, billed.id: 20.0, pending.id: 0.0}
 
-    assert _table_text([paused, billed], {}).count("billing paused") == 1
-    assert [display.compact_pod(pod)["billing_paused"] for pod in (paused, billed)] == [True, False]
-    for pod, says_so in ((paused, True), (billed, False)):
-        manifest = describe_display.build_manifest(pod)
+    assert _table_text([paused, billed, pending], totals).count("billing paused") == 1
+    for pod, says_so in ((paused, True), (billed, False), (pending, False)):
+        assert display.compact_pod(pod, billed=totals)["billing_paused"] is says_so
+        manifest = describe_display.build_manifest(pod, billed=totals)
         out = io.StringIO()
         Console(file=out, width=160).print(describe_display.build_manifest_table(manifest))
         assert manifest["billing"]["paused"] is says_so
-        assert ("RUNNING (billing paused)" in out.getvalue()) is says_so
+        assert (f"{pod.status} (billing paused)" in out.getvalue()) is says_so

@@ -622,7 +622,9 @@ with lium.rental(executor_id=node.id, name="eval", termination_hours=2) as pod:
 
 `lium.pod_by_name("job")` finds a pod by name, huid or id.
 
-`PodInfo.node_offline` flags a machine Lium sees as unavailable. `node_runtime_down` flags a failed container runtime. Both appear in `lium ps --format json`, next to `billing_paused`: true while the pod is charged nothing, even if its status still reads `RUNNING`. A reboot can trigger an alert.
+`PodInfo.node_offline` flags a machine Lium sees as unavailable. `node_runtime_down` flags a failed container runtime. Both appear in `lium ps --format json`. A reboot can trigger an alert.
+
+In `lium ps --format json`, `billing_paused` is true when Lium pauses compute billing on a normally billable pod. `lium describe <pod> --json` reports the same flag as `billing.paused`. A pod on an offline machine can still read `RUNNING` during a pause. A fast-deploy pod in `PENDING` can show `false` before compute billing starts.
 
 ```python
 from lium.sdk import Lium, LiumError
@@ -658,7 +660,7 @@ Omitting `expected_backup_id` selects the latest backup. If the preview showed n
 
 - Before writing to a shared volume, check `lium.pod_events(old.id)` for `to_status=DELETED` with `reason=user_initiated`. Ask support if history is missing, the reason is `undeploy_failed`, or the old pod was bare metal (a whole server without a container).
 - Once `ready = lium.wait_ready(new)` returns a pod, check `lium.restore_logs(ready)` for completion before using `<volume>/restored`.
-- If startup or restore fails and you selected a backup, use the saved ID before it expires. Call `lium.restore(running_pod, backup_id=backup_id)` with a running pod and a new or empty restore directory. For a workspace pod, give the billing owner that backup ID and ask them to open Backups in the original workspace and restore the backup to a running pod there.
+- If startup or restore fails and you selected a backup, restore it before it expires. Pass the saved ID to `lium.restore(running_pod, backup_id=backup_id, restore_path=fresh_path)`. Choose a new or empty directory under `running_pod.volume_path` for `fresh_path`. For a workspace pod, give the ID to the billing owner and ask them to make this call with their API key for the original workspace and a running pod there.
 - For `move_unavailable`, use the pod's page on lium.io, or support@lium.io for bare metal. For `already_moved`, keep the pod in `error.data["id"]` and do not move again. After `LiumRentOutcomeUnknownError` or `LiumMoveInterruptedError`, remove nothing and never retry. For `move_interrupted`, keep the new pod in `error.pod_id` and verify any restore. Otherwise send both pod IDs if available and any `error.request_id` to support@lium.io.
 
 A server or a training run should outlive the call that starts it. `run_background()` starts it detached with a PID file, an exit-code file and a log on the pod (plus the process's boot id and start time in a `.id` file, so `status()` and `kill()` never take a PID reused after a pod restart for the job; a job without that file reads `gone` and is not signalled), and the returned `Job` knows how to wait for it:
