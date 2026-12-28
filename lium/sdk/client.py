@@ -155,7 +155,7 @@ MOVE_CHANGED_HINTS = {
 }
 # "retry", "rent again": the API words most refusals of a move for a rent
 _REPEAT = r"(?:retry(?:ing)?|(?:rent|try|move)(?: it)? again)\b"
-_THEN_REPEAT = re.compile(rf",? (?:then|and|before) {_REPEAT}[^.;]*", re.IGNORECASE)
+_THEN_REPEAT = re.compile(rf",? (?:then|and|before) {_REPEAT}[^.;(]*(?<!\s)", re.IGNORECASE)
 # Older move endpoints describe an unresolved 409 only in the message or hint.
 UNFINISHED_MOVE_TEXTS = (
     "already in progress, or its outcome is unknown",
@@ -3038,11 +3038,13 @@ class Lium:
         if targets:
             raise LiumError(
                 f"The pod cannot move to '{executor_id}': it is not among the cheapest free machines with the pod's GPUs",
-                code="no_move_target", hint="Leave the machine out to take the cheapest one",
+                code="no_move_target", hint="Leave the machine out to see the cheapest one, look at its price and the pod's current backup, "
+                     "then decide again",
             )
         raise LiumError(
             "No free machine with the pod's GPUs right now; the pod was not changed",
-            code="no_move_target", hint="Try again later, or rent another GPU type with 'lium up'",
+            code="no_move_target", hint="When one is free, look at the machine, its price and the pod's current backup, then decide again. "
+                     "Or rent another GPU type with 'lium up'",
         )
 
     def move(

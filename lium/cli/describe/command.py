@@ -5,7 +5,7 @@ import click
 
 from lium.sdk import Lium
 from lium.cli import ui
-from lium.cli.utils import CliFailure, EXIT_POD_NOT_FOUND, ensure_config, handle_errors, resolve_output_format
+from lium.cli.utils import CliFailure, EXIT_POD_NOT_FOUND, ensure_api_key, handle_errors, resolve_output_format
 from lium.cli.ps.display import billed_totals
 from . import display
 from .actions import pod_detail, pod_history, resolve_pod
@@ -36,7 +36,7 @@ def describe_command(pod_id: str, json_output: bool, output_format: str):
     # is a script or an agent behind a pipe: it cannot answer a prompt, so a
     # missing key has to surface as the JSON error envelope Lium() raises.
     if not json_output:
-        ensure_config()
+        ensure_api_key()
 
     lium = Lium()
     pod = resolve_pod(lium, pod_id, show_progress=not json_output)

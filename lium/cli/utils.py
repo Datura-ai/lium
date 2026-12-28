@@ -1389,8 +1389,8 @@ def get_pytorch_template_id() -> Optional[str]:
     return newest_template.id
 
 
-def ensure_config():
-    from .init.actions import SetupApiKeyAction, SetupSshKeyAction
+def ensure_api_key():
+    from .init.actions import SetupApiKeyAction
     from lium.cli.settings import config
 
     if not config.get('api.api_key'):
@@ -1413,6 +1413,12 @@ def ensure_config():
         if not result.ok:
             raise CliFailure("api_key_setup_failed", result.error, EXIT_CONFIGURATION_ERROR)
 
+
+def ensure_config():
+    from .init.actions import SetupSshKeyAction
+    from lium.cli.settings import config
+
+    ensure_api_key()
     if not config.get('ssh.key_path'):
         # Setup SSH key
         action = SetupSshKeyAction()

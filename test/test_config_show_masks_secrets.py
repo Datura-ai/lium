@@ -166,7 +166,7 @@ def test_ps_does_not_print_the_full_key(monkeypatch):
     from lium.cli.ps import command as ps_module
 
     monkeypatch.setattr(ps_module, "Lium", _FakeLium)
-    monkeypatch.setattr(ps_module, "ensure_config", lambda: None)
+    monkeypatch.setattr(ps_module, "ensure_api_key", lambda: None)
     result = CliRunner().invoke(cli, ["ps"])
     assert result.exit_code == 0, result.output
     assert "key env-ke…tail from env:LIUM_API_KEY" in result.output

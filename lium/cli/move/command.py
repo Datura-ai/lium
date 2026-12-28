@@ -88,7 +88,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         "The move accepts a price increase of up to $0.01 per GPU-hour."
     )
     if move_on_failed_start and not backup:  # Lium tries no other machine for a pod that restores a backup
-        ui.warning("If the pod fails to start, Lium may try another machine, possibly in another country. "
+        ui.warning("If the pod has no attached volume and fails to start, Lium may try another machine, possibly in another country. "
                    f"To use only this machine, pass --to {machine['executor_id']}")
     if backup:
         ui.info(

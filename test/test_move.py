@@ -389,6 +389,14 @@ def test_a_huid_of_two_machines_is_refused_and_a_full_id_is_not(monkeypatch):
     assert Lium.pick_move_target(TARGETS, "node-b") is TARGETS[1]
 
 
+@pytest.mark.parametrize("targets, node", [([], None), (TARGETS, "node-gone")])
+def test_a_missing_machine_asks_for_a_new_look_at_price_and_backup(targets, node):
+    with pytest.raises(LiumError) as refused:
+        Lium.pick_move_target(targets, node)
+    assert refused.value.code == "no_move_target"
+    assert "price and the pod's current backup, then decide again" in refused.value.hint
+
+
 def test_cli_moves_to_the_named_machine_and_prints_json(api):
     result = CliRunner().invoke(cli, ["move", "pod-old", "--to", "node-b", "--yes", "--json"])
     assert result.exit_code == 0, result.output
@@ -417,6 +425,14 @@ def test_cli_describe_finds_the_old_pods_history_before_a_matching_name(
     monkeypatch.setattr(
         Lium, "pod_events", lambda self, pod_id: [event] if pod_id == old_id else []
     )
+
+    # a runner with only an API key and no ssh-keygen must be able to run the check that the move prints
+    monkeypatch.setenv("LIUM_SSH_KEY_PATH", "")
+    monkeypatch.setattr("lium.cli.init.actions.SetupSshKeyAction.execute", lambda self, ctx: pytest.fail("SSH key set up"))
+    shown = CliRunner().invoke(cli, ["describe", old_id])
+    assert shown.exit_code == 0 and "DELETED (undeploy_failed)" in " ".join(shown.output.split()), shown.output
+    listed = CliRunner().invoke(cli, ["ps"])
+    assert listed.exit_code == 0, listed.output
 
     result = CliRunner().invoke(cli, ["describe", old_id, "--json"])
     assert result.exit_code == 0, result.output
@@ -595,7 +611,7 @@ LOOK = "price and backup, then decide again"
      "Your earlier request is still being processed. Wait for its result and check your pods.",
      "Wait for its result and check `lium ps`. The pod was not changed. Look at its current " + LOOK),
     (402, "account_unfunded", "This account has no balance. Top up at https://lium.io/billing, then retry",
-     "Add funds on the Billing page, then retry.", "This account has no balance. Top up at https://lium.io/billing",
+     "Add funds on the Billing page, then retry.", "This account has no balance. Top up at https://lium.io/billing (key",
      "Add funds on the Billing page. The pod was not changed. Look at its current " + LOOK),
     (409, "node_unavailable", "This node was just rented as Spot; you can rent it as Spot again in 1 hour.", "Pick another node.",
      "This node was just rented as Spot; you can rent it as Spot again in 1 hour.", "Pick another node."),

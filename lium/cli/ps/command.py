@@ -15,7 +15,7 @@ from lium.cli.utils import (
     EXIT_POD_NOT_FOUND,
     console,
     handle_errors,
-    ensure_config,
+    ensure_api_key,
     store_pod_selection,
     resolve_output_format,
 )
@@ -204,7 +204,7 @@ def ps_command(
     except ValueError as exc:
         raise CliFailure("invalid_arguments", str(exc), EXIT_CONFIGURATION_ERROR)
 
-    ensure_config()
+    ensure_api_key()
     lium = Lium()
 
     # The table always says which account answered. Two shells can hold different keys (a stale
