@@ -261,6 +261,20 @@ def test_a_config_file_permission_warning_does_not_stop_a_working_docker(monkeyp
     mine._check_prereqs()
 
 
+@pytest.mark.parametrize("said, told", [
+    ("Failed to initialize NVML: Driver/library version mismatch", "Restart this machine"),
+    ("No devices were found", "No devices were found"),
+])
+def test_prereqs_ask_for_a_restart_when_the_old_driver_is_still_loaded(monkeypatch, said, told):
+    def nvidia_smi(cmd, **kw):
+        raise RuntimeError(f"Command failed (18): {cmd}\n--- stdout ---\n{said}\n")
+
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_run", nvidia_smi)
+    with pytest.raises(Exception, match=told):
+        mine._check_prereqs()
+
+
 def test_prereqs_pass_with_sysbox(monkeypatch):
     _prereq_host(monkeypatch, '{"runc":{"path":"runc"},"sysbox-runc":{"path":"/usr/bin/sysbox-runc"}}')
     mine._check_prereqs()
@@ -309,6 +323,7 @@ def _storage_host(monkeypatch, *, root: bool = True, tty: bool = True, typed: st
         if execute_error:
             raise execute_error
 
+    monkeypatch.setattr("sys.argv", ["/home/u/.local/bin/lium"])
     monkeypatch.setattr(gs, "_container_kind", lambda: None)
     monkeypatch.setattr(gs, "_preflight", lambda: preflight)
     monkeypatch.setattr(st, "evaluate_candidates", lambda *a: candidates)
@@ -322,7 +337,7 @@ def test_storage_setup_never_formats_without_a_terminal_whatever_the_flags(monke
     monkeypatch.setattr(mine, "_says_yes_in_time", lambda q: pytest.fail("asked"))
     mine._setup_docker_storage(registering=True)
     assert calls == []
-    assert "lium gpu-splitting setup --device" in capsys.readouterr().out
+    assert "sudo /home/u/.local/bin/lium gpu-splitting setup --device" in capsys.readouterr().out
 
 
 def test_storage_setup_in_a_container_stops_and_says_vm_or_bare_metal(monkeypatch, capsys):

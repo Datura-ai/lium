@@ -411,7 +411,7 @@ def test_mine_register_never_formats_a_disk_for_the_storage_limit(
     )
     assert result.exit_code == 0, result.output
     assert touched == []
-    assert "lium gpu-splitting setup --device" in result.output
+    assert "gpu-splitting setup --device" in " ".join(result.output.split())   # wrapped at 80 columns
 
 
 def test_mine_register_continues_when_setup_advice_times_out(monkeypatch, tmp_path):

@@ -195,7 +195,15 @@ def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
         raise Exception("NVIDIA GPU driver not found (nvidia-smi missing)")
 
     show("nvidia-smi")
-    _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
+    try:
+        _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
+    except RuntimeError as exc:
+        if "driver/library version mismatch" not in str(exc).lower():
+            raise
+        raise Exception(
+            "The NVIDIA driver was updated, but the old version is still loaded.\n"
+            "Restart this machine (`sudo reboot`), then run the same command again."
+        ) from exc
 
     # Validators reject a node whose Docker has no sysbox-runc runtime; without this check the
     # provider learns it from the preflight or a validator cycle later. The installer also installs the
@@ -386,9 +394,11 @@ def _setup_docker_storage(auto: bool = False, mine_dir: Optional[Path] = None, c
 
     reason = "Docker cannot limit a container's disk on this host (needs xfs with pquota)."
     spare_disk_only = _no_kernel_update_allows_image_file(platform.release())
+    # the full path: sudo has its own PATH, without ~/.local/bin and ~/.lium/bin
+    cli = shlex.quote(os.path.abspath(shutil.which(sys.argv[0]) or sys.argv[0]))
     manual = (
-        "Set it up with: sudo lium gpu-splitting setup --device <spare disk>"
-        + ("" if spare_disk_only else ", or without --device for an XFS image file on a single-disk host")
+        f"Set it up with:\n  sudo {cli} gpu-splitting setup --device <spare disk>"
+        + ("" if spare_disk_only else "\nor without --device for an XFS image file on a single-disk host")
         + f"\nGuide: {_STORAGE_GUIDE}"
     )
     try:

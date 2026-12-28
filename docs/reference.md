@@ -136,8 +136,8 @@ Full reference with every flag and runnable examples: <https://docs.lium.io/deve
 - `lium theme dark|light` - Set the CLI colour theme (the argument is required; there is no `auto`; the value is stored as `[ui] theme` — `lium config get ui.theme` reads it back)
 - `lium mine` - Set up this host as a provider node (the host must be a full VM or bare metal, not a container: `lium mine` and `lium gpu-splitting` stop with that message inside one)
 - `lium mine --register <TOKEN>` - Same, then add the node to your portal account from what the host reports and wait until it is listed (token from the portal's Add Node page; the account, and what the node reports under, come from the token — no `-k`)
-- `sudo lium gpu-splitting setup [--device /dev/...] [--yes]` - Prepare Docker storage for LIUM GPU splitting
-- `lium gpu-splitting check [--device /dev/...]` - Inspect the host and print the GPU-splitting plan
+- `sudo "$(command -v lium)" gpu-splitting setup [--device /dev/...] [--yes]` - Prepare Docker storage for LIUM GPU splitting
+- `sudo "$(command -v lium)" gpu-splitting check [--device /dev/...]` - Inspect the host and print the GPU-splitting plan
 - `lium gpu-splitting verify` - Verify Docker storage matches LIUM GPU-splitting requirements
 
 ### Command Examples
@@ -223,9 +223,10 @@ lium provider config opt-in --yes                  # use lium.io's central miner
 lium provider machine estimate --gpu-type "NVIDIA H200 NVL" --gpu-count 8
 lium provider --json status                        # JSON envelope for scripts/agents
 
-# Inspect or configure Docker storage for GPU splitting (Ubuntu/Debian + systemd, run setup as root)
-lium gpu-splitting check                 # step [2/2] names the command it runs; one that hangs is stopped and named
-sudo lium gpu-splitting setup --yes
+# Inspect or configure Docker storage for GPU splitting (Ubuntu/Debian + systemd). `check` and `setup` need root,
+# with the full path: sudo does not search ~/.local/bin or ~/.lium/bin
+sudo "$(command -v lium)" gpu-splitting check   # step [2/2] names the command it runs; one that hangs is stopped and named
+sudo "$(command -v lium)" gpu-splitting setup --yes
 lium gpu-splitting verify
 
 # Create pod with volume
