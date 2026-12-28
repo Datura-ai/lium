@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from lium.cli.utils import try_lock
 from lium.sdk import Lium
@@ -368,6 +368,8 @@ class LiumTools:
     ):
         self._factory = client_factory
         self._client: Optional[Lium] = None
+        # node id and huid -> the smallest and the latest GPU count this session listed or quoted the node with
+        self._counts: Dict[str, Tuple[int, int]] = {}
         # Rentals whose result the host never got (it cancelled, or the rent call went unanswered). Each stays here
         # until its pod is confirmed removed, confirmed never created, or recovered and handed to the host; while
         # any does, rent_pod refuses to rent. They are also kept on disk, so a restart replays rather than forgets.
@@ -419,16 +421,37 @@ class LiumTools:
         def call():
             nodes = self.client.ls(gpu_type=gpu_type, gpu_count=gpu_count, include_split=bool(gpu_count))
             nodes = sorted(nodes, key=lambda n: n.price_per_gpu)[: max(1, limit)]
+            for node in nodes:
+                self._remember_count(node, gpu_count)
             return {"ok": True, "billing": "per second at the hourly price, no minimum", "nodes": [_node(n, gpu_count) for n in nodes]}
 
         return _guarded(call)
+
+    def _remember_count(self, node: ExecutorInfo, gpu_count: Optional[int]) -> None:
+        with self._cleanup:  # a host may send several calls at once
+            if gpu_count or node.id in self._counts:
+                count = gpu_count or _rent_gpus(node)
+                smallest = min(count, self._counts.get(node.id, (count, count))[0])
+                self._counts[node.id] = self._counts[node.huid] = (smallest, count)
+
+    def _count_to_rent(self, node: str, gpu_count: Optional[int]) -> Optional[int]:
+        """``gpu_count``, else the count the host last saw a price for; never more than an earlier one without asking."""
+        smallest, latest = self._counts.get(node, (None, None))
+        if gpu_count is None and smallest != latest:
+            raise LiumError(
+                f"This node was priced for {smallest} GPU(s) and later for {latest}. Nothing was rented.",
+                code="gpu_count_required", hint=f"Call again with gpu_count={smallest} or gpu_count={latest}.",
+            )
+        return latest if gpu_count is None else gpu_count
 
     def quote_rental(self, executor_id: str, gpu_count: Optional[int] = None) -> Dict[str, Any]:
         def call():
             node = self.client.get_executor(_executor_id(executor_id))
             if node is None:
                 return _error("node_not_found", f"No node '{executor_id}' is for rent now.", "Call list_gpus for live nodes.")
-            gpus = gpu_count or _rent_gpus(node)
+            gpus = self._count_to_rent(node.id, gpu_count) or _rent_gpus(node)
+            if gpu_count:
+                self._remember_count(node, gpu_count)
             cost = round(node.price_per_gpu * gpus, 4)
             balance = self.client.balance_or_none()
             return {
@@ -541,6 +564,7 @@ class LiumTools:
                     self._release(rental)
 
         def rent():
+            gpus = self._count_to_rent(executor_id, gpu_count)
             before = {p.id for p in self.client.ps()}
             key = str(uuid.uuid4())
             with rental.lock:
@@ -569,7 +593,7 @@ class LiumTools:
                 created = self.client.up(
                     executor_id=executor_id, name=name, template_id=template_id, wait=False,
                     idempotency_key=key, confirmed_only=True, before_send=journal, enable_backups=enable_backups,
-                    resend=False, gpu_count=gpu_count,
+                    resend=False, gpu_count=gpus,
                 )
             except LiumRentOutcomeUnknownError as e:
                 # a request went unanswered and nothing proved what became of it: a pod may exist. The journaled
@@ -1164,8 +1188,9 @@ def tool_functions(tools: LiumTools) -> List[Callable[..., Awaitable[Dict[str, A
     ) -> Dict[str, Any]:
         """Use this when you have picked a node and want to rent a GPU pod on it: rents it and waits until it is
         running. executor_id is the executor_id from list_gpus, or the id (or rent_url) that docs.lium.io/mcp
-        search_gpus returns. gpu_count is how many of its GPUs to rent; without it the rent takes, and bills, every free
-        one. With dry_run=true it rents nothing and returns a quote: tier, reliability, cost per
+        search_gpus returns. gpu_count is how many of its GPUs to rent; without it the rent takes the count you last
+        listed or quoted this node with, or, if you gave none, takes, and bills, every free one.
+        With dry_run=true it rents nothing and returns a quote: tier, reliability, cost per
         hour and your balance; show that to the user before renting. This spends money: the pod is billed per
         second at the node's hourly price until remove_pod. Give it a short unique name. If the result has status "pending", the pod is already rented: do
         not rent again, poll list_pods or remove_pod its pod_id.
