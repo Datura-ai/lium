@@ -10,6 +10,7 @@ from lium.cli.up import command as up_module
 from lium.sdk import Config, Lium
 from test.test_ls_reliable import _executor_dict
 
+TEMPLATE_ID = "11111111-1111-4111-8111-111111111111"  # any other text is looked up as a template name
 ROWS = [_executor_dict("offer", spot_price_per_gpu=2.0, available_gpu_count=8), _executor_dict("secure-only")]
 
 
@@ -39,7 +40,7 @@ def sent(monkeypatch):
 
 def _up(node):
     return Lium(Config(api_key="test-key")).up(
-        executor_id=node, template_id="tpl-1", ssh_keys=["ssh-ed25519 A test"], enable_volume_encryption=False,
+        executor_id=node, template_id=TEMPLATE_ID, ssh_keys=["ssh-ed25519 A test"], enable_volume_encryption=False,
     )
 
 
