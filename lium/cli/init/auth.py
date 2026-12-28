@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 import click
 
 from lium.cli import ui
+from lium.sdk.utils import parse_api_timestamp
 
 SECOND_STEP_PROMPT = "Authenticator code (or press Enter to confirm in your browser)"
 # served before the terminal redeems the code, so it claims no result: the terminal prints that (DAH-7580)
@@ -28,19 +29,28 @@ class quiet_fds:
         os.close(self._stdout); os.close(self._stderr)
         self._null.close()
 
-def init_auth() -> tuple[str, str, int]:
+def init_auth() -> tuple[str, str, float]:
     """Request a new auth session. Returns (browser_url, session_id, expires_in_seconds)."""
     url = "https://lium.io/api/cli-auth/init"
+    requested_at = time.monotonic()
     resp = requests.post(url, timeout=10)
     resp.raise_for_status()
     data = resp.json()
-    return data["browser_url"], data["session_id"], data.get("expires_in_seconds", 600)
+    expires_in = data.get("expires_in_seconds", 600)
+    if expires_at := parse_api_timestamp(data.get("expires_at")):
+        left = expires_at.timestamp() - time.time()
+        # Even with clock skew, a newly issued session cannot be older than this request.
+        if "expires_in_seconds" in data:
+            left = max(left, expires_in - (time.monotonic() - requested_at))
+        expires_in = min(expires_in, left)
+    return data["browser_url"], data["session_id"], expires_in
 
 def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5, deadline: float = float("inf")) -> Optional[str]:
     """Poll for auth approval until max_attempts or the deadline. Returns API key or None on timeout."""
     url = f"https://lium.io/api/cli-auth/poll/{session_id}"
     while max_attempts > 0 and (left := deadline - time.monotonic()) > 0:
         max_attempts -= 1
+        final_poll = left <= 1
         try:
             resp = requests.get(url, timeout=min(5, left))
             if resp.status_code == 200:
@@ -53,7 +63,9 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5, deadl
             pass
         left = deadline - time.monotonic()
         # wake one second before the deadline for a last poll
-        time.sleep(max(0, min(interval, left - 1 if left > 1 else left)))
+        wait = left if final_poll else left - 1
+        if wait > 0:
+            time.sleep(min(interval, wait))
     return None
 
 def browser_auth() -> Optional[str]:
