@@ -643,13 +643,14 @@ for pod in lium.ps():
 
 Confirm the outage and review the backup. Lium requests deletion of the old pod before restoring the backup. Local files outside the backup and later changes are lost. Moving ends any reserved term and may forfeit the deposit. If startup writes to a shared volume, confirm the old workload has stopped first.
 
-Pass the reviewed IDs and price. This example rejects backup changes (`backup_gone`) and prices above $2.51 per GPU-hour (`price_changed`).
+Save the preview's `backup_id` with the pod ID before moving. Pass the reviewed IDs and price. This example rejects backup changes (`backup_gone`) and prices above $2.51 per GPU-hour (`price_changed`).
 
 ```python
 old = next(pod for pod in lium.ps() if pod.id == "<pod id>")
+backup_id = "<backup id from the preview>"
 new = lium.move(
     old, executor_id="<node id>", expected_price_per_gpu_hour=2.50,
-    expected_backup_id="<backup id>",
+    expected_backup_id=backup_id,
 )
 ```
 
@@ -657,8 +658,8 @@ Omitting `expected_backup_id` selects the latest backup. If the preview showed n
 
 - Before writing to a shared volume, check `lium.pod_events(old.id)` for `to_status=DELETED` with `reason=user_initiated`. Ask support if history is missing, the reason is `undeploy_failed`, or the old pod was bare metal (a whole server without a container).
 - Once `ready = lium.wait_ready(new)` returns a pod, check `lium.restore_logs(ready)` for completion before using `<volume>/restored`.
-- If startup or restore fails, use `lium.backup_logs(old)` and `lium.restore` before the backup expires. For workspace pods, ask the billing owner to open Backups in the original workspace, find the old pod ID and restore to a running pod there.
-- For `move_unavailable`, use the pod's page on lium.io, or support@lium.io for bare metal. After `LiumRentOutcomeUnknownError` or `LiumMoveInterruptedError`, remove nothing and never retry. For `already_moved`, keep the new pod in `error.data["id"]`: the pod was moved before, to another machine. For `move_interrupted`, keep the new pod in `error.pod_id` and verify any restore. Otherwise send the old pod ID and any `error.request_id` to support@lium.io.
+- If startup or restore fails and you selected a backup, use the saved ID before it expires. Call `lium.restore(running_pod, backup_id=backup_id)` with a running pod and a new or empty restore directory. For a workspace pod, give the billing owner that backup ID and ask them to open Backups in the original workspace and restore the backup to a running pod there.
+- For `move_unavailable`, use the pod's page on lium.io, or support@lium.io for bare metal. For `already_moved`, keep the pod in `error.data["id"]` and do not move again. After `LiumRentOutcomeUnknownError` or `LiumMoveInterruptedError`, remove nothing and never retry. For `move_interrupted`, keep the new pod in `error.pod_id` and verify any restore. Otherwise send both pod IDs if available and any `error.request_id` to support@lium.io.
 
 A server or a training run should outlive the call that starts it. `run_background()` starts it detached with a PID file, an exit-code file and a log on the pod (plus the process's boot id and start time in a `.id` file, so `status()` and `kill()` never take a PID reused after a pod restart for the job; a job without that file reads `gone` and is not signalled), and the returned `Job` knows how to wait for it:
 

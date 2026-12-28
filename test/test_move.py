@@ -1,7 +1,10 @@
 """`lium move` / `Lium.move`: a pod from a dead machine goes to another one with the same GPUs (DAH-8958)."""
 
 import json
+import os
 import sys
+from contextlib import redirect_stdout
+from io import TextIOWrapper
 
 import pytest
 import requests
@@ -23,14 +26,18 @@ TARGETS = [
     {"executor_id": "node-a", "machine_name": "NVIDIA H100", "gpu_count": 1, "price_per_gpu": 2.5, "hourly_price": 2.5},
     {"executor_id": "node-b", "machine_name": "NVIDIA H100", "gpu_count": 1, "price_per_gpu": 3.0, "hourly_price": 3.0},
 ]
-NEW = {"id": "pod-new", "pod_name": "train", "status": "PENDING", "ssh_connect_cmd": "", "executor_id": "node-a"}
+NEW = {
+    "id": "pod-new", "pod_name": "train", "status": "PENDING", "ssh_connect_cmd": "", "executor_id": "node-a",
+    "replayed": False,
+}
 
 
 class _Resp:
-    ok, status_code, headers, text = True, 200, {}, ""
+    headers, text = {}, ""
 
-    def __init__(self, body):
+    def __init__(self, body, status=200):
         self._body = body
+        self.status_code, self.ok = status, status < 400
 
     def json(self):
         return self._body
@@ -62,6 +69,9 @@ def api(monkeypatch, tmp_path):
             if isinstance(answer, BaseException):
                 raise answer
             return answer
+        if url.endswith("/pods/pod-recovery/restore"):
+            state.restored = kwargs["json"]
+            return _Resp({})
         if url.endswith("/users/me"):
             return _Resp({})  # a server without workspaces
         assert method == "GET" and url.endswith("/pods"), (method, url)
@@ -85,6 +95,28 @@ def test_a_move_asks_for_the_cheapest_machine_at_its_listed_price(api):
     }]
 
 
+def test_restore_uses_the_saved_backup_id_from_the_move_preview(api):
+    lium = Lium(Config(api_key="test"))
+    (old,) = lium.ps()
+    backup_id = lium.move_targets(old)["backup_id"]
+    lium.move(old, expected_backup_id=backup_id)
+    api.pods = [{**POD, "id": "pod-recovery", "node_offline": False}]
+    (running,) = lium.ps()
+    lium.restore(running, backup_id=backup_id)
+    assert api.restored["backup_id"] == api.sent[0]["backup_id"] == "backup-1"
+
+
+@pytest.mark.parametrize("answer", [{**NEW, "executor_id": "node-b"}, {**NEW, "replayed": True}])
+def test_already_moved_names_the_new_pod_and_its_machine(api, answer):
+    api.answers = [_Resp(answer)]
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    with pytest.raises(LiumError) as moved:
+        lium.move(pod, "node-a")
+    assert len(api.sent) == 1 and moved.value.code == "already_moved"
+    assert moved.value.data == {"id": "pod-new", "executor_id": answer["executor_id"]}
+
+
 @pytest.mark.parametrize(
     "lost, support", [
         (requests.ConnectionError("reset"), "with pod ID pod-old"),
@@ -102,6 +134,20 @@ def test_a_move_without_an_answer_is_sent_once_and_goes_to_support(api, lost, su
     assert "Remove no pod and do not move it again" in failed.value.hint and failed.value.hint.endswith(support)
 
 
+@pytest.mark.parametrize("reply, data", [
+    (_Resp({"message": "Move in progress", "error": {"code": "rent_outcome_unknown"}}, 409), {"request_id": "req-1"}),
+    (_Resp({"id": "pod-new", "executor_id": "node-a"}), {"request_id": "req-1", "id": "pod-new"}),
+])
+def test_cli_an_unconfirmed_move_keeps_the_ids_from_the_api(api, reply, data):
+    reply.headers = {"X-Request-Id": "req-1"}
+    api.answers = [reply]
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    assert result.exit_code == EXIT_API_ERROR and len(api.sent) == 1
+    failure = json.loads(result.stderr.splitlines()[-1])
+    assert failure["error"]["code"] == "rent_outcome_unknown" and failure["data"] == data
+    assert "Remove no pod and do not move it again" in failure["error"]["hint"]
+
+
 def test_a_rate_limited_move_is_a_refusal_and_is_not_sent_again(api):
     api.answers = [LiumRateLimitError("Rate limit exceeded"), LiumServerError("bad gateway")]
     lium = Lium(Config(api_key="test"))
@@ -111,14 +157,19 @@ def test_a_rate_limited_move_is_a_refusal_and_is_not_sent_again(api):
     assert len(api.sent) == 1 and "decide again" in refused.value.hint
 
 
-def test_a_refused_move_never_says_retry(api):
-    api.answers = [LiumError("API error 409: The node's price changed. Please retry the rental.", code="conflict", hint="Re-read it and retry.")]
+@pytest.mark.parametrize("message, shown", [
+    ("The node's price changed. Please retry the rental.", "The node's price changed."),
+    ("This pod is already being deleted.", "This pod is already being deleted."),
+])
+def test_a_refused_move_never_says_retry(api, message, shown):
+    api.answers = [_Resp({"message": message, "error": {"code": "conflict", "hint": "Re-read it and retry."}}, 409)]
     lium = Lium(Config(api_key="test"))
     (pod,) = lium.ps()
     with pytest.raises(LiumError) as refused:
         lium.move(pod)
-    assert str(refused.value) == "API error 409: The node's price changed."
+    assert str(refused.value) == f"API error 409: {shown}"
     assert "retry" not in refused.value.hint and "decide again" in refused.value.hint
+    assert "lium ps" in refused.value.hint and "not changed" not in refused.value.hint
 
 
 @pytest.mark.parametrize("empty_preview", [False, True])
@@ -138,11 +189,14 @@ def test_cli_moves_nothing_when_the_backup_changes_during_confirmation(
     assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "backup_gone" and not api.sent
 
 
-def test_missing_backup_id_stops_sdk_and_cli_before_the_move(api, monkeypatch):
+@pytest.mark.parametrize("missing_route", [False, True])
+def test_an_unsupported_preview_stops_sdk_and_cli_before_the_move(api, monkeypatch, missing_route):
     request = client_module.requests.request
 
     def legacy(method, url, **kwargs):
         if url.endswith("/move-targets"):
+            if missing_route:
+                return _Resp({"detail": "Not Found"}, 404)
             return _Resp({"targets": TARGETS, "backup_completed_at": api.backup})
         return request(method, url, **kwargs)
 
@@ -157,6 +211,24 @@ def test_missing_backup_id_stops_sdk_and_cli_before_the_move(api, monkeypatch):
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert error["code"] == "move_unavailable" and error["exit_code"] == EXIT_API_ERROR
     assert not api.sent
+
+
+@pytest.mark.parametrize("body, code", [
+    ({"detail": "Not Found"}, "move_unavailable"),
+    ({"message": "Not Found", "error": {"code": "not_found"}}, "move_unavailable"),
+    ({"message": "Not Found", "error": {"code": "pod_not_found"}}, "pod_not_found"),
+    ({"detail": "Node not found"}, "not_found"),
+    ({"detail": "Template not found"}, "not_found"),
+])
+def test_cli_only_a_missing_move_route_gives_the_portal_hint(api, body, code):
+    missing = _Resp(body, 404)
+    missing.headers = {"X-Request-Id": "req-1"}
+    api.answers = [missing]
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    assert result.exit_code == EXIT_API_ERROR and len(api.sent) == 1
+    failure = json.loads(result.stderr.splitlines()[-1])
+    assert failure["error"]["code"] == code and failure["data"]["request_id"] == "req-1"
+    assert failure["error"]["hint"].startswith("Move it on its page") == (code == "move_unavailable")
 
 
 @pytest.mark.parametrize("when", ["handoff", "ssh"])
@@ -186,6 +258,24 @@ def test_ctrl_c_after_a_confirmed_move_names_the_new_pod(api, monkeypatch, when)
     failure = json.loads(result.stderr.splitlines()[-1])
     assert failure["error"]["code"] == "move_interrupted" and "new pod is pod-new" in failure["error"]["message"]
     assert failure["data"] == {"id": "pod-new", "request_id": "req-1"} and len(api.sent) == 1
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_cli_closed_pipe_after_confirmation_keeps_the_new_pod_id(api, monkeypatch, capsys, flags):
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    read, write = os.pipe()
+    with os.fdopen(read, "rb") as reader, os.fdopen(write, "wb", buffering=0) as writer:
+        monkeypatch.setattr(Lium, "_release_ssh", lambda *_: reader.close())
+        with redirect_stdout(TextIOWrapper(writer, write_through=True)), pytest.raises(SystemExit) as stopped:
+            cli(["move", "pod-old", "--yes", *flags])
+    assert stopped.value.code == EXIT_API_ERROR and len(api.sent) == 1
+    error = capsys.readouterr().err
+    if flags:
+        failure = json.loads(error.splitlines()[-1])
+        assert failure["error"]["code"] == "move_interrupted" and failure["data"]["id"] == "pod-new"
+    else:
+        assert "pod-new" in error and "Do not repeat the move" in error
 
 
 def test_cli_moves_to_the_named_machine_and_prints_json(api):

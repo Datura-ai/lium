@@ -151,7 +151,8 @@ IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 MOVE_CHANGED_HINTS = {
     "backup_gone": "The pod was not changed. Look at its current backup, then decide again",
     "price_changed": "The pod was not changed. Look at its current price and backup, then decide again",
-    "conflict": "The pod was not changed. Look at its current price and backup, then decide again",
+    "conflict": "Check 'lium ps' or lium.io for the pod's status and any replacement. If no move has started and "
+                "the pod can still be moved, review its current price and backup, then decide again",
     "rate_limited": "The pod was not changed. Wait a minute, look at its current price and backup, then decide again",
     "BACKUP_STORAGE_BUSY": "The pod was not changed. When that backup or restore has ended, look at the pod's current "
                            "price and backup, then decide again",
@@ -3014,6 +3015,8 @@ class Lium:
         """
         try:
             options = self._request("GET", f"/pods/{pod.id}/move-targets").json()
+        except LiumNotFoundError as e:
+            raise self._move_unavailable(e)
         except (LiumRateLimitError, LiumServerError) as e:
             e.hint = MOVE_CHANGED_HINTS["rate_limited"]
             raise
@@ -3022,10 +3025,13 @@ class Lium:
         return options
 
     @staticmethod
-    def _move_unavailable() -> LiumError:
+    def _move_unavailable(error: Optional[LiumNotFoundError] = None) -> LiumError:
+        if error and (error.code not in (None, "not_found") or str(error) != "Resource not found: Not Found"):
+            return error  # keep the API's error for a missing pod, node or template
         return LiumError(
             "This API does not support moves from the CLI or SDK. The pod was not changed.",
             code="move_unavailable",
+            request_id=error.request_id if error else None,
             hint="Move it on its page on lium.io. If there is no Move there (bare metal), write to support@lium.io",
         )
 
@@ -3077,7 +3083,8 @@ class Lium:
         ``user_initiated``. The stop is not confirmed after ``undeploy_failed``, or on bare metal (a whole server
         without a container) whatever the event says: ask support first.
         The API allows a move only while the pod's machine is down (:attr:`PodInfo.node_offline`) or its container
-        runtime is (:attr:`PodInfo.node_runtime_down`), or after a failed reboot. A refused move leaves the pod as it is.
+        runtime is (:attr:`PodInfo.node_runtime_down`), or after a failed reboot. After a conflict, check :meth:`ps` for
+        the pod's current status and any replacement.
         Moving ends any reserved term on this pod and may forfeit its deposit.
 
         Args:
@@ -3096,8 +3103,8 @@ class Lium:
             The new pod as :meth:`up` returns it. It is still starting: pass it to :meth:`wait_ready`.
 
         Raises:
-            LiumError: with code ``already_moved`` when the pod had been moved before, to another machine than this call
-                chose; ``data`` has the new pod's ``id`` and ``executor_id``. Keep that pod and do not move again.
+            LiumError: with code ``already_moved`` when the pod had been moved before. ``data`` has the new pod's
+                ``id`` and ``executor_id``. Keep that pod and do not move again.
             LiumRentOutcomeUnknownError: no usable answer, an earlier move of this pod is not finished, or the new pod of
                 a refused move could not be removed. The request is sent once and the pod may have moved: remove no pod,
                 do not move it again, and write to support@lium.io with the pod's ID and ``request_id``.
@@ -3147,12 +3154,20 @@ class Lium:
                     request_id=reply.headers.get("X-Request-Id"),
                 )
             moved_to = created.get("executor_id")
-            if moved_to and moved_to != target["executor_id"]:  # the API answers a second move with the first one's pod
+            replayed = created.get("replayed")
+            if replayed is True or (moved_to and moved_to != target["executor_id"]):
                 raise LiumError(
-                    f"Pod {pod.id} had already been moved: its new pod {confirmed_id} is on machine {moved_to}, "
-                    f"not on {target['executor_id']}. Nothing was rented for this move",
+                    f"Pod {pod.id} had already been moved. The new pod is {confirmed_id}"
+                    + (f" on machine {moved_to}" if moved_to else "") + ". Nothing was rented for this move",
                     code="already_moved", data={"id": confirmed_id, "executor_id": moved_to},
                     hint="Keep the new pod and do not move again. 'lium ps' shows its machine and price",
+                    request_id=reply.headers.get("X-Request-Id"),
+                )
+            if replayed is not False:
+                raise LiumRentOutcomeUnknownError(
+                    f"The API returned pod {confirmed_id} but did not confirm whether this request moved pod {pod.id}",
+                    code="rent_outcome_unknown", executor_id=moved_to, candidates=[confirmed_id],
+                    hint="Remove no pod and do not move it again. Send both pod IDs and any request ID to support@lium.io",
                     request_id=reply.headers.get("X-Request-Id"),
                 )
             self._failed_moves.discard(pod.id)
@@ -3179,6 +3194,8 @@ class Lium:
                 reason = "interrupted"
             elif isinstance(e, LiumError) and not isinstance(e, LiumServerError):
                 if e.code != "rent_outcome_unknown":
+                    if isinstance(e, LiumNotFoundError):
+                        raise self._move_unavailable(e)
                     _reword_move_refusal(e)
                     raise
                 reason = "a move may still be in progress"

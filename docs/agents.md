@@ -76,11 +76,11 @@ Exit codes:
 
 **Never let a script repeat `lium move`**, whatever the exit code or hint. With `--yes` each run accepts the machine, price and backup of that moment: after `backup_gone`, `price_changed` or `rate_limited`, a second run can accept an older backup or a higher price and delete the old pod.
 
-- After `rent_outcome_unknown`, do not move again. Send the old pod's ID and any `data.request_id` to support@lium.io.
-- After `already_moved`, do not move again. The pod was moved before, for example by a teammate: keep the new pod in `data.id`. It runs on machine `data.executor_id`, not on the one you chose.
+- After `rent_outcome_unknown`, do not move again. Send the old pod's ID and any returned `data.id` and `data.request_id` to support@lium.io.
+- After `already_moved`, do not move again. Keep the pod in `data.id` and check its machine (`data.executor_id`) and restore status.
 - After `move_interrupted`, do not move again. Wait for the pod in `data.id` to run. If the move used a backup, check `lium bk restore-logs <data.id>` for completion before using those files. If no logs appear for a workspace pod, ask the billing owner to check the new pod's Backups tab in the original workspace.
 - Before writing to an attached volume, run `lium describe <old pod ID> --json` until `last_event.to_status` is `DELETED` and `last_event.reason` is `user_initiated`. If the reason is `undeploy_failed`, or the old pod was bare metal (a whole server without a container), the stop was not confirmed: ask support first. If the new pod writes at startup, confirm the old workload has stopped before moving.
-- A refusal leaves the old pod unchanged. If the preview or move returns `move_unavailable`, the API does not support moves from the CLI or SDK. Use the pod's page on lium.io; bare metal has no Move there, so write to support@lium.io.
+- After a `conflict`, check `lium ps` or lium.io for the old pod's status and any replacement. If the preview or move returns `move_unavailable`, use the pod's page on lium.io. For bare metal, write to support@lium.io.
 - After another refusal, look again before you decide. While the pod can be moved, `LIUM_NONINTERACTIVE=1 lium move <pod> --json` without `--yes` shows the current machine, price and backup on stderr, moves nothing and exits 2 (`confirmation_required`). Move again only after a new approval. Price and backup can change once more before the next run. To pin what was approved, use `Lium.move(pod, executor_id=…, expected_price_per_gpu_hour=…, expected_backup_id=…)` with the values of `Lium.move_targets(pod)`, including the backup ID even when it is `None`. The SDK refuses a change at its next check and the API refuses a price more than $0.01 per GPU-hour above the approved one.
 
 Pattern in a script:

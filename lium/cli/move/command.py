@@ -18,9 +18,10 @@ from lium.cli.utils import (
     json_output_requested,
     narrate_on_stderr_under_json,
     one_pod,
+    sdk_error_failure,
 )
 from lium.cli.workspaces.context import show_workspace
-from lium.sdk import Lium, LiumMoveInterruptedError, LiumRateLimitError, LiumServerError
+from lium.sdk import Lium, LiumMoveInterruptedError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError
 from lium.sdk.client import MOVE_CHANGED_HINTS
 from lium.sdk.utils import generate_huid
 
@@ -129,7 +130,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
 
     new = None
     try:
-        with ui.loading(f"Moving {pod.huid}") if not json_output else nullcontext():
+        with ui.loading(f"Moving {pod.huid}") if not json_output and sys.stdout.isatty() else nullcontext():
             new = lium.move(
                 pod, machine["executor_id"], allow_empty=empty or not backup,
                 expected_price_per_gpu_hour=machine["price_per_gpu"], expected_backup_id=options["backup_id"],
@@ -141,6 +142,10 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             if backup:
                 result += f"\nFor the restore path and progress on the new pod, run\nlium bk restore-logs {new['id']}"
         click.echo(result)  # not ui: Rich ends the program without a word when stdout is closed
+    except LiumRentOutcomeUnknownError as exc:
+        if not exc.candidates:
+            raise
+        raise sdk_error_failure(exc, {"id": exc.candidates[0]}) from exc
     except (KeyboardInterrupt, OSError) as exc:  # OSError: a closed stdout or a full disk behind it
         if new is not None and isinstance(exc, OSError):
             sys.stdout = sys.stderr  # or Python flushes the old one at exit: another error and exit code after ours
