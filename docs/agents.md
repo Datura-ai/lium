@@ -113,7 +113,7 @@ lium ls --gpu H100 --count 1 --format json | jq -r '.[0].id'
 POD=$(lium up "$NODE" -c 1 --ttl 4h --yes --json | jq -r '.pod.huid')
 ```
 
-Without `-c` the rent takes the N of the last `lium ls --count N` that listed the node, else it takes, and bills, every GPU free on it. `--yes` skips the price confirmation (behind a pipe it cannot be asked, and `up` fails with `confirmation_required` before renting), `--json` implies `--no-ssh`, `--ttl` is the safety net. `up` waits until SSH is reachable before printing. When `up` fails after the rent landed (`pod_not_ready`, `api_timeout`, …), the envelope's `data.pod_id` / `data.pod_name` name the pod that bills: `lium ps <pod_name>` shows when it is RUNNING, `lium rm` removes it, do not run `up` again. Check the GPU count yourself before spending on the job:
+Without `-c` the rent takes the N of the last `lium ls --count N` that listed the node, else it takes, and bills, every GPU free on it; with `--yes` it stops before renting when a listing of the last day showed the node with a smaller N. `--yes` skips the price confirmation (behind a pipe it cannot be asked, and `up` fails with `confirmation_required` before renting), `--json` implies `--no-ssh`, `--ttl` is the safety net. `up` waits until SSH is reachable before printing. When `up` fails after the rent landed (`pod_not_ready`, `api_timeout`, …), the envelope's `data.pod_id` / `data.pod_name` name the pod that bills: `lium ps <pod_name>` shows when it is RUNNING, `lium rm` removes it, do not run `up` again. Check the GPU count yourself before spending on the job:
 
 ```bash
 lium exec "$POD" --json "nvidia-smi -L | wc -l"    # must equal gpu_count from `lium ps --format json`

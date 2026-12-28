@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
 from lium.cli.cli import cli
@@ -74,3 +75,39 @@ def test_up_on_a_listed_node_rents_the_listed_count(monkeypatch, tmp_path):
     assert [utils.last_listed_count(name) for name in (SPLITS, node.huid, "1", "another-node")] == [1, 1, 1, None]
     utils.store_executor_selection([node])  # a later `ls` without --count
     assert utils.last_listed_count(SPLITS) is None
+
+
+@pytest.mark.parametrize(("later", "rents"), [(None, 7), (4, 4)])
+def test_up_yes_after_another_listing_never_rents_more_than_the_listed_count(monkeypatch, tmp_path, later, rents):
+    from lium.cli import utils
+    from lium.cli.settings import config
+    from lium.cli.up import command as up_module
+
+    monkeypatch.setattr(config, "config_dir", tmp_path)
+    monkeypatch.setattr(up_module, "ensure_config", lambda: None)
+    client = _use_api(monkeypatch, _split_rows())
+    node = client.ls(gpu_count=1, include_split=True)[0]
+    rented = []
+
+    class Rented(Exception):
+        pass
+
+    def rent(**kwargs):
+        rented.append(kwargs["gpu_count"])
+        raise Rented
+
+    client.default_docker_template = lambda _: SimpleNamespace(id="tpl")
+    client.up = rent
+    monkeypatch.setattr(up_module, "Lium", lambda **kwargs: client)
+    utils.store_executor_selection([node], 1)
+    utils.store_executor_selection([node], later)
+
+    for target in (node.id, node.huid, "1"):
+        refused = CliRunner().invoke(cli, ["up", target, "--yes", "--json", "--no-backup"])
+        assert refused.exit_code == utils.EXIT_CONFIGURATION_ERROR
+        assert f"Pass -c 1 or -c {rents}." in json.loads(refused.stderr.splitlines()[-1])["error"]["message"]
+    assert rented == []
+
+    for count in (1, rents):
+        CliRunner().invoke(cli, ["up", node.id, "-c", str(count), "--yes", "--json", "--no-backup"])
+    assert rented == [1, rents]

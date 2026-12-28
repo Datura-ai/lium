@@ -30,6 +30,7 @@ from lium.cli.utils import (
     ensure_config,
     handle_errors,
     last_listed_count,
+    smallest_listed_count,
     narrate_on_stderr_under_json,
     sdk_error_failure,
 )
@@ -448,6 +449,7 @@ def up_command(
             "Resolving backup ID", lambda: lium.resolve_backup_id(restore_backup_id)
         )
 
+    count_given = count is not None
     if executor_id and count is None and (count := last_listed_count(executor_id)):
         # a node `ls --count N` listed rents N, not every free GPU of a larger node
         ui.dim(f"Renting {count} GPU(s), as in your last 'lium ls --count {count}'; -c takes another number")
@@ -515,6 +517,16 @@ def up_command(
             raise CliFailure(
                 "invalid_arguments",
                 f"-c {rent_count}: {executor.huid} has {executor.gpu_count} GPU(s).",
+                EXIT_CONFIGURATION_ERROR,
+            )
+        # Another listing, maybe of another process, came after the `ls --count N` this node was picked
+        # from: with --yes no prompt shows the count and price, so more GPUs than N need an explicit -c.
+        listed = smallest_listed_count(executor.id) if executor_id and yes and not count_given else None
+        if listed and listed < rent_count:
+            raise CliFailure(
+                "invalid_arguments",
+                f"{executor.huid} was listed with --count {listed}, but this would rent {rent_count} GPUs. "
+                f"Nothing was rented. Pass -c {listed} or -c {rent_count}.",
                 EXIT_CONFIGURATION_ERROR,
             )
         # without --jupyter the rent is SSH-only and holds one port fewer, so its own minimum applies

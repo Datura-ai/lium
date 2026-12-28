@@ -859,9 +859,19 @@ def store_executor_selection(executors: List[ExecutorInfo], count: Optional[int]
     """Store the last executor selection for index-based selection; ``count`` is the N of `lium ls --count N`."""
     from lium.cli.settings import config
     
+    now = datetime.now()
+    # the smallest N each node was listed with in the last day: a later listing does not erase it
+    counted = {
+        node: seen for node, seen in ((get_last_executor_selection() or {}).get('counted') or {}).items()
+        if now.timestamp() - seen[1] < 86400
+    }
+    for executor in executors if count else ():
+        if executor.id not in counted or count <= counted[executor.id][0]:
+            counted[executor.id] = [count, now.timestamp()]
     selection_data = {
-        'timestamp': datetime.now().isoformat(),
+        'timestamp': now.isoformat(),
         'count': count,
+        'counted': counted,
         'executors': []
     }
     
@@ -1016,6 +1026,11 @@ def last_listed_count(node: str) -> Optional[int]:
     last = get_last_executor_selection() or {}
     listed = node.isdigit() or any(node in (e.get('id'), e.get('huid')) for e in last.get('executors', []))
     return last.get('count') if listed else None
+
+
+def smallest_listed_count(node_id: str) -> Optional[int]:
+    """The smallest N of the last day's `lium ls --count N` that listed ``node_id``, else None."""
+    return ((get_last_executor_selection() or {}).get('counted') or {}).get(node_id, [None])[0]
 
 
 def resolve_executor_indices(indices: List[str]) -> Tuple[List[str], Optional[str]]:
