@@ -49,6 +49,7 @@ lium whoami --json
 - `--no-email` returns a **fingerprint**: a 32-character password, not biometrics. It is the only login at https://lium.io/login and is shown once. Nobody can recover it. Give it to the user for their password manager. Never put it in a pod, log, commit or ticket.
 - Without the CLI: `curl -fsS -X POST https://lium.io/api/auth/signup -H 'Content-Type: application/json' -d '{}'` returns `fingerprint` and `api_key`. When `api_key` is `null`, sign in with the fingerprint and make a key at https://lium.io/api-keys.
 - `signup` refuses to run while a key is already saved. Email confirmation is not needed to rent.
+- A key the user approves for `lium init` has at most the scopes `read`, `rent` and `manage`, never `billing`: it cannot charge a saved card, send credit to another account or change Auto Top Up. An Auto Top Up the user has on still charges their card when the balance runs low.
 - A new account starts at zero. Add funds before the first rent.
 - The CLI makes and registers an SSH key by itself. It uses `LIUM_SSH_KEY_PATH`, else `ssh.key_path` in the config, else the first of `~/.ssh/id_ed25519`, `id_rsa`, `id_ecdsa`.
 - The curl examples below need the key in `LIUM_API_KEY`. To load the saved key without printing it:
@@ -75,7 +76,7 @@ lium fund -w default -a 1.5 -y                                     # from a TAO 
 - A card payment costs 3% more than the credit it adds. A person saves a card with **Add card** on https://lium.io/billing; paying through a `topup link` page does not save it. The bank may still ask for a confirmation: the answer then holds a `next_action_url` for the cardholder.
 - The `billing` scope comes from `lium signup --billing-key` or `LIUM_BILLING_API_KEY`. An ordinary key gets `missing_scope`.
 - `--wait` prints the invoice or link on stderr first. When time runs out it exits 3 with `credit_not_seen`: resume with `topup wait`, do not pay again.
-- To cap an agent, give it its own key with a budget at https://lium.io/api-keys. At the budget its pods are deleted and rents fail with `API_KEY_BUDGET_EXCEEDED`.
+- To cap an agent, set a budget on its key at https://lium.io/api-keys (a key from `lium init` too). A new approval makes a new key: set the budget again. At the budget its pods are deleted and rents fail with `API_KEY_BUDGET_EXCEEDED`.
 
 ## Find a node
 
