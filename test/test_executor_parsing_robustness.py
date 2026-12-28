@@ -67,6 +67,15 @@ def test_a_gtx_card_is_typed_by_its_model_not_its_last_word(name):
     assert extract_gpu_type("NVIDIA GeForce GTX 1080") == "GTX1080"
 
 
+@pytest.mark.parametrize("name", ["NVIDIA CMP 170HX", "NVIDIA CMP 170HX 40GB", "NVIDIA CMP 170HX 80GB"])
+def test_a_cmp_card_is_typed_by_its_model_not_its_memory(name):
+    from lium.sdk.utils import extract_gpu_type, gpu_short_matches
+
+    assert extract_gpu_type(name) == "CMP170HX"
+    assert all(gpu_short_matches(typed, "CMP170HX") for typed in ("cmp 170hx", "170HX"))
+    assert not gpu_short_matches("a100", extract_gpu_type(name))
+
+
 @pytest.mark.parametrize(
     "name, want",
     [
