@@ -26,7 +26,14 @@ from .actions import RebootPodsAction
 @click.option("--volume-id", help="Volume to attach when rebooting: its HUID (as `lium volumes` shows) or its ID")
 @handle_errors
 def reboot_command(targets: Optional[str], all: bool, volume_id: Optional[str]):
-    """Reboot GPU pods: a new container with all files of the old one; running processes end."""
+    """Reboot GPU pods. This replaces each container and stops its processes.
+
+    Files in the container's writable layer, including those in /tmp, survive only if
+    the node still has the old container. Otherwise only the pod's volume and /mnt survive.
+
+    If Docker inside the pod uses an anonymous volume at /var/lib/docker, rebooting
+    deletes that volume and the images and named volumes stored there.
+    """
 
     # Validate
     valid, error = validation.validate(targets, all)

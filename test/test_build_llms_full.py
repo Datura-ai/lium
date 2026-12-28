@@ -22,6 +22,19 @@ def test_the_file_has_every_option_of_up_and_the_version():
     assert "{version}" not in text
 
 
+def test_reboot_explains_which_files_survive_in_the_guide_help_and_sdk():
+    text = runpy.run_path(str(ROOT / "scripts" / "build_llms_full.py"))["build"]()
+    guide = text.split("## Lifetime and restart\n")[1].split("\n## ")[0]
+    help_text = text.split("### lium reboot\n")[1].split("\n### ")[0]
+    sdk = text.split("- `reboot(")[1].split("\n")[0]
+    for section in (guide, help_text, sdk):
+        words = " ".join(section.replace("`", "").split())
+        assert "node still has the old container" in words and "/tmp" in words
+        assert "only the pod's volume and /mnt" in words
+        assert "anonymous volume at /var/lib/docker" in words
+        assert "deletes" in words and "images and named volumes" in words
+
+
 def test_the_guide_names_only_commands_and_options_that_exist():
     code = "\n".join(re.findall(r"^```bash\n(.*?)^```", GUIDE, re.M | re.S)).replace("\\\n", " ")
     code = re.sub(r"\"[^\"\n]*\"|'[^'\n]*'", "X", code)  # what stands in quotes runs on the pod

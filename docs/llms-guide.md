@@ -238,11 +238,13 @@ lium rm "$POD" --in 30m -y                     # stop 30 minutes from now; run a
 lium rm "$POD" --at "tomorrow 01:00" -y        # local time
 lium schedules list                            # then cancel by its row number:
 lium schedules rm 1
-lium reboot "$POD"                             # new container with all files of the old one, also /tmp; processes gone; no prompt
+lium reboot "$POD"                             # no prompt. Stops processes and deletes any anonymous volume at /var/lib/docker
 lium reset-gpu "$POD" -y                       # hung GPU: stops all processes, keeps files
 ```
 
-If the node no longer has the old container, a reboot brings back only the pod's volume and `/mnt`; the pod's events say so. A template switch or an edit always starts from the image and keeps only those two.
+A reboot replaces the container. Files in its writable layer, including those in `/tmp`, survive only if the node still has the old container. Otherwise only the pod's volume and `/mnt` come back, and the pod's events say so. A template switch or an edit always starts from the image and keeps only those two.
+
+If Docker inside the pod uses an anonymous volume at `/var/lib/docker`, rebooting deletes the images and named volumes stored there.
 
 ## Storage
 
