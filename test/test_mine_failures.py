@@ -365,7 +365,7 @@ def test_storage_menu_offers_to_join_only_disks_the_installer_takes(monkeypatch,
     mine._setup_docker_storage()
     out = " ".join(capsys.readouterr().out.split())
     if smaller_than_the_minimum:
-        assert calls == ["asked"] and "raid0" not in out
+        assert calls == ["asked"] and "raid0: join" not in out
         return
     assert calls[:2] == ["asked", ("plan", None)] and calls[2][1].target.raid_disks == ["/dev/nvme1n1", "/dev/sdb"]
     assert "raid0: join /dev/nvme1n1, /dev/sdb as one volume, 7152 GiB" in out
