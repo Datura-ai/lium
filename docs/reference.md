@@ -120,9 +120,9 @@ Group-level flags inherited by every subcommand: `-w/--coldkey`, `-k/--hotkey`, 
 - `lium provider node min-gpu set|unset <NODE_ID> [COUNT]` - Min GPU count for rental matchmaking
 - `lium provider node pods <NODE_ID>` - Pods currently rented on a node
 - `lium provider node machine-requests <NODE_ID>` - Pending tenant requests on a node
-- `lium provider node notice-period set <NODE_ID> --start <ISO 8601> --minutes N | --permanent [--reason TEXT]` - Open a notice period: a maintenance window of up to 60 minutes, or a permanent removal
+- `lium provider node notice-period set <NODE_ID> --start <ISO 8601> --minutes N | --permanent [--reason TEXT]` - Open a notice period: a maintenance window of up to 60 minutes, or a permanent removal. 7 days after the notice of a permanent removal ends, the node is deleted for good, with its Node ID and history (notices added from 11 January 2027 UTC)
 - `lium provider node notice-period unset <NODE_ID>` - Close the node's notice period
-- `lium provider node notify-added <NODE_ID> --request-id <REQ>` - Mark a tenant machine request fulfilled
+- `lium provider node notify-added <NODE_ID> --request-id <REQ>` - Mail the renter of a machine request that this node fits it
 - `lium provider config show|opt-in|opt-out|set-email|set-subscriptions` - Portal-account configuration (incl. lium.io central miner server toggle)
 - `lium provider sync from-miner-server|to-miner-server` - Batch node-state sync between portal and the central miner server
 - `lium provider billing list [--from YYYY-MM-DD] [--to YYYY-MM-DD]` - Your daily earnings ledger (the signed-in provider's own rows; last 30 days by default, at most 90)
@@ -175,7 +175,7 @@ lium up 1 --template_id <TEMPLATE_ID> --yes
 lium mine --auto --hotkey <HOTKEY>
 
 # One command from a bare host to a listed node: the portal's Add Node page prints this line with a
-# one-hour token; GPU model/count, port and address are read from the host, the price is the portal base price for the model
+# one-hour token; GPU model/count, port and address are read from the host, the price is the portal base price for the model (not released yet: that of your last node with the same GPU and tier)
 curl -fsSL https://lium.io/mine.sh | bash -s -- --register <TOKEN>
 lium mine --register <TOKEN> --wait 0          # add the node, do not wait for the validator
 # mine.sh installs lium for the user who ran it, in ~/.local/bin; when a later shell says `lium: command not found`,
