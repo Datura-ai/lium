@@ -644,9 +644,7 @@ for pod in lium.ps():
     if pod.node_offline or pod.node_runtime_down:
         print(pod.id, pod.name)
         if pod.cluster_id:
-            print("If the pod stopped for low balance, top up and reboot it during the disk grace period if the node still has")
-            print("enough free GPUs. Files on its local volume are kept, its other local files are gone.")
-            print("Otherwise, open the cluster on lium.io and use Replace node if available on the cluster bar.")
+            print("Open the cluster on lium.io and use Replace node if available on the cluster bar.")
             continue
         try:
             options = lium.move_targets(pod)
@@ -665,11 +663,19 @@ Save the preview's `backup_id` with the pod ID before moving. Pass the reviewed 
 ```python
 old = next(pod for pod in lium.ps() if pod.id == "<pod id>")
 backup_id = "<backup id from the preview>"
-new = lium.move(
-    old, executor_id="<node id>", expected_price_per_gpu_hour=2.50,
-    expected_backup_id=backup_id,
-)
+receipt = {}
+try:
+    new = lium.move(
+        old, executor_id="<node id>", expected_price_per_gpu_hour=2.50,
+        expected_backup_id=backup_id, receipt=receipt,
+    )
+except KeyboardInterrupt:
+    if receipt:
+        print(receipt["pod_id"], receipt["request_id"])
+    raise
 ```
+
+Ctrl-C as `move()` returns can raise a plain `KeyboardInterrupt`. Use a fresh `receipt` per call. It holds the confirmed new pod ID and the request ID (or `None` if unavailable). An empty receipt does not rule out a move. Do not retry or remove either pod after an interruption.
 
 Omitting `expected_backup_id` selects the latest backup. If the preview showed no backup, pass `expected_backup_id=None` to stop if one appears at the next check. Moving without a backup requires `allow_empty=True` and loses files outside attached volumes.
 

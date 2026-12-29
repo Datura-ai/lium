@@ -23,7 +23,7 @@ from lium.cli.utils import (
 )
 from lium.cli.workspaces.context import lium_command, show_workspace
 from lium.sdk import Lium, LiumError, LiumMoveInterruptedError, LiumRentOutcomeUnknownError
-from lium.sdk.client import MOVE_CHANGED_HINTS, _reword_move_refusal
+from lium.sdk.client import MOVE_APPROVAL_HINT, MOVE_CHANGED_HINTS, _reword_move_refusal
 from lium.sdk.utils import generate_huid
 
 
@@ -100,7 +100,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         f"Price: ${machine['hourly_price']:.2f}/h{old_price}. "
         "The move accepts a price increase of up to $0.01 per GPU-hour."
     )
-    approval_hint = "Preview the current target, price and backup without --yes. Get fresh approval for the move"
+    approval_hint = MOVE_APPROVAL_HINT
     if backup:
         ui.info(
             f"Backup {options['backup_id']}, completed {format_date(backup)}. Local files outside the backup and later changes are lost."
@@ -172,6 +172,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         else:
             result = f"Moved {pod.huid}: the new pod is {new['huid']}. '{run} ps' shows when it runs"
             if backup:
+                # Lium._request uses the workspace key (billing owner), not the member's session, for both calls.
                 result += f"\nFor the restore path and progress on the new pod, run\n{run} bk restore-logs {new['id']}"
         click.echo(result)  # not ui: Rich ends the program without a word when stdout is closed
     except LiumRentOutcomeUnknownError as exc:

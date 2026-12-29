@@ -3,6 +3,7 @@
 import json
 import os
 import shlex
+import signal
 import sys
 import warnings
 from contextlib import redirect_stdout
@@ -71,6 +72,7 @@ def api(monkeypatch, tmp_path):
                 "backup_id": state.backup and state.backup_id,
             })
         if url.endswith("/pods/pod-old/move/v2"):
+            state.move_headers = kwargs["headers"]
             state.sent.append(kwargs["json"])
             answer = state.answers[len(state.sent) - 1]
             if isinstance(answer, BaseException):
@@ -81,6 +83,7 @@ def api(monkeypatch, tmp_path):
             state.restore_key = kwargs["headers"]["X-API-KEY"]
             return _Resp({})
         if url.endswith(f"/pods/{RECOVERY_ID}/restore-logs"):
+            state.log_headers = kwargs["headers"]
             return _Resp([])
         if url.endswith("/users/me"):
             return _Resp({})  # a server without workspaces
@@ -92,6 +95,9 @@ def api(monkeypatch, tmp_path):
 
 
 def test_a_move_asks_for_the_cheapest_machine_at_its_listed_price(api):
+    dearer = {**TARGETS[1], "price_per_gpu": 2.504, "hourly_price": 2.50}
+    tied = {**TARGETS[0], "executor_id": "node-c"}
+    api.preview = _Resp({"targets": [dearer, TARGETS[0], tied], "backup_id": api.backup_id})
     lium = Lium(Config(api_key="test"))
     (pod,) = lium.ps()
     assert pod.node_offline is True
@@ -166,6 +172,7 @@ def test_cli_printed_commands_keep_the_named_workspace(api, monkeypatch, tmp_pat
 
     name = "research team with a name longer than one terminal line of 80 characters"
     monkeypatch.delenv("LIUM_API_KEY")
+    monkeypatch.setenv("LIUM_SESSION_TOKEN", "member-session")
     (tmp_path / ".lium").mkdir()
     (tmp_path / ".lium" / "config.ini").write_text(f"[workspace.{name}]\napi_key = workspace-owner\n")
     monkeypatch.setattr(Lium, "_release_ssh", release)
@@ -189,6 +196,8 @@ def test_cli_printed_commands_keep_the_named_workspace(api, monkeypatch, tmp_pat
     assert listed.exit_code == 0 and RECOVERY_ID in listed.output, listed.output
     logs = shell(*shlex.split(f"{run}bk restore-logs {RECOVERY_ID}")[1:])
     assert logs.exit_code == 0, logs.output
+    for headers in (api.move_headers, api.log_headers):
+        assert headers["X-API-KEY"] == "workspace-owner" and "Authorization" not in headers
     restored = shell(*shlex.split(f"{run}bk restore {RECOVERY_ID} --id backup-1 --to /root/saved --yes")[1:])
     assert restored.exit_code == 0 and api.restore_key == "workspace-owner", restored.output
     assert f"{run}bk restore-logs {RECOVERY_ID}" in restored.output.splitlines()
@@ -356,6 +365,26 @@ def test_cli_an_unfunded_move_needs_a_fresh_preview_and_approval(api, status, co
     assert "target, price and backup without --yes" in error["hint"] and "fresh approval" in error["hint"]
 
 
+def test_cli_a_changed_target_needs_a_fresh_preview_and_approval(api):
+    machine = {**TARGETS[0], "tier": "secure", "price_per_gpu": 2.0, "hourly_price": 2.0}
+    api.preview = _Resp({"targets": [machine], "backup_completed_at": api.backup, "backup_id": api.backup_id})
+    code = "node_rented_in_other_mode"
+    api.answers = [_Resp({"message": "The node is rented in another mode.", "error": {"code": code}}, 400)]
+    args = ["move", "pod-old", "--json"]
+    refused = CliRunner().invoke(cli, [*args, "--yes"])
+    error = json.loads(refused.stderr.splitlines()[-1])["error"]
+    assert refused.exit_code == EXIT_API_ERROR and error["code"] == code
+    assert "retry" not in error["hint"].lower() and "fresh approval" in error["hint"]
+    assert "target, price and backup without --yes" in error["hint"]
+
+    api.preview = _Resp({"targets": [TARGETS[1]], "backup_completed_at": "2026-01-01T12:00:00", "backup_id": "backup-0"})
+    preview = CliRunner().invoke(cli, args, env={"LIUM_NONINTERACTIVE": "1"})
+    assert json.loads(preview.stderr.splitlines()[-1])["error"]["code"] == "confirmation_required"
+    assert "Price: $3.00/h" in preview.stderr and "Backup backup-0" in preview.stderr
+    assert len(api.sent) == 1 and api.sent[0]["expected_price_per_gpu_hour"] == 2.0
+    assert api.sent[0]["backup_id"] == "backup-1"
+
+
 @pytest.mark.parametrize("empty_preview", [False, True])
 def test_cli_moves_nothing_when_the_backup_changes_during_confirmation(
     api, monkeypatch, empty_preview
@@ -485,6 +514,27 @@ def test_ctrl_c_after_the_answer_names_the_new_pod(api, monkeypatch, when):
     assert failure["error"]["code"] == ("rent_outcome_unknown" if when == "unchecked" else "move_interrupted")
     assert "pod-new" in failure["error"]["message"]
     assert failure["data"] == {"id": "pod-new", "request_id": "req-1"} and len(api.sent) == 1
+
+
+def test_sdk_receipt_survives_sigint_at_move_return(api):
+    def interrupt(frame, event, arg):
+        if frame.f_code is Lium.move.__code__:
+            if event == "return" and arg is not None:
+                signal.raise_signal(signal.SIGINT)
+            return interrupt
+
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    api.answers[0].headers = {"X-Request-Id": "req-1"}
+    receipt = {}
+    previous = sys.gettrace()
+    try:
+        sys.settrace(interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            lium.move(pod, receipt=receipt)
+    finally:
+        sys.settrace(previous)
+    assert len(api.sent) == 1 and receipt == {"pod_id": "pod-new", "request_id": "req-1"}
 
 
 @pytest.mark.parametrize("flags", [[], ["--json"]])

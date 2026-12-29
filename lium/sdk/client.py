@@ -148,6 +148,7 @@ ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # checked with fullmatch: `$` 
 DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+MOVE_APPROVAL_HINT = "Preview the current target, price and backup without --yes. Get fresh approval for the move"
 MOVE_CHANGED_HINTS = {
     "backup_gone": "The pod was not changed. Look at its current backup, then decide again",
     "price_changed": "The pod was not changed. Look at its current price and backup, then decide again",
@@ -160,6 +161,7 @@ MOVE_CHANGED_HINTS = {
                             "price and backup, and decide again",
     "node_rent_in_progress": "Another rental is starting on that machine. Wait and check 'lium ps', then look at the "
                              "target, price and backup, and decide again",
+    "node_rented_in_other_mode": MOVE_APPROVAL_HINT,
     "node_unavailable": "That machine is not available. Check 'lium ps', then look at the target, price and backup, "
                         "and decide again",
 }
@@ -859,8 +861,7 @@ def _reword_move_refusal(error: LiumError) -> None:
     code = "rate_limited" if isinstance(error, (LiumRateLimitError, LiumServerError)) else error.code
     if isinstance(error, LiumInsufficientBalanceError) or code in (*FUNDING_REQUIRED_CODES, "insufficient_balance"):
         funding = _without_repeat_advice(error.hint or "") or _FUNDING_OPTIONS
-        error.hint = (f"{funding.rstrip('.')}. Preview the current target, price and backup without --yes. "
-                      "Move only with fresh approval")
+        error.hint = f"{funding.rstrip('.')}. {MOVE_APPROVAL_HINT}"
     elif code in MOVE_CHANGED_HINTS:
         error.hint = MOVE_CHANGED_HINTS[code]
     else:
@@ -3041,7 +3042,7 @@ class Lium:
         the pod. Otherwise, use Replace node if available on the cluster bar on lium.io.
 
         Returns:
-            The API's answer: ``targets``, up to 10 free machines with the pod's GPUs, cheapest first (``executor_id``,
+            The API's answer: ``targets``, up to 10 of the cheapest free machines with the pod's GPUs (``executor_id``,
             ``machine_name``, ``gpu_count``, ``price_per_gpu``, ``hourly_price``, ``tier``, ``country_code``, ...), and
             ``backup_completed_at`` and ``backup_id``, when the backup that a move restores was made (UTC) and its ID,
             None without a backup.
@@ -3079,9 +3080,9 @@ class Lium:
 
     @staticmethod
     def pick_move_target(targets: List[Dict[str, Any]], executor_id: Optional[str] = None) -> Dict[str, Any]:
-        """The entry of :meth:`move_targets` with this node ID or HUID, the first (cheapest) one without it."""
+        """Match a node ID or HUID, or choose the lowest price per GPU (first listed on ties)."""
         if executor_id is None:
-            matches = targets[:1]
+            matches = sorted(targets, key=lambda target: target["price_per_gpu"])[:1]
         else:
             matches = [t for t in targets if t["executor_id"] == executor_id] or [
                 t for t in targets if generate_huid(t["executor_id"]) == executor_id
@@ -3113,6 +3114,7 @@ class Lium:
         *,
         expected_price_per_gpu_hour: Optional[float] = None,
         expected_backup_id: Optional[str] = UNSET,
+        receipt: Optional[Dict[str, Optional[str]]] = None,
     ) -> Dict[str, Any]:
         """Move a standalone pod to another machine with the same GPUs.
 
@@ -3147,6 +3149,8 @@ class Lium:
             expected_backup_id: Pass the ``backup_id`` from :meth:`move_targets`, including ``None`` for an empty
                 preview. If it changed by the time this call checks, the move is refused (``backup_gone``).
                 Omit this argument to use the latest backup at the start of this call.
+            receipt: A dict cleared on entry. Only a confirmed move sets ``pod_id`` and ``request_id`` (None if
+                unavailable). Check it if a plain ``KeyboardInterrupt`` interrupts the return to your code.
 
         Returns:
             The new pod as :meth:`up` returns it. It is still starting: pass it to :meth:`wait_ready`.
@@ -3157,10 +3161,12 @@ class Lium:
             LiumRentOutcomeUnknownError: no usable answer, an earlier move of this pod is not finished, or the new pod of
                 a refused move could not be removed. The request is sent once and the pod may have moved: remove no pod,
                 do not move it again, and write to support@lium.io with the pod's ID and ``request_id``.
-            LiumMoveInterruptedError: Ctrl-C while waiting for or returning the result; a ``KeyboardInterrupt``.
+            LiumMoveInterruptedError: Ctrl-C while sending the move or processing its reply; a ``KeyboardInterrupt``.
                 After confirmation, ``pod_id`` identifies the new pod. Wait for it to start and, if the move used
                 a backup, for the restore to finish before using those files.
         """
+        if receipt is not None:
+            receipt.clear()
         self._moves.setdefault(pod.id, None)
         options = self.move_targets(pod)
         target = self.pick_move_target(options["targets"], executor_id)
@@ -3222,6 +3228,8 @@ class Lium:
                 )
             confirmed_id = candidate_id
             self._moves[pod.id] = (confirmed_id, request_id)
+            if receipt is not None:
+                receipt.update(pod_id=confirmed_id, request_id=request_id)
             self._release_ssh(pod)  # waits up to 10 s for ssh; the old pod can still answer, so its host key stays pinned
             return {
                 "id": confirmed_id,
