@@ -3070,10 +3070,10 @@ class Lium:
         if not has_workspace_key(self):
             return
         requested = self.config.workspace
-        if not self.config.workspace_id:
-            self.workspaces._me = None  # names can change, IDs cannot: without a saved ID, read the name again
+        # names can change, IDs cannot: without a saved ID, read the name again, apart from the answer other threads share
+        reader = self.workspaces if self.config.workspace_id else WorkspacesClient(self)
         try:
-            workspace, reason = self.workspaces.current(), "GET /users/me names no workspace for it"
+            workspace, reason = reader.current(), "GET /users/me names no workspace for it"
         except (LiumError, requests.RequestException) as e:
             workspace, reason = None, f"GET /users/me failed: {type(e).__name__}"
         if workspace is None:

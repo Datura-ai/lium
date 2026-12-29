@@ -714,6 +714,8 @@ def test_a_workspace_renamed_after_the_first_look_moves_nothing(api, monkeypatch
     lium = Lium(workspace="research")
     (pod,) = lium.ps()
     assert lium.workspaces.current().name == "research"
+    # another thread puts the old answer back into the shared reader, whenever it is cleared
+    monkeypatch.setattr(lium.workspaces, "_me_payload", lambda: {"workspace": before})
     api.workspace = renamed
     with pytest.raises(LiumError) as refused:
         lium.move(pod)
