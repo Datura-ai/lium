@@ -217,6 +217,8 @@ def _clone_or_update_repo(target_dir: Path, branch: str):
 def _check_gpu_driver(compute_dir: Path) -> None:
     """Right after the clone, before Docker is installed: without a working NVIDIA driver no later step can pass.
     Stops with the setup script's own fix, which picks the driver package for this GPU and this Ubuntu."""
+    if "microsoft" in platform.release().lower():
+        return   # WSL gets its driver from Windows and a native one can break dpkg: step 2's install script answers there
     try:
         if _exists("nvidia-smi"):
             _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
@@ -652,7 +654,10 @@ def _image_store_root(plugin_selector: str = "") -> str:
                   + shlex.quote(plugin_selector or f"type==io.containerd.snapshotter.v1,id=={driver}"),
                   check=False, timeout=_QUICK_CHECK_SECS)[0]
     root = re.search(r"^\s*root\s+(/.*\S)", plugin, re.MULTILINE)
-    return root[1] if root else ""
+    if not root:
+        return ""
+    # overlayfs unpacks one folder below its root, and that folder can be a disk of its own
+    return root[1] + ("/snapshots" if driver == "overlayfs" and not plugin_selector else "")
 
 
 _GROW_UBUNTU_VOLUME = "sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv"
@@ -2012,6 +2017,10 @@ def _register_and_wait(
                 if retry_delays:
                     detail = "portal rate limit: retrying the port check"
                     delay = max(1, *retry_delays)
+                    left = token.seconds_left()
+                    # the add needs the token too: send it now if the token ends before the next check (5 s) has answered
+                    if left is not None and left <= delay + 5:
+                        break
                 show(detail)
                 time.sleep(min(delay, max(0, deadline - time.monotonic())))
             show("")

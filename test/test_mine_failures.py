@@ -126,7 +126,7 @@ SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker
 @pytest.mark.parametrize("store, images_gib, docker_gib, cached, socket, stops, names_docker", [
     ("io.containerd.snapshotter.v1", 46, 190, False, SERVICE_SOCKET, True, True),    # the images fill the system disk, the big disk stays empty
     ("io.containerd.snapshotter.v1", 46, 105, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
-    ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False, False),
+    ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False, False),  # 46 GiB at the plugin's root, 190 on its snapshots disk
     ("overlay2", 46, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
     ("io.containerd.snapshotter.v1", 46, 190, False, OWN_SOCKET, True, True),        # Docker's own containerd: a folder only root may open
     ("io.containerd.snapshotter.v1", 190, 0, False, OWN_SOCKET, True, False),
@@ -141,7 +141,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
                 return "Type:  io.containerd.content.v1\nExports:\n               root      /docker/content\n", ""
             assert "type==io.containerd.snapshotter.v1,id==overlayfs" in cmd
             return "Type:  io.containerd.snapshotter.v1\nExports:\n               root      /images\nCapabilities: rebase\n", ""
-        if "stat -f" in cmd:
+        if "stat -f" in cmd and cmd.endswith(" /images/snapshots"):
             return f"{images_gib * 1024**2} 1024\n", ""
         if "df --output=source" in cmd:
             return "Filesystem\n/dev/sda1\n", ""
@@ -152,9 +152,9 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         raise AssertionError(cmd)
 
     def disk_usage(path):
-        if path == "/images" and socket == OWN_SOCKET:
+        if path == "/images/snapshots" and socket == OWN_SOCKET:
             raise PermissionError(path)
-        free_gib = {"/images": images_gib, "/docker": docker_gib, "/docker/content": docker_gib}
+        free_gib = {"/images": 46, "/images/snapshots": images_gib, "/docker": docker_gib, "/docker/content": docker_gib}
         return SimpleNamespace(free=free_gib[path] * 1024**3)
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
@@ -162,12 +162,12 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     monkeypatch.setattr(mine.shutil, "disk_usage", disk_usage)
     if stops:
         needed_gib = 100 if cached else 130
-        expected = (f"46.0 GiB free on /images, {needed_gib} GiB needed" if images_gib < needed_gib else
+        expected = (f"46.0 GiB free on /images/snapshots, {needed_gib} GiB needed" if images_gib < needed_gib else
                     "Not enough free disk on /docker/content: 30 GiB needed")
         with pytest.raises(Exception, match=expected) as err:
             mine._check_free_disk(tmp_path)
         if images_gib < needed_gib:
-            assert f"Free space on /images until it has at least {needed_gib} GiB available" in str(err.value)
+            assert f"Free space on /images/snapshots until it has at least {needed_gib} GiB available" in str(err.value)
             assert "160 GB" not in str(err.value)
         assert ("(190 GiB free)" in str(err.value)) is names_docker
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
@@ -252,6 +252,20 @@ def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(mon
     assert str(err.value) == ("If a rental is running, wait until it ends.\n"
                               "  FIX  no driver\n         sudo apt-get install -y nvidia-driver\n"
                               "After the reboot run the same command again.")
+
+
+def test_wsl_without_nvidia_smi_gets_the_install_scripts_answer_not_a_driver_command(monkeypatch, tmp_path):
+    def install_script(target_dir):
+        raise Exception("the script's WSL answer")
+
+    monkeypatch.setattr(mine.platform, "release", lambda: "5.15.167.4-microsoft-standard-WSL2")
+    monkeypatch.setattr(mine, "_exists", lambda cmd: False)
+    monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: None)
+    monkeypatch.setattr(mine, "_install_executor_tools", install_script)
+    monkeypatch.setattr(mine, "_blocked_downloads", lambda: "")
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(tmp_path)])
+    assert result.exit_code == 1 and "the script's WSL answer" in result.output, result.output
+    assert "driver" not in result.output.lower()
 
 
 def _sysbox_install_host(monkeypatch, tmp_path, *, install_ok: bool, registers_before_failing: bool = False,

@@ -445,26 +445,32 @@ def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, 
     assert [call["method"] for call in portal.calls] == ["POST", "GET", "POST", "GET", "GET"]
 
 
-def test_a_rate_limited_port_check_is_retried_after_retry_after(monkeypatch, tmp_path):
+@pytest.mark.parametrize("seconds_left, answers, waits", [
+    (3600, [False, "7", True], [15, 7]),
+    (5, ["15"], []),   # the token ends before the retry: the add goes out while it is valid
+])
+def test_a_rate_limited_port_check_is_retried_after_retry_after(monkeypatch, tmp_path, seconds_left, answers, waits):
     probe = reg.port_reachable
     target, _ = _stub_host(monkeypatch, tmp_path)
     monkeypatch.setattr(reg, "port_reachable", probe)
     slept = []
-    monkeypatch.setattr(mine, "time", SimpleNamespace(monotonic=lambda: sum(slept), sleep=slept.append))
+    clock = SimpleNamespace(time=lambda: NOW + sum(slept), monotonic=lambda: sum(slept), sleep=slept.append)
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
     portal = _Portal()
-    portal.on("POST", "/executors/port-check", _Resp(200, {"reachable": False}),
-              _rate_limited("7"), _Resp(200, {"reachable": True}))
+    portal.on("POST", "/executors/port-check",
+              *(_rate_limited(a) if isinstance(a, str) else _Resp(200, {"reachable": a}) for a in answers))
     portal.on("GET", "/executors", _Resp(200, {"data": []}), _listing())
     portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
     portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
     monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
 
     result = CliRunner().invoke(mine.mine_command, [
-        "--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "1"])
+        "--register", _token(exp=NOW + seconds_left), "--dir", str(target), "--wait", "1"])
 
-    assert result.exit_code == 0 and slept == [15, 7], result.output
+    assert result.exit_code == 0 and slept == waits, result.output
     posts = [call["url"].rsplit("/", 1)[1] for call in portal.calls if call["method"] == "POST"]
-    assert posts == ["port-check"] * 3 + ["executors"]
+    assert posts == ["port-check"] * len(answers) + ["executors"]
 
 
 @pytest.mark.parametrize("answer, expected", [
