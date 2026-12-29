@@ -113,7 +113,7 @@ def test_mine_sh_without_apt_names_the_missing_tools_and_stops(stock_ubuntu):
     assert not log.exists()
 
 
-STUCK = "Send the error message, without your command and token, to support@lium.io"
+STUCK = "Open a ticket at discord.gg/lium → #tickets → Provider / node problem (no Discord: support@lium.io)"
 
 
 def test_mine_sh_says_where_to_write_and_hands_over_to_lium_mine(stock_ubuntu):
@@ -130,6 +130,7 @@ def test_mine_sh_says_where_to_write_and_hands_over_to_lium_mine(stock_ubuntu):
 
     assert installer.returncode == 7, lines
     assert lines[-2].startswith("Stuck? " + STUCK)
+    assert "without your command and token" in lines[-2]
     assert lines[-1] == f"lium {installer.pid}"
 
 
