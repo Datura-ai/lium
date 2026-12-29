@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import socket
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -387,7 +388,7 @@ def _stub_host(
         lambda cmd, **k: (nvidia_smi, "") if "nvidia-smi" in cmd else ("", ""),
     )
     monkeypatch.setattr(mine, "_get_public_ip", lambda: "203.0.113.7")
-    monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: None)   # a portal without the port check
+    monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: None)   # the port check gets no answer
     monkeypatch.setattr(reg, "fetch_shared_config", _Snapshot)
     return target, executor_dir
 
@@ -469,6 +470,8 @@ def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, 
     (8, [False], None, [4]),   # nothing rate limited, open at second 4
     (3600, [False, 502, True], None, [15, 15]),   # one failed request while the owner's router restarts
     (3600, [False, 401], None, [15]),   # a refused token is not waited out
+    (3600, [False, 404], None, [15]),   # the portal went back to a version without the port check
+    (3600, [404], None, []),
 ])
 def test_a_rate_limited_port_check_is_retried_after_retry_after(
         monkeypatch, tmp_path, seconds_left, answers, list_limit, waits):
@@ -514,9 +517,28 @@ def test_a_slow_nvlink_query_does_not_use_the_time_kept_for_the_add(monkeypatch,
     assert result.exit_code == 2 and added == [5], result.output   # 2: added, not in the node list yet
 
 
+@pytest.mark.parametrize("slow", ["port_reachable", "find_node"])
+def test_a_portal_that_answers_late_does_not_use_the_time_kept_for_the_add(monkeypatch, tmp_path, slow) -> None:
+    """5 s left on the token are 1 s for the wait, and one answer of the portal takes 9 s: the add goes out without it."""
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    clock = SimpleNamespace(time=lambda: NOW, monotonic=time.monotonic, sleep=lambda secs: None)
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
+    added, waited_out = threading.Event(), []
+    monkeypatch.setattr(reg, "port_reachable", lambda *a: False)
+    monkeypatch.setattr(reg, "find_node", lambda *a, **k: None)
+    monkeypatch.setattr(reg, slow, lambda *a, **k: added.wait(9) or waited_out.append(slow))
+    monkeypatch.setattr(reg, "register_node", lambda *a, **k: added.set() or reg.NodeRecord(None, False))
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=NOW + 5), "--dir", str(target), "--wait", "1"])
+
+    assert result.exit_code == 2 and added.is_set() and not waited_out, result.output
+
+
 @pytest.mark.parametrize("answer, expected", [
     (_Resp(200, {"success": True, "data": {"reachable": False}}), False),
-    (_Resp(404, {"detail": "Not Found"}), None),   # a portal without the route
+    (_Resp(502, {}), None),
 ])
 def test_port_reachable_reads_the_portals_answer(answer, expected) -> None:
     portal = _Portal()

@@ -1986,6 +1986,28 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     console.dim(_registration_note())
 
 
+def _answer_by(deadline: float, ask):
+    """What `ask()` returns or raises; None when it has no answer by `deadline`. A request's own timeout leaves out the
+    name lookup and starts again with each page. Daemon thread: a stuck request must not hold up the exit."""
+    import threading
+
+    answers = []
+
+    def run() -> None:
+        try:
+            answers.append((ask(), None))
+        except Exception as exc:
+            answers.append((None, exc))
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(max(0, deadline - time.monotonic()))
+    answer, error = answers[0] if answers else (None, None)
+    if error:
+        raise error
+    return answer
+
+
 def _register_and_wait(
     token: "mine_register.RegisterToken",
     *,
@@ -2022,18 +2044,20 @@ def _register_and_wait(
             while time.monotonic() < deadline:
                 retry_delays = []
                 try:
-                    reachable = reg.port_reachable(http, ip, port)
+                    reachable = _answer_by(deadline, lambda: reg.port_reachable(http, ip, port))
                     # a 502, a timeout or a 429 says nothing about the port: one seen closed stays closed
                     closed = reachable is False or (closed and reachable is None)
                     if not closed:
                         break
-                except reg.ProviderAuthError:   # the token is refused: the add below says so, with the way to a new one
+                # the token is refused: the add below says so, with the way to a new one. 404: this portal has no port check
+                except (reg.ProviderAuthError, reg.ProviderNotFoundError):
                     break
                 except reg.ProviderError as exc:
                     retry_delays.append(exc.context.get("retry_after") or 15)
                 if not checked_address:
                     try:
-                        if reg.find_node(http, miner_hotkey=token.miner_hotkey, ip_address=ip, port=port) is not None:
+                        if _answer_by(deadline, lambda: reg.find_node(
+                                http, miner_hotkey=token.miner_hotkey, ip_address=ip, port=port)) is not None:
                             break
                         checked_address = True
                     except reg.ProviderError as exc:

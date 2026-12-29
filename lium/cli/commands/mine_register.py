@@ -305,11 +305,11 @@ def confirm_register_token(http: PortalHTTP) -> None:
 
 def port_reachable(http: PortalHTTP, ip_address: str, port: int) -> bool | None:
     """Whether the portal can reach this port. Return None for no answer; pass on a rate limit (step 7
-    retries) and a refused token (no later check can succeed)."""
+    retries), a refused token and a portal without this check (no later check can succeed)."""
     try:
         body = http.post(PORT_CHECK, json_body={"ip_address": ip_address, "port": port})
     except ProviderError as exc:
-        if exc.code == PORTAL_RATE_LIMIT or isinstance(exc, ProviderAuthError):
+        if exc.code == PORTAL_RATE_LIMIT or isinstance(exc, (ProviderAuthError, ProviderNotFoundError)):
             raise
         return None
     return body.get("reachable") if isinstance(body, dict) else None
