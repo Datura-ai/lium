@@ -186,6 +186,13 @@ def test_ps_json_spend_cap_is_none_without_a_schedule():
     assert ps_display.compact_pod(_pod())["spend_cap_usd"] is None
 
 
+def test_ps_has_no_spend_cap_for_a_stopped_pod_which_is_not_billed():
+    pod = _pod(removal="2026-09-05T17:00:00Z")
+    pod.status = "STOPPED"
+
+    assert ps_display.compact_pod(pod)["spend_cap_usd"] is None
+
+
 def test_ps_table_shows_spent_against_the_cap():
     billed = {_pod().id: 3.2}
     with_cap = ps_display._format_spent(_pod(removal="2026-09-05T17:00:00Z"), billed)

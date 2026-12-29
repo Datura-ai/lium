@@ -18,6 +18,7 @@ from lium.cli.utils import (
     ensure_config,
     store_pod_selection,
     resolve_output_format,
+    stopped_pod_notice,
 )
 from lium.cli.workspaces.context import show_workspace
 from lium.cli.keys.resolve import UNSTAMPED, key_id_for, rented_through, say_unfiltered
@@ -117,6 +118,9 @@ def _render(
         console._width, console._height = previous
     for line in display.pending_eta_lines(pods):
         console.dim(escape(line), soft_wrap=True)
+    for pod in pods:
+        if pod.status == "STOPPED":
+            console.dim(escape(". ".join(stopped_pod_notice(pod))), soft_wrap=True)
     reasons = {display.estimate_reason(p, billed) for p in pods}
     if display.STATEMENT_UNAVAILABLE in reasons:
         ui.dim("~ Spent is an estimate (uptime x price): the billing statement could not be read")
