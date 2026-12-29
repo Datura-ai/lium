@@ -640,7 +640,13 @@ def _node_images_present(executor_dir: Path) -> bool:
     return True
 
 
-_CONTAINERD_ROOT = "/var/lib/containerd"
+def _containerd_root() -> str:
+    """The service holds its metadata DB open under the live root, including --root, --config and imports."""
+    sudo = "" if os.geteuid() == 0 else "sudo -n "
+    database = "/io.containerd.metadata.v1.bolt/meta.db"
+    path = _run(f'{sudo}find /proc/"$(systemctl show -p MainPID --value containerd.service)"/fd '
+                f"-lname '*{database}' -printf '%l' -quit", check=False, timeout=_QUICK_CHECK_SECS)[0]
+    return path.removesuffix(database)
 
 
 def _check_free_disk(executor_dir: Path):
@@ -653,10 +659,12 @@ def _check_free_disk(executor_dir: Path):
     root, fix = docker_root, "Use a host with a disk of at least 160 GB, or free space and run the same command again."
     # Docker 29's image store keeps the images and the containers' files there, whatever Docker's own directory is
     if "io.containerd.snapshotter" in _run("docker info --format '{{json .DriverStatus}}'", check=False)[0]:
-        root = _CONTAINERD_ROOT
+        root = _containerd_root() or docker_root
     needed_gib = NODE_FREE_DISK_GIB + (0 if _node_images_present(executor_dir) else NODE_IMAGES_GIB)
     if free_on(root) < needed_gib * GIB:
-        if free_on(docker_root) >= needed_gib * GIB:
+        # the restart below stops running containers, a renter's among them
+        if (free_on(docker_root) >= needed_gib * GIB
+                and _run("docker info --format '{{.ContainersRunning}}'", check=False)[0].strip() == "0"):
             fix = (f"Docker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free). To "
                    "use that disk (not with ZFS on Ubuntu 22.04), add this to /etc/docker/daemon.json:\n"
                    '  "features": { "containerd-snapshotter": false }\n'

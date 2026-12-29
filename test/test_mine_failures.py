@@ -120,25 +120,34 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
     assert "[type=int_parsing, input_value='', input_type=str]" in flat and "[/x]" in flat, result.output
 
 
-@pytest.mark.parametrize("store, system_gib, stops", [
-    ("io.containerd.snapshotter.v1", 46, True),    # the images fill the system disk, the big disk stays empty
-    ("io.containerd.snapshotter.v1", 300, False),
-    ("overlay2", 46, False),                       # the images go to Docker's own directory
+@pytest.mark.parametrize("store, system_gib, running, stops, recipe", [
+    ("io.containerd.snapshotter.v1", 46, 0, True, True),    # the images fill the system disk, the big disk stays empty
+    ("io.containerd.snapshotter.v1", 46, 2, True, False),   # a restart would stop what runs, rentals included
+    ("io.containerd.snapshotter.v1", 300, 0, False, False),
+    ("overlay2", 46, 0, False, False),                      # the images go to Docker's own directory
 ])
-def test_the_disk_check_measures_where_docker_keeps_its_images(monkeypatch, tmp_path, store, system_gib, stops):
+def test_the_disk_check_measures_where_docker_keeps_its_images(monkeypatch, tmp_path, store, system_gib, running, stops, recipe):
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
     docker_root, containerd = tmp_path / "docker", tmp_path / "containerd"
     docker_root.mkdir()
     containerd.mkdir()
-    monkeypatch.setattr(mine, "_CONTAINERD_ROOT", str(containerd))
+
+    def run(cmd, **k):
+        if "containerd.service" in cmd:   # the running service's root, which need not be /var/lib/containerd
+            return f"{containerd}/io.containerd.metadata.v1.bolt/meta.db", ""
+        if "ContainersRunning" in cmd:
+            return f"{running}\n", ""
+        return f'[["driver-type","{store}"]]' if "DriverStatus" in cmd else str(docker_root), ""
+
     monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
-    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (f'[["driver-type","{store}"]]' if "DriverStatus" in cmd else str(docker_root), ""))
+    monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine.shutil, "disk_usage",
                         lambda path: SimpleNamespace(free=(system_gib if path == str(containerd) else 190) * 1024**3))
     if stops:
         with pytest.raises(Exception, match=f"46.0 GiB free on {containerd}, 130 GiB needed") as err:
             mine._check_free_disk(tmp_path)
-        assert '"containerd-snapshotter": false' in str(err.value) and "(190 GiB free)" in str(err.value)
+        assert ('"containerd-snapshotter": false' in str(err.value)) is recipe
+        assert ("(190 GiB free)" in str(err.value)) is recipe
     else:
         mine._check_free_disk(tmp_path)
 
