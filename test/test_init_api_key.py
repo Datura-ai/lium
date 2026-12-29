@@ -2,6 +2,7 @@
 
 import json
 import stat
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -370,15 +371,18 @@ def test_config_dir_is_created_with_its_parents(monkeypatch, tmp_path):
     assert manager.config_dir.is_dir()
 
 
-@pytest.mark.parametrize("ttl, init_delay, latency, approved_at, end", [
-    (600, 0, lambda t: 0, 597, 599),
-    (45, 0, lambda t: 1, None, 45),
-    (600, 5, lambda t: 0, 597, 599),
-    (600, 5, lambda t: 4.2 if t == 595 else 0, 597, 599.2),
+@pytest.mark.parametrize("ttl, init_delay, created_at, latency, approved_at, end", [
+    (600, 0, 0, lambda t: 0, 597, 599),
+    (45, 0, 0, lambda t: 1, None, 45),
+    (600, 5, 0, lambda t: 0, 597, 599),
+    (600, 5, 0, lambda t: 4.2 if t == 595 else 0, 597, 599.2),
+    (600, 5, 4.5, lambda t: 0, 602, 602),
+    (600, 0, 0, lambda t: 0, 599.5, 599.5),
 ])
-def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch, capsys, ttl, init_delay, latency, approved_at, end):
+def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch, capsys, ttl, init_delay, created_at, latency, approved_at, end):
     """The page accepts an approval for 10 minutes; a person who needed 35 seconds got "Authentication failed"."""
     now = 0
+    expiry = created_at + ttl
     url = "https://lium.io/cli/approve/" + "x" * 43
 
     def advance(seconds):
@@ -390,7 +394,7 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
 
         def __init__(self, delay, *, init=False):
             self.init = init
-            self.approved = approved_at is not None and approved_at <= now < ttl
+            self.approved = approved_at is not None and approved_at <= now < expiry
             advance(delay)
 
         def raise_for_status(self):
@@ -415,3 +419,14 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
     assert now == end
     # the link is there, unbroken, also when the browser "opened": over SSH or in a coding agent nobody sees that page
     assert url in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("code, body", [(404, {}), (200, {"status": "expired"})])
+def test_poll_auth_retries_503_then_stops_on_a_missing_or_expired_session(monkeypatch, code, body):
+    replies = iter([SimpleNamespace(status_code=503), SimpleNamespace(status_code=code, json=lambda: body)])
+    sleeps = []
+    monkeypatch.setattr(init_auth_module.requests, "get", lambda *a, **k: next(replies))
+    monkeypatch.setattr(init_auth_module.time, "sleep", sleeps.append)
+
+    assert init_auth_module.poll_auth("session") is None
+    assert sleeps == [5]

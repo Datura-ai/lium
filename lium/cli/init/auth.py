@@ -6,7 +6,6 @@ from urllib.parse import parse_qs, urlsplit
 import click
 
 from lium.cli import ui
-from lium.sdk.utils import parse_api_timestamp
 
 SECOND_STEP_PROMPT = "Authenticator code (or press Enter to confirm in your browser)"
 # served before the terminal redeems the code, so it claims no result: the terminal prints that (DAH-7580)
@@ -39,30 +38,29 @@ def init_auth() -> tuple[str, str, float]:
 
 def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
               deadline: float = float("inf"), earliest_deadline: Optional[float] = None) -> Optional[str]:
-    """Poll for auth approval until max_attempts or the deadline. Returns API key or None on timeout."""
+    """Return the approved key or None if the session is gone or the wait ends."""
     url = f"https://lium.io/api/cli-auth/poll/{session_id}"
-    while max_attempts > 0 and (left := deadline - time.monotonic()) > 0:
+    # The session starts somewhere during the init POST, even if our clock disagrees with expires_at.
+    fast_from = (deadline if earliest_deadline is None else earliest_deadline) - 1
+    while max_attempts > 0 and (started := time.monotonic()) < deadline:
         max_attempts -= 1
-        final_poll = left <= 1
         try:
-            resp = requests.get(url, timeout=min(5, left))
+            resp = requests.get(url, timeout=min(5, deadline - started))
+            if resp.status_code == 404:
+                return None
             if resp.status_code == 200:
                 data = resp.json()
                 if data.get("status") == "approved":
                     return data.get("api_key")
-                if earliest_deadline is not None and data.get("status") == "pending":
-                    if expires_at := parse_api_timestamp(data.get("expires_at")):
-                        # Even with clock skew, the session was issued during the init POST.
-                        remaining = expires_at.timestamp() - time.time()
-                        deadline = min(deadline, max(earliest_deadline, time.monotonic() + remaining))
-                        earliest_deadline = None
+                if data.get("status") == "expired":
+                    return None
         except KeyboardInterrupt:
             return None
         except Exception:
             pass
-        left = deadline - time.monotonic()
-        # wake one second before the deadline for a last poll
-        wait = left if final_poll else left - 1
+        # /poll only returns the key before expiry. Count the GET itself toward the short interval.
+        wake_at = fast_from if started < fast_from else min(started + 0.25, deadline)
+        wait = wake_at - time.monotonic()
         if wait > 0:
             time.sleep(min(interval, wait))
     return None
