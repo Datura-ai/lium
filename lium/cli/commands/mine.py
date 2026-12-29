@@ -225,9 +225,6 @@ def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
         show("installing Sysbox, can take several minutes")
         failure = _install_sysbox(compute_dir)
 
-    if not _exists("nvidia-container-cli"):
-        raise Exception("NVIDIA Container Toolkit not found (required for Docker GPU access)")
-
     if not _exists("docker"):
         raise Exception("Docker not found")
 
@@ -241,6 +238,9 @@ def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
             + f"Install it with: {_SYSBOX_SETUP_COMMAND}\n"
             "then run `lium mine` again."
         )
+    # after Sysbox: its setup installs the toolkit too, so a setup that stopped is the reason to show
+    if not _exists("nvidia-container-cli"):
+        raise Exception("NVIDIA Container Toolkit not found (required for Docker GPU access)")
     if failure:
         # the installer registers the runtime before its GPU checks, so a late failure still leaves sysbox-runc
         console.warning(f"The Sysbox installer reported a failure after installing the runtime:\n{failure}")
@@ -634,7 +634,8 @@ def _settle_sudo():
     if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0:
         console.info("sudo needs your password once for this install.")
         if subprocess.run(["sudo", "-v"]).returncode != 0:
-            raise Exception("sudo did not accept the password. Run 'sudo -v', then rerun lium mine.")
+            raise Exception("sudo did not let you in, and this install needs root. Run the same command again with the "
+                            "right password, or log in as root (`su -`) and run it there.")
     _keep_sudo_fresh()
 
 

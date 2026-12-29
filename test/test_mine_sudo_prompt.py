@@ -73,7 +73,7 @@ def test_keepalive_renews_without_prompting_until_sudo_refuses(monkeypatch):
 
 def test_a_refused_password_stops_before_the_steps(monkeypatch):
     _sudo_host(monkeypatch, cached=False, password_ok=False)
-    with pytest.raises(Exception, match="sudo -v"):
+    with pytest.raises(Exception, match="log in as root"):
         mine._settle_sudo()
 
 

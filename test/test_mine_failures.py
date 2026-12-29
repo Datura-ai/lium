@@ -170,8 +170,9 @@ def test_prereqs_install_sysbox_from_the_checkout_without_asking(monkeypatch, tm
     assert len(install) == 1 and str(script) in install[0] and install[0].endswith("< /dev/null")
 
 
-def test_a_failed_sysbox_install_stops_with_the_manual_command_and_the_cause(monkeypatch, tmp_path):
-    _sysbox_install_host(monkeypatch, tmp_path, install_ok=False)
+@pytest.mark.parametrize("toolkit_present", [True, False])   # a setup that stops early installs no toolkit either
+def test_a_failed_sysbox_install_stops_with_the_manual_command_and_the_cause(monkeypatch, tmp_path, toolkit_present):
+    _sysbox_install_host(monkeypatch, tmp_path, install_ok=False, toolkit_present=toolkit_present)
 
     with pytest.raises(Exception) as err:
         mine._check_prereqs(tmp_path)

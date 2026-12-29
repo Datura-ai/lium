@@ -90,9 +90,9 @@ run_with_timer() {
     rm -f "$log_file"
 }
 
-# A stock Ubuntu desktop has neither: uv's installer is fetched with curl, and `lium mine` step 1 clones with git.
-# Installed here, as root, before anything uses them.
-OS_TOOLS=(git curl)
+# A stock Ubuntu desktop has no git and no curl: uv's installer is fetched with curl, and `lium mine` step 1 clones with
+# git. The Sysbox setup needs python3. Installed here, as root, before anything uses them.
+OS_TOOLS=(git curl python3)
 # A fresh machine often runs its own apt (unattended-upgrades) at boot: wait for it rather than fail
 APT_LOCK_WAIT_S=600
 
@@ -132,7 +132,9 @@ ensure_os_tools() {
 
 install_uv() {
     # Install uv package manager (fast, better dependency resolution)
-    curl -LsSf https://astral.sh/uv/install.sh | sh
+    # pipefail: without it a curl that got nothing still reads as installed
+    set -o pipefail
+    curl -LsSf --connect-timeout 20 https://astral.sh/uv/install.sh | sh
 }
 
 install_lium() {
@@ -165,9 +167,9 @@ main() {
     echo -e "${BLUE}══════════════════════════════════════${NC}"
     echo ""
 
-    # Basic Pre-flight check
-    if ! command_exists python3; then
-        log_err "Python3 is not installed. Please install Python3 and try again."
+    # Debian installs no sudo when it is set up with a root password
+    if [[ $EUID -ne 0 ]] && ! command_exists sudo; then
+        log_err "This install needs root, and this machine has no sudo. Log in as root (su -) and run the same command there."
         exit 1
     fi
 
