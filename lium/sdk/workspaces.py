@@ -59,6 +59,24 @@ def _member(d: Dict[str, Any]) -> WorkspaceMember:
     )
 
 
+def acts_elsewhere(workspace: WorkspaceInfo, requested: Optional[str], requested_id: Optional[str]) -> bool:
+    """Whether the key acts in another workspace than the one ``lium workspaces use`` / ``--workspace`` named.
+
+    Compared by id when ``[workspace.<name>] id`` was saved (a rename on the server changes nothing),
+    by name otherwise (a stored default with no saved key).
+    """
+    if not requested:
+        return False
+    if requested_id:
+        return workspace.id != requested_id
+    return not workspace.matches(requested)
+
+
+def has_workspace_key(lium: "Lium") -> bool:
+    """Whether this run uses the key saved for a workspace: ``--workspace`` / LIUM_WORKSPACE, or the stored default's."""
+    return lium.config.workspace_explicit or "[workspace." in lium.config.api_key_source
+
+
 class WorkspacesClient:
     def __init__(self, lium: "Lium"):
         self._lium = lium

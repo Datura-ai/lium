@@ -74,7 +74,7 @@ Exit codes:
 | 5 | pod not found | re-list with `lium ps` |
 | 6 | permission denied | stop; `lium balance --json` |
 
-**Never let a script repeat `lium move`**, whatever the exit code or hint. With `--yes` each run accepts the machine, price and backup of that moment: after `backup_gone`, `price_changed` or `rate_limited`, a second run can accept an older backup or a higher price and delete the old pod.
+**Never let a script repeat `lium move`**, whatever the exit code or hint. With `--yes` each run accepts the machine, price and backup of that moment: after `backup_gone`, `price_changed`, `conflict` or `rate_limited`, a second run can accept an older backup or a higher price and delete the old pod.
 
 - After `rent_outcome_unknown`, do not move again. Send the old pod's ID and any returned `data.id` and `data.request_id` to support@lium.io.
 - After `already_moved`, do not move again. Keep the pod in `data.id` and check its machine (`data.executor_id`) and restore status.

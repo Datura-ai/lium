@@ -465,6 +465,20 @@ def test_cli_only_a_missing_move_route_gives_the_portal_hint(api, body, code):
     assert failure["error"]["code"] == code and failure["data"]["request_id"] == "req-1"
     assert failure["error"]["hint"].startswith("Move it on its page") == (code == "move_unavailable")
     assert ("bare metal" in failure["error"]["hint"]) == (code == "move_unavailable")
+    assert "retry" not in failure["error"]["hint"].lower()
+    if code in ("not_found", "route_not_found"):  # no hint from the API: ours, and not the shared "retry"
+        assert failure["error"]["hint"] == client_module.MOVE_APPROVAL_HINT
+
+
+@pytest.mark.parametrize("answer, code", [
+    (_Resp({"detail": "Bad move"}, 400), "lium_error"),
+    (KeyError("a bug"), "unexpected_error"),
+])
+def test_cli_a_failed_move_without_a_hint_never_says_run_it_again(api, answer, code):
+    api.answers = [answer]
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    error = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert error["code"] == code and error["hint"] == client_module.MOVE_APPROVAL_HINT
 
 
 @pytest.mark.parametrize("when", ["unchecked", "handoff", "ssh", "return", "sdk_return"])
@@ -669,6 +683,50 @@ def test_cli_an_unchecked_workspace_asks_for_a_new_preview_not_a_repeat(api, mon
     assert refused.exit_code == EXIT_CONFIGURATION_ERROR and error["code"] == code and not api.sent
     assert "retry" not in (error["message"] + error["hint"]).lower()
     assert error["hint"] == client_module.MOVE_APPROVAL_HINT
+
+
+@pytest.mark.parametrize("saved_id, named", [("id = ws-1\n", "ops"), ("id = ws-1\n", "research"), ("", "ops")])
+@pytest.mark.parametrize("active", [False, True])
+def test_sdk_a_saved_key_of_another_workspace_moves_nothing(api, monkeypatch, tmp_path, saved_id, named, active):
+    (tmp_path / ".lium").mkdir()
+    (tmp_path / ".lium" / "config.ini").write_text(
+        "[workspaces]\nactive = research\n" * active + f"[workspace.research]\n{saved_id}api_key = workspace-owner\n"
+    )
+    monkeypatch.delenv("LIUM_API_KEY")
+    api.workspace = {"id": "ws-2", "name": named, "role": "owner"}
+    lium = Lium(workspace=None if active else "research")
+    (pod,) = lium.ps()
+    with pytest.raises(LiumError) as refused:
+        lium.move(pod)
+    assert refused.value.code == "workspace_mismatch" and not api.sent
+    assert refused.value.hint.endswith(client_module.MOVE_APPROVAL_HINT)
+
+    api.workspace = {"id": "ws-1", "name": "research", "role": "owner"}
+    Lium(workspace=None if active else "research").move(pod)
+    assert len(api.sent) == 1
+
+
+@pytest.mark.parametrize("me", [requests.ReadTimeout("no answer"), _Resp({}), _Resp({"message": "Busy"}, 503)])
+def test_sdk_a_saved_key_without_a_known_workspace_moves_nothing(api, monkeypatch, tmp_path, me):
+    (tmp_path / ".lium").mkdir()
+    (tmp_path / ".lium" / "config.ini").write_text("[workspace.research]\nid = ws-1\napi_key = workspace-owner\n")
+    answer = client_module.requests.request
+
+    def request(method, url, **kwargs):
+        if not url.endswith("/users/me"):
+            return answer(method, url, **kwargs)
+        if isinstance(me, Exception):
+            raise me
+        return me
+
+    monkeypatch.setattr(client_module.requests, "request", request)
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    lium = Lium(workspace="research")
+    (pod,) = lium.ps()
+    with pytest.raises(LiumError) as refused:
+        lium.move(pod)
+    assert refused.value.code == "workspace_unverified" and not api.sent
+    assert refused.value.hint == client_module.MOVE_APPROVAL_HINT
 
 
 def test_cli_a_no_stops_and_asks_for_a_new_preview_before_a_later_move(api, monkeypatch):

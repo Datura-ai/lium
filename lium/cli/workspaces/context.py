@@ -1,7 +1,6 @@
 """The workspace a command acts in, as one line under its output (lium-platform DAH-3030)."""
 
 import shlex
-from typing import Optional
 
 import requests
 from rich.markup import escape
@@ -12,6 +11,7 @@ from lium.sdk import Lium
 from lium.sdk.client import _without_repeat_advice
 from lium.sdk.exceptions import LiumError
 from lium.sdk.models import WorkspaceInfo
+from lium.sdk.workspaces import acts_elsewhere, has_workspace_key
 
 
 def context_line(workspace: WorkspaceInfo) -> str:
@@ -25,27 +25,9 @@ def context_line(workspace: WorkspaceInfo) -> str:
     return line
 
 
-def acts_elsewhere(workspace: WorkspaceInfo, requested: Optional[str], requested_id: Optional[str]) -> bool:
-    """Whether the key acts in another workspace than the one ``lium workspaces use`` / ``--workspace`` named.
-
-    Compared by id when ``[workspace.<name>] id`` was saved (a rename on the server changes nothing),
-    by name otherwise (a stored default with no saved key).
-    """
-    if not requested:
-        return False
-    if requested_id:
-        return workspace.id != requested_id
-    return not workspace.matches(requested)
-
-
 def lium_command(lium: Lium) -> str:
     """``lium``, with the ``--workspace`` / LIUM_WORKSPACE of this run: a command we print needs the same key."""
     return f"lium --workspace {shlex.quote(lium.config.workspace)}" if lium.config.workspace_explicit else "lium"
-
-
-def has_workspace_key(lium: Lium) -> bool:
-    """Whether this run uses the key saved for a workspace: ``--workspace`` / LIUM_WORKSPACE, or the stored default's."""
-    return lium.config.workspace_explicit or "[workspace." in lium.config.api_key_source
 
 
 def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) -> None:

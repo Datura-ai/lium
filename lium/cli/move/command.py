@@ -28,9 +28,8 @@ from lium.sdk.utils import generate_huid
 
 
 def _no_answer(exc: requests.RequestException) -> CliFailure:
-    """A look before the move got no answer. The default hint, "retry", would skip a new preview."""
-    return CliFailure("api_timeout", f"The API did not answer ({type(exc).__name__}). Nothing was moved",
-                      EXIT_API_ERROR, hint=MOVE_APPROVAL_HINT)
+    """A look before the move got no answer."""
+    return CliFailure("api_timeout", f"The API did not answer ({type(exc).__name__}). Nothing was moved", EXIT_API_ERROR)
 
 
 @click.command("move")
@@ -77,9 +76,11 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
       lium move my-pod --to cosmic-hawk-f2
       lium move 11111111-1111-4111-8111-111111111111 --yes --json
     """
+    meta = click.get_current_context().meta
+    meta["lium.repeat_hint"] = MOVE_APPROVAL_HINT  # a repeat with --yes would accept a price and backup unseen
     lium = Lium(source="cli")
     run = lium_command(lium)
-    click.get_current_context().meta["lium.hint_command"] = run
+    meta["lium.hint_command"] = run
     try:
         show_workspace(lium, acting=True, on_stderr=json_output)
         pods = lium.ps()

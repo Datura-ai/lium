@@ -104,7 +104,7 @@ from .utils import (
     with_retry,
 )
 from .api_keys import ApiKeysClient, UNSET
-from .workspaces import WorkspacesClient
+from .workspaces import WorkspacesClient, acts_elsewhere, has_workspace_key
 
 
 TRANSFER_OUTCOME_UNKNOWN_HINT = (
@@ -3065,6 +3065,28 @@ class Lium:
             raise self._move_unavailable()
         return options
 
+    def _check_workspace_key(self) -> None:
+        """Refuse a move with a key saved for a workspace unless the server says the key acts there."""
+        if not has_workspace_key(self):
+            return
+        requested = self.config.workspace
+        try:
+            workspace, reason = self.workspaces.current(), "GET /users/me names no workspace for it"
+        except (LiumError, requests.RequestException) as e:
+            workspace, reason = None, f"GET /users/me failed: {type(e).__name__}"
+        if workspace is None:
+            raise LiumError(
+                f"The workspace of the key saved for '{requested}' could not be checked ({reason}). The pod was not changed",
+                code="workspace_unverified", hint=MOVE_APPROVAL_HINT,
+            )
+        if acts_elsewhere(workspace, requested, self.config.workspace_id):
+            raise LiumError(
+                f"The key saved for '{requested}' acts in {workspace.name}. The pod was not changed",
+                code="workspace_mismatch",
+                hint=f"Save a key that acts there: lium keys create <name> --workspace {shlex.quote(requested)} --save. "
+                     f"{MOVE_APPROVAL_HINT}",
+            )
+
     @staticmethod
     def _move_unavailable(error: Optional[LiumNotFoundError] = None) -> LiumError:
         if error and (
@@ -3144,8 +3166,8 @@ class Lium:
             allow_empty: Allow a move without a backup, losing files outside attached volumes. By default the API
                 refuses a move without a backup (:class:`LiumError` with code ``backup_gone``).
             expected_price_per_gpu_hour: The price you agreed to. The API refuses a price more than $0.01 per GPU-hour
-                above it, or one that rises during the rental (code ``price_changed``). Default: the price
-                :meth:`move_targets` gives at the start of this call.
+                above it (code ``price_changed``). If the price rises later, while the machine is being rented, the
+                code can also be ``conflict``. Default: the price :meth:`move_targets` gives at the start of this call.
             expected_backup_id: Pass the ``backup_id`` from :meth:`move_targets`, including ``None`` for an empty
                 preview. If it changed by the time this call checks, the move is refused (``backup_gone``).
                 Omit this argument to use the latest backup at the start of this call.
@@ -3157,7 +3179,9 @@ class Lium:
 
         Raises:
             LiumError: with code ``already_moved`` when the pod had been moved before. ``data`` has the new pod's
-                ``id`` and ``executor_id``. Keep that pod and do not move again.
+                ``id`` and ``executor_id``. Keep that pod and do not move again. With code ``workspace_mismatch`` or
+                ``workspace_unverified`` when the key saved for a workspace acts in another one, or that could not be
+                checked. No move was sent.
             LiumRentOutcomeUnknownError: no usable answer, an earlier move of this pod is not finished, or the new pod of
                 a refused move could not be removed. The request is sent once and the pod may have moved: remove no pod,
                 do not move it again, and write to support@lium.io with the pod's ID and ``request_id``.
@@ -3168,6 +3192,7 @@ class Lium:
         if receipt is not None:
             receipt.clear()
         self._moves.setdefault(pod.id, None)
+        self._check_workspace_key()
         options = self.move_targets(pod)
         target = self.pick_move_target(options["targets"], executor_id)
         backup_id = options["backup_id"]

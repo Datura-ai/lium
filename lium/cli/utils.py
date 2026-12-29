@@ -384,8 +384,12 @@ _HINTS_BY_EXIT_CODE: Dict[int, str] = {
 
 
 def default_hint(code: str, exit_code: int = EXIT_GENERAL_ERROR) -> str:
-    """The next step for an error that did not bring its own."""
-    return _HINTS_BY_CODE.get(code) or _HINTS_BY_EXIT_CODE.get(exit_code) or _HINTS_BY_EXIT_CODE[EXIT_GENERAL_ERROR]
+    """The next step for an error that did not bring its own. A command that must not be repeated as it was sets
+    ``lium.repeat_hint`` in the click context: it replaces every "retry" and "re-run" of these tables."""
+    hint = _HINTS_BY_CODE.get(code) or _HINTS_BY_EXIT_CODE.get(exit_code) or _HINTS_BY_EXIT_CODE[EXIT_GENERAL_ERROR]
+    ctx = click.get_current_context(silent=True)
+    own = ctx.meta.get("lium.repeat_hint") if ctx else None
+    return own if own and re.search(r"\bre-?(?:try|run)\b", hint, re.IGNORECASE) else hint
 
 
 class CliFailure(Exception):
@@ -680,8 +684,8 @@ def handle_errors(func):
             # the API's own code, hint and request_id when it sent them (DAH-3057); the
             # class-derived code and the default hint otherwise — a server code this table does not
             # know (API_KEY_BUDGET_EXCEEDED) still gets its class's hint, not the exit family's
-            hint = (_gpu_count_hint(str(e)) or e.hint or _HINTS_BY_CODE.get(e.code or "")
-                    or default_hint(code, exit_code))
+            hint = (_gpu_count_hint(str(e)) or e.hint
+                    or default_hint(e.code if e.code in _HINTS_BY_CODE else code, exit_code))
             # A second-factor challenge has a stable CLI code even when the API labels it a generic 400.
             public_code = code if isinstance(e, LiumSecondFactorRequired) else (e.code or code)
             fail(public_code, str(e), exit_code, _api_error_data(e), hint,
@@ -689,8 +693,7 @@ def handle_errors(func):
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
             # the API did not answer once the SDK's retries ran out (``ps()`` in every command):
             # a network drop, not a bug, so no crash report (DAH-5438)
-            fail("api_timeout", f"The API did not answer ({e.__class__.__name__})", EXIT_API_ERROR,
-                 hint=_HINTS_BY_CODE["api_timeout"], prefix="Error: ")
+            fail("api_timeout", f"The API did not answer ({e.__class__.__name__})", EXIT_API_ERROR, prefix="Error: ")
         except Exception as e:
             # a bug, not a usage or API error: the only branch crash reporting sees (DAH-2057)
             reported = telemetry.report(e)

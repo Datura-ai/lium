@@ -658,7 +658,7 @@ for pod in lium.ps():
 
 Confirm the outage and review the backup. Lium requests deletion of the old pod before restoring the backup. Local files outside the backup and later changes are lost. Moving ends any reserved term and may forfeit the deposit. If startup writes to a shared volume, confirm the old workload has stopped first.
 
-Save the preview's `backup_id` with the pod ID before moving. Pass the reviewed IDs and price. This example rejects backup changes (`backup_gone`) and prices above $2.51 per GPU-hour (`price_changed`).
+Save the preview's `backup_id` with the pod ID before moving. Pass the reviewed IDs and price. This example rejects backup changes (`backup_gone`) and prices above $2.51 per GPU-hour (`price_changed`, or `conflict` if the price rises while the machine is being rented).
 
 ```python
 old = next(pod for pod in lium.ps() if pod.id == "<pod id>")
