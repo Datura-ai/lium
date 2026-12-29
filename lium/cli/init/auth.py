@@ -116,7 +116,7 @@ def browser_auth() -> Optional[str]:
     with quiet_fds():
         opened = webbrowser.open(browser_url)
     if opened:
-        ui.info("Approve this login in your browser. No page there? Press Ctrl-C and run 'lium init' with --no-browser.")
+        ui.info("Approve this login in your browser. No page there? Press Ctrl-C and run:\n  lium init --force --no-browser")
     else:
         ui.info("Approve this login in your browser:")
         ui.print(browser_url, soft_wrap=True)

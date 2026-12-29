@@ -455,7 +455,20 @@ def test_browser_login_prints_the_link_only_when_no_browser_opened(monkeypatch, 
     output = capsys.readouterr().out
     assert ("/cli/approve/" in output) is not opened
     assert (url in output) is not opened  # printed unbroken on a narrow terminal
-    assert ("--no-browser" in output) is opened
+    assert ("lium init --force --no-browser" in output) is opened
+
+
+@pytest.mark.parametrize("saved", [None, "sk_good"])
+def test_the_command_in_the_browser_hint_prints_a_link(monkeypatch, home, api, ssh_setup_ok, saved):
+    if saved:
+        home.set("api.api_key", saved)
+    monkeypatch.setattr(init_actions, "init_auth", lambda: ("https://lium.io/cli/approve/next", "next", 600))
+
+    result = CliRunner().invoke(cli, ["init", "--force", "--no-browser"])
+
+    assert result.exit_code == 0, result.output
+    assert "https://lium.io/cli/approve/next" in result.output
+    assert home.get("api.api_key") == saved
 
 
 @pytest.mark.parametrize("second", ["expired", "stalled"])
