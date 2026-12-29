@@ -390,6 +390,30 @@ def test_browser_login_approved_after_35_seconds_returns_the_key(monkeypatch):
     assert init_auth_module.browser_auth() == "sk_x"
 
 
+@pytest.mark.parametrize("latency", [1, 2, 5])  # a 503 after 1 s or 2 s; 5 s is the GET timeout
+def test_browser_login_stops_after_ten_minutes_when_replies_are_slow(monkeypatch, latency):
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def get(url, timeout):
+        sleep(latency)
+        if latency == timeout:
+            raise requests.Timeout
+        return SimpleNamespace(status_code=503)
+
+    monkeypatch.setattr(init_auth_module, "init_auth", lambda: ("https://lium.io/cli/approve/x", "session"))
+    monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: True)
+    monkeypatch.setattr(init_auth_module.requests, "get", get)
+    monkeypatch.setattr(init_auth_module.time, "sleep", sleep)
+    monkeypatch.setattr(init_auth_module.time, "monotonic", lambda: now)
+
+    assert init_auth_module.browser_auth() is None
+    assert now == 600
+
+
 @pytest.mark.parametrize("opened", [True, False])
 def test_browser_login_prints_the_link_only_when_no_browser_opened(monkeypatch, capsys, opened):
     url = "https://lium.io/cli/approve/" + "x" * 43

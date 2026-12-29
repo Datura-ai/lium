@@ -36,11 +36,15 @@ def init_auth() -> tuple[str, str]:
     data = resp.json()
     return data["browser_url"], data["session_id"]
 
-def poll_auth(session_id: str, max_attempts: int = 6, interval: int = 5) -> Optional[str]:
+def poll_auth(session_id: str, max_attempts: int = 6, interval: int = 5,
+              deadline: float = float("inf")) -> Optional[str]:
     """Poll for auth approval. Returns API key, or None on timeout or when the session is gone."""
     url = f"https://lium.io/api/cli-auth/poll/{session_id}"
     for _ in range(max_attempts):
+        if time.monotonic() >= deadline:  # slow replies must not stretch the wait past the login's lifetime
+            break
         try:
+            # one GET at a time: an approval made while a slow one runs past the expiry is lost; `lium init` starts over
             resp = requests.get(url, timeout=5)
             if resp.status_code == 404:
                 return None
@@ -54,7 +58,7 @@ def poll_auth(session_id: str, max_attempts: int = 6, interval: int = 5) -> Opti
             return None
         except Exception:
             pass
-        time.sleep(interval)
+        time.sleep(max(0, min(interval, deadline - time.monotonic())))
     return None
 
 def browser_auth() -> Optional[str]:
@@ -73,7 +77,8 @@ def browser_auth() -> Optional[str]:
         ui.info("Approve this login in your browser:")
         ui.print(browser_url, soft_wrap=True)
     ui.info("Waiting for browser approval. Press Ctrl-C to stop.")
-    return poll_auth(session_id, max_attempts=120)  # the page accepts a login for 10 minutes
+    # the page accepts a login for 10 minutes
+    return poll_auth(session_id, max_attempts=120, deadline=time.monotonic() + 600)
 
 
 class _HandBack(BaseHTTPRequestHandler):
