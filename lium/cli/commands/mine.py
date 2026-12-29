@@ -217,7 +217,9 @@ def _clone_or_update_repo(target_dir: Path, branch: str):
 def _check_gpu_driver(compute_dir: Path) -> None:
     """Right after the clone, before Docker is installed: without a working NVIDIA driver no later step can pass.
     Stops with the setup script's own fix, which picks the driver package for this GPU and this Ubuntu."""
-    if "microsoft" in platform.release().lower():
+    # the install script's own signs of WSL: a custom kernel doesn't name microsoft
+    if "microsoft" in platform.release().lower() or any(map(os.path.exists, (
+            "/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late"))):
         return   # WSL gets its driver from Windows and a native one can break dpkg: step 2's install script answers there
     try:
         if _exists("nvidia-smi"):
@@ -2001,8 +2003,10 @@ def _register_and_wait(
                 detail = f"port {port} is closed from outside: open it, and this goes on by itself"
                 delay = 15
                 retry_delays = []
+                closed = False
                 try:
-                    if reg.port_reachable(http, ip, port) is not False:
+                    closed = reg.port_reachable(http, ip, port) is False
+                    if not closed:
                         break
                 except reg.ProviderError as exc:
                     retry_delays.append(exc.context.get("retry_after") or delay)
@@ -2018,9 +2022,12 @@ def _register_and_wait(
                     detail = "portal rate limit: retrying the port check"
                     delay = max(1, *retry_delays)
                     left = token.seconds_left()
-                    # the add needs the token too: send it now if the token ends before the next check (5 s) has answered
+                    # the add needs the token too: send it now if the token ends before the next check (5 s) has answered.
+                    # Not for a port just seen closed, which gets it refused: check that one again while the token is valid
                     if left is not None and left <= delay + 5:
-                        break
+                        if not closed:
+                            break
+                        delay = max(1, left - 5)
                 show(detail)
                 time.sleep(min(delay, max(0, deadline - time.monotonic())))
             show("")

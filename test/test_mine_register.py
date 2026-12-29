@@ -445,11 +445,13 @@ def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, 
     assert [call["method"] for call in portal.calls] == ["POST", "GET", "POST", "GET", "GET"]
 
 
-@pytest.mark.parametrize("seconds_left, answers, waits", [
-    (3600, [False, "7", True], [15, 7]),
-    (5, ["15"], []),   # the token ends before the retry: the add goes out while it is valid
+@pytest.mark.parametrize("seconds_left, answers, list_limit, waits", [
+    (3600, [False, "7", True], None, [15, 7]),
+    (5, ["15"], None, []),   # the token ends before the retry: the add goes out while it is valid
+    (19, [False, True], "15", [14]),   # closed, only the node list is rate limited, open at second 10: no add at second 0
 ])
-def test_a_rate_limited_port_check_is_retried_after_retry_after(monkeypatch, tmp_path, seconds_left, answers, waits):
+def test_a_rate_limited_port_check_is_retried_after_retry_after(
+        monkeypatch, tmp_path, seconds_left, answers, list_limit, waits):
     probe = reg.port_reachable
     target, _ = _stub_host(monkeypatch, tmp_path)
     monkeypatch.setattr(reg, "port_reachable", probe)
@@ -460,7 +462,7 @@ def test_a_rate_limited_port_check_is_retried_after_retry_after(monkeypatch, tmp
     portal = _Portal()
     portal.on("POST", "/executors/port-check",
               *(_rate_limited(a) if isinstance(a, str) else _Resp(200, {"reachable": a}) for a in answers))
-    portal.on("GET", "/executors", _Resp(200, {"data": []}), _listing())
+    portal.on("GET", "/executors", _rate_limited(list_limit) if list_limit else _Resp(200, {"data": []}), _listing())
     portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
     portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
     monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))

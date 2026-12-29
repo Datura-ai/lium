@@ -254,11 +254,18 @@ def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(mon
                               "After the reboot run the same command again.")
 
 
-def test_wsl_without_nvidia_smi_gets_the_install_scripts_answer_not_a_driver_command(monkeypatch, tmp_path):
+@pytest.mark.parametrize("kernel, sign", [
+    ("5.15.167.4-microsoft-standard-WSL2", None),
+    ("6.6.87-custom", "/run/WSL"),
+    ("6.6.87-custom", "/proc/sys/fs/binfmt_misc/WSLInterop"),
+])
+def test_wsl_without_nvidia_smi_gets_the_install_scripts_answer_not_a_driver_command(monkeypatch, tmp_path, kernel, sign):
     def install_script(target_dir):
         raise Exception("the script's WSL answer")
 
-    monkeypatch.setattr(mine.platform, "release", lambda: "5.15.167.4-microsoft-standard-WSL2")
+    exists = mine.os.path.exists
+    monkeypatch.setattr(mine.os.path, "exists", lambda path: path == sign or exists(path))
+    monkeypatch.setattr(mine.platform, "release", lambda: kernel)
     monkeypatch.setattr(mine, "_exists", lambda cmd: False)
     monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: None)
     monkeypatch.setattr(mine, "_install_executor_tools", install_script)
