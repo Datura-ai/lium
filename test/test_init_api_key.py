@@ -380,6 +380,7 @@ def test_config_dir_is_created_with_its_parents(monkeypatch, tmp_path):
     (600, 0, 0, lambda t: 0, 599.5, 599.5),
     (600, 0, 0, lambda t: 0, 599.8, 599.9),
     (600, 5, 2, lambda t: 4.2 if t == 599 else 0, 600.5, 600.5),  # a stalled GET in the last second
+    (600, 0, 0, lambda t: 1.2 if t >= 599 else 0, 598.9, 600.2),  # slow replies in the last second are still read
 ])
 def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch, capsys, ttl, init_delay, created_at, latency, approved_at, end):
     """The page accepts an approval for 10 minutes; a person who needed 35 seconds got "Authentication failed"."""
@@ -427,7 +428,9 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
     assert init_auth_module.browser_auth() == ("sk_x" if approved_at else None)
     assert now == end
     # the link is there, unbroken, also when the browser "opened": over SSH or in a coding agent nobody sees that page
-    assert url in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert url in output
+    assert "Waiting for browser approval. Press Ctrl-C to stop." in output
 
 
 @pytest.mark.parametrize("code, body", [(404, {}), (200, {"status": "expired"})])

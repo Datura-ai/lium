@@ -46,7 +46,8 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
         max_attempts -= 1
         try:
             # In the last second a stalled GET gives way to a retry, and the last one may finish past the deadline.
-            resp = requests.get(url, timeout=min(5, deadline - started) if started < fast_from else 1)
+            # shortcut: polls are serial, so an approval made while a slow GET is out can be missed; overlap them if people hit it.
+            resp = requests.get(url, timeout=min(5, deadline - started) if started < fast_from else 1.5)
             if resp.status_code == 404:
                 return None
             if resp.status_code == 200:
@@ -81,7 +82,7 @@ def browser_auth() -> Optional[str]:
     ui.print(browser_url, soft_wrap=True)
     with quiet_fds():
         webbrowser.open(browser_url)
-    ui.info("Waiting up to 10 minutes for your approval; Ctrl-C stops.")
+    ui.info("Waiting for browser approval. Press Ctrl-C to stop.")
     return poll_auth(session_id, max_attempts=float("inf"), deadline=deadline,
                      earliest_deadline=requested_at + expires_in)
 
