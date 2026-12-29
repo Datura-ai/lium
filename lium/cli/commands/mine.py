@@ -642,6 +642,10 @@ def _node_images_present(executor_dir: Path) -> bool:
 
 def _containerd_root() -> str:
     """The service holds its metadata DB open under the live root, including --root, --config and imports."""
+    # Docker on another containerd than the service: the service's root says nothing about Docker's images
+    address = _run("docker info --format '{{.Containerd.Address}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
+    if address and not address.endswith("/run/containerd/containerd.sock"):
+        return ""
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     database = "/io.containerd.metadata.v1.bolt/meta.db"
     path = _run(f'{sudo}find /proc/"$(systemctl show -p MainPID --value containerd.service)"/fd '
@@ -662,9 +666,9 @@ def _check_free_disk(executor_dir: Path):
         root = _containerd_root() or docker_root
     needed_gib = NODE_FREE_DISK_GIB + (0 if _node_images_present(executor_dir) else NODE_IMAGES_GIB)
     if free_on(root) < needed_gib * GIB:
-        # the restart below stops running containers, a renter's among them
+        # the restart below stops running and paused containers, a renter's among them
         if (free_on(docker_root) >= needed_gib * GIB
-                and _run("docker info --format '{{.ContainersRunning}}'", check=False)[0].strip() == "0"):
+                and _run("docker info --format '{{.ContainersRunning}} {{.ContainersPaused}}'", check=False)[0].strip() == "0 0"):
             fix = (f"Docker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free). To "
                    "use that disk (not with ZFS on Ubuntu 22.04), add this to /etc/docker/daemon.json:\n"
                    '  "features": { "containerd-snapshotter": false }\n'

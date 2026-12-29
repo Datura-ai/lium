@@ -120,13 +120,19 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
     assert "[type=int_parsing, input_value='', input_type=str]" in flat and "[/x]" in flat, result.output
 
 
-@pytest.mark.parametrize("store, system_gib, running, stops, recipe", [
-    ("io.containerd.snapshotter.v1", 46, 0, True, True),    # the images fill the system disk, the big disk stays empty
-    ("io.containerd.snapshotter.v1", 46, 2, True, False),   # a restart would stop what runs, rentals included
-    ("io.containerd.snapshotter.v1", 300, 0, False, False),
-    ("overlay2", 46, 0, False, False),                      # the images go to Docker's own directory
+SERVICE_SOCKET = "/run/containerd/containerd.sock"
+
+
+@pytest.mark.parametrize("store, system_gib, running_paused, stops, recipe, socket", [
+    ("io.containerd.snapshotter.v1", 46, "0 0", True, True, SERVICE_SOCKET),    # the images fill the system disk, the big disk stays empty
+    ("io.containerd.snapshotter.v1", 46, "2 0", True, False, SERVICE_SOCKET),   # a restart would stop what runs, rentals included
+    ("io.containerd.snapshotter.v1", 46, "0 1", True, False, SERVICE_SOCKET),   # a paused rental too
+    ("io.containerd.snapshotter.v1", 300, "0 0", False, False, SERVICE_SOCKET),
+    ("overlay2", 46, "0 0", False, False, SERVICE_SOCKET),                      # the images go to Docker's own directory
+    # Docker on a containerd of its own: the service's small disk must not stop the install
+    ("io.containerd.snapshotter.v1", 46, "0 0", False, False, "/var/run/docker/containerd/containerd.sock"),
 ])
-def test_the_disk_check_measures_where_docker_keeps_its_images(monkeypatch, tmp_path, store, system_gib, running, stops, recipe):
+def test_the_disk_check_measures_where_docker_keeps_its_images(monkeypatch, tmp_path, store, system_gib, running_paused, stops, recipe, socket):
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
     docker_root, containerd = tmp_path / "docker", tmp_path / "containerd"
     docker_root.mkdir()
@@ -136,7 +142,9 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(monkeypatch, tmp_
         if "containerd.service" in cmd:   # the running service's root, which need not be /var/lib/containerd
             return f"{containerd}/io.containerd.metadata.v1.bolt/meta.db", ""
         if "ContainersRunning" in cmd:
-            return f"{running}\n", ""
+            return f"{running_paused}\n", ""
+        if "Containerd.Address" in cmd:
+            return f"{socket}\n", ""
         return f'[["driver-type","{store}"]]' if "DriverStatus" in cmd else str(docker_root), ""
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
