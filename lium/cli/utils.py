@@ -89,6 +89,15 @@ def mid_ellipsize(s: str, width: int = 28) -> str:
     return f"{s[:left]}…{s[-right:]}"
 
 
+def stopped_pod_notice(pod: PodInfo) -> Tuple[str, str]:
+    """Why a STOPPED pod stopped, and the next step: only an empty balance stops a pod, so waiting never brings it back."""
+    until = f" until {pod.removal_scheduled_at[:16].replace('T', ' ')} UTC" if pod.removal_scheduled_at else ""
+    return (
+        f"Pod '{pod.huid}' stopped because the balance ran out; its volume folder is kept{until}",
+        f"Top up if the balance is empty, then run 'lium reboot {pod.huid}'",
+    )
+
+
 def pod_gpu_count(pod: PodInfo) -> Optional[int]:
     """GPUs to show for a pod: ``PodInfo.gpu_count`` when the API sent one, else the host's.
 

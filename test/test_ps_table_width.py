@@ -92,6 +92,26 @@ def test_ps_render_at_80_columns_never_crops(monkeypatch, terminal, wide, term):
             assert whole in text, f"{whole!r} cut:\n{text}"
 
 
+def test_ps_says_why_a_pod_stopped_and_how_to_get_its_files_back(monkeypatch):
+    from lium.cli import ui
+    from lium.cli.ps import command
+    from lium.cli.themed_console import ThemedConsole
+
+    out = io.StringIO()
+    console = ThemedConsole(file=out, force_terminal=False, width=80)
+    monkeypatch.setattr(command, "console", console)
+    monkeypatch.setattr(ui, "console", console)
+    stopped = _pod("noble-matrix-27", removal="2026-12-29T23:40:26.158430")
+    stopped.status = "STOPPED"
+
+    command._render([stopped, _pod("eager-wolf-aa")], "table", wide=False, filtered=False, show_index=True)
+
+    text = out.getvalue()
+    assert "'noble-matrix-27' stopped because the balance ran out; its volume folder is kept until 2026-12-29 23:40 UTC" in text
+    assert "lium reboot noble-matrix-27" in text
+    assert "'eager-wolf-aa' stopped" not in text
+
+
 def test_ps_watch_follows_a_resize_after_the_wide_layout(monkeypatch):
     # the widening is undone after each render, so a 140 -> 80 resize brings back the narrow layout
     from lium.cli import ui

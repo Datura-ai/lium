@@ -3,7 +3,7 @@
 from typing import List
 
 from lium.sdk import PodInfo
-from lium.cli.utils import CliFailure, EXIT_POD_NOT_FOUND, EXIT_SSH_ERROR, parse_targets
+from lium.cli.utils import CliFailure, EXIT_POD_NOT_FOUND, EXIT_SSH_ERROR, parse_targets, stopped_pod_notice
 
 
 def parse(target: str, all_pods: List[PodInfo]) -> tuple[dict | None, CliFailure | None]:
@@ -23,10 +23,13 @@ def parse(target: str, all_pods: List[PodInfo]) -> tuple[dict | None, CliFailure
         )
 
     if pod.status not in ["RUNNING", "STARTING"]:
-        if pod.status in ["STOPPED", "FAILED"]:
+        if pod.status == "STOPPED":
+            message, hint = stopped_pod_notice(pod)
+            return None, CliFailure("ssh_unavailable", message, EXIT_SSH_ERROR, hint=hint)
+        if pod.status == "FAILED":
             return None, CliFailure(
                 "ssh_unavailable",
-                f"Cannot SSH to a stopped or failed pod '{pod.huid}'",
+                f"Cannot SSH to a failed pod '{pod.huid}'",
                 EXIT_SSH_ERROR,
             )
         return None, CliFailure(
