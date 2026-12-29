@@ -2022,10 +2022,14 @@ def _register_and_wait(
             while time.monotonic() < deadline:
                 retry_delays = []
                 try:
-                    closed = reg.port_reachable(http, ip, port) is False
+                    reachable = reg.port_reachable(http, ip, port)
+                    # a 502, a timeout or a 429 says nothing about the port: one seen closed stays closed
+                    closed = reachable is False or (closed and reachable is None)
                     if not closed:
                         break
-                except reg.ProviderError as exc:   # says nothing about the port: one seen closed stays closed
+                except reg.ProviderAuthError:   # the token is refused: the add below says so, with the way to a new one
+                    break
+                except reg.ProviderError as exc:
                     retry_delays.append(exc.context.get("retry_after") or 15)
                 if not checked_address:
                     try:

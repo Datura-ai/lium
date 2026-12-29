@@ -25,7 +25,7 @@ import jwt as pyjwt
 
 from lium.provider._routes import EXECUTOR_BY_ID, EXECUTORS, PORT_CHECK
 from lium.provider._shared_config import default_price_for_gpu, fetch_shared_config
-from lium.provider.errors import PORTAL_RATE_LIMIT, ProviderError, ProviderNotFoundError
+from lium.provider.errors import PORTAL_RATE_LIMIT, ProviderAuthError, ProviderError, ProviderNotFoundError
 from lium.provider.portal_http import DEFAULT_PORTAL_URL, PortalHTTP
 
 LISTED_STATUSES = frozenset({"AVAILABLE", "RENTED"})
@@ -304,11 +304,12 @@ def confirm_register_token(http: PortalHTTP) -> None:
 
 
 def port_reachable(http: PortalHTTP, ip_address: str, port: int) -> bool | None:
-    """Whether the portal can reach this port. Return None for no answer; pass rate limits on so step 7 can retry."""
+    """Whether the portal can reach this port. Return None for no answer; pass on a rate limit (step 7
+    retries) and a refused token (no later check can succeed)."""
     try:
         body = http.post(PORT_CHECK, json_body={"ip_address": ip_address, "port": port})
     except ProviderError as exc:
-        if exc.code == PORTAL_RATE_LIMIT:
+        if exc.code == PORTAL_RATE_LIMIT or isinstance(exc, ProviderAuthError):
             raise
         return None
     return body.get("reachable") if isinstance(body, dict) else None

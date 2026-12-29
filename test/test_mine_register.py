@@ -467,6 +467,8 @@ def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, 
     (19, [False], "15", [15]),   # only the node list is rate limited, open at second 10
     (20, [False, "1"], None, [15, 1]),   # still closed at second 15, open at second 16
     (8, [False], None, [4]),   # nothing rate limited, open at second 4
+    (3600, [False, 502, True], None, [15, 15]),   # one failed request while the owner's router restarts
+    (3600, [False, 401], None, [15]),   # a refused token is not waited out
 ])
 def test_a_rate_limited_port_check_is_retried_after_retry_after(
         monkeypatch, tmp_path, seconds_left, answers, list_limit, waits):
@@ -479,7 +481,8 @@ def test_a_rate_limited_port_check_is_retried_after_retry_after(
     monkeypatch.setattr(reg, "time", clock)
     portal = _Portal()
     portal.on("POST", "/executors/port-check",
-              *(_rate_limited(a) if isinstance(a, str) else _Resp(200, {"reachable": a}) for a in answers))
+              *(_rate_limited(a) if isinstance(a, str) else _Resp(200, {"reachable": a}) if isinstance(a, bool)
+                else _Resp(a, {}) for a in answers))
     portal.on("GET", "/executors", _rate_limited(list_limit) if list_limit else _Resp(200, {"data": []}), _listing())
     portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
     portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
