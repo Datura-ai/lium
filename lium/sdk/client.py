@@ -859,7 +859,7 @@ def _get_client_version() -> str:
 
 @dataclass(frozen=True)
 class AlphaQuote:
-    """USD -> alpha quote from ``GET /balance/convert/alpha``.
+    """USD -> alpha quote from ``GET /tao/pay/balance/convert/alpha``.
 
     ``netuid`` is the subnet the alpha transfer goes to. The API sets it, and the
     transfer uses the value from the quote.
@@ -873,7 +873,7 @@ class AlphaQuote:
 
 @dataclass(frozen=True)
 class AlphaSubnet:
-    """One subnet whose alpha Lium accepts as payment (``GET /balance/alpha/subnets``)."""
+    """One subnet whose alpha Lium accepts as payment (``GET /tao/pay/balance/alpha/subnets``)."""
 
     netuid: int
     name: str
@@ -882,7 +882,7 @@ class AlphaSubnet:
 
 @dataclass(frozen=True)
 class AlphaSubnets:
-    """The accepted-subnet set from ``GET /balance/alpha/subnets``.
+    """The accepted-subnet set from ``GET /tao/pay/balance/alpha/subnets``.
 
     ``primary`` is the subnet a quote without a ``netuid`` is made on; the set itself
     follows pool liquidity on the pay API, so it changes without a CLI release.
@@ -1559,9 +1559,9 @@ class Lium:
             restore_path: New or empty subdirectory where the backup is restored.
                 Required when ``backup_id`` is provided.
             wait: When ``True``, block until the pod is RUNNING with an SSH
-                endpoint and return it as a :class:`PodInfo`. The pod is billing
-                from the moment the rent call returns, so a timeout raises a
-                :class:`LiumError` that names the pod id.
+                endpoint and return it as a :class:`PodInfo`. A timeout
+                leaves the pod rented and raises a :class:`LiumError` that
+                names the pod id.
             timeout: Seconds to wait for readiness when ``wait`` is set.
             gpu_count: Rent only this many of the node's GPUs (GPU splitting). ``None``
                 takes every GPU that is free on the node right now (the whole node when
@@ -2795,7 +2795,7 @@ class Lium:
                 A server without the filter ignores the parameter and lists every pod the caller can see.
 
         Returns:
-            List of :class:`PodInfo` objects representing the caller's running pods.
+            List of :class:`PodInfo` objects: the caller's pods, starting and stopped ones too.
         """
         params = {"api_key_id": api_key_id} if api_key_id else None
         data = self._request("GET", "/pods", params=params).json()
@@ -2945,7 +2945,11 @@ class Lium:
         return self.down(pod, feedback=feedback, rating=rating)
 
     def reboot(self, pod: PodInfo, volume_id: Optional[str] = None) -> Dict[str, Any]:
-        """Reboot a pod.
+        """Reboot a pod. This replaces the container and stops its processes.
+        Files in the container's writable layer, including those in /tmp, survive only if
+        the node still has the old container. Otherwise only the pod's volume and /mnt survive.
+        If Docker inside the pod uses an anonymous volume at /var/lib/docker, rebooting
+        deletes that volume and the images and named volumes stored there.
 
         Args:
             pod: Pod to reboot.
@@ -4629,8 +4633,8 @@ class Lium:
                 applied inside the job shell after its login profile, so the
                 given value wins.
             workdir: Directory to ``cd`` into first.
-            job_dir: Where the job files live (default ``/workspace/logs``, the
-                fast local volume, not the encrypted ``/root``).
+            job_dir: Where the job files live (default ``/workspace/logs``;
+                gone with the pod unless that path is on a volume).
             timeout: Seconds allowed for the launcher itself (not the job).
 
         Raises:
@@ -5961,7 +5965,7 @@ class Lium:
         raise LiumError("Failed to add wallet. Wallet not found after 5 attempts.")
 
     def alpha_subnets(self) -> AlphaSubnets:
-        """The subnets whose alpha Lium accepts as payment (``GET /balance/alpha/subnets``).
+        """The subnets whose alpha Lium accepts as payment (``GET /tao/pay/balance/alpha/subnets``).
 
         Hard-fails (no fallback): the pay API answers 503 while it has no accepted set,
         which ``_request`` raises as ``LiumServerError``.
@@ -5983,7 +5987,7 @@ class Lium:
         )
 
     def convert_alpha(self, usd: Any, netuid: Optional[int] = None) -> AlphaQuote:
-        """Quote ``usd`` (USD) -> alpha via ``GET /balance/convert/alpha``.
+        """Quote ``usd`` (USD) -> alpha via ``GET /tao/pay/balance/convert/alpha``.
 
         The response carries the alpha amount to transfer (``converted``) and the
         subnet ``netuid`` the transfer goes to. ``netuid`` picks one of the accepted
@@ -6008,7 +6012,7 @@ class Lium:
         )
 
     def company_wallet(self, app_id: str) -> str:
-        """Resolve the Lium deposit address via ``GET /wallet/company/?app_id=``.
+        """Resolve the Lium deposit address via ``GET /tao/pay/wallet/company/``.
 
         Returns the company ``wallet_hash``, the SS58 address Lium credits deposits
         to. A 404 (app has no wallet) raises ``LiumNotFoundError`` (a ``LiumError``)
@@ -6457,13 +6461,12 @@ class Lium:
         payment_method_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Top up the balance from a saved card, with no browser (``POST /payments/topup``;
-        not released — behind a platform switch the team turns on).
+        """Top up the balance from a saved card, with no browser (``POST /payments/topup``).
 
-        The card must already be saved on the account (a card top-up on the Billing page
-        saves it). The charge is made off-session; the balance is credited by the same
-        Stripe webhook that credits a Checkout top-up, usually within seconds, so
-        :meth:`balance` may lag this call briefly. The key must hold the ``billing``
+        The card is charged ``amount_usd`` plus a 3 % fee. A person saves it first with Add card
+        on the Billing page; a one-time card payment does not save it. The charge
+        is made off-session; the balance is credited by the same Stripe webhook that
+        credits a Checkout top-up, usually within seconds, so :meth:`balance` may lag this call briefly. The key must hold the ``billing``
         scope (or be a browser session); today's ``read`` / ``rent`` / ``manage`` keys are
         refused with :class:`LiumPermissionError`.
 
@@ -6620,11 +6623,9 @@ class Lium:
 
         Nothing is charged by this call: whoever opens ``url`` enters a card (and passes the bank's
         3-D Secure check, if it asks) and the balance is credited by Stripe's webhook once the payment
-        succeeds. This is how an agent with no card of its own asks a person to pay. The card is saved
-        on the account for :meth:`topup_card` only while the platform's card top-up switch is on (not
-        released yet: off on lium.io). The key
-        must hold the ``billing`` scope (or be a browser session); a ``read`` / ``rent`` / ``manage`` key
-        is refused with :class:`LiumPermissionError`.
+        succeeds. This is how an agent with no card of its own asks a person to pay. The card is not
+        saved for :meth:`topup_card`. The key must hold the ``billing`` scope (or be a browser
+        session); a ``read`` / ``rent`` / ``manage`` key is refused with :class:`LiumPermissionError`.
 
         Args:
             amount_usd: At least $10, the platform's top-up minimum.

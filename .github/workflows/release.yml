@@ -72,6 +72,18 @@ jobs:
         name: python-dist
         path: dist/
 
+    # after the dist upload: nothing installed here can reach the published wheel
+    - name: Write llms-full.txt from the built wheel (lium.io serves it from the latest release)
+      run: |
+        pip install dist/*.whl
+        python scripts/build_llms_full.py > llms-full.txt
+
+    - name: Upload llms-full.txt
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: llms-full
+        path: llms-full.txt
+
   validate-binary-targets:
     name: Validate binary target matrix
     runs-on: ubuntu-latest
@@ -312,6 +324,12 @@ jobs:
         name: lium-darwin-amd64
         path: release-assets/darwin-amd64
 
+    - name: Download llms-full.txt
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: llms-full
+        path: release-assets
+
     - name: Assemble release assets
       run: |
         cp scripts/install.sh release-assets/install.sh
@@ -330,6 +348,7 @@ jobs:
         gh release upload "$RELEASE_TAG" \
           release-assets/install.sh \
           release-assets/checksums.txt \
+          release-assets/llms-full.txt \
           release-assets/linux-amd64/lium-linux-amd64.tar.gz \
           release-assets/linux-amd64/lium-linux-amd64.tar.gz.sha256 \
           release-assets/linux-arm64/lium-linux-arm64.tar.gz \

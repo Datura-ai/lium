@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import shlex
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 
 import click
@@ -151,10 +152,10 @@ def check_wait(wait: Optional[float]) -> None:
 # What to do next when the server's 402 carried no hint (an older server); the current server
 # sends one naming the Billing page (lium-platform errors/codes.py) and that one wins.
 _CARD_HINTS = {
-    "CARD_AUTHENTICATION_REQUIRED": "Top up once by card on the Billing page (that confirms and saves "
-                                    "the card), then retry",
+    "CARD_AUTHENTICATION_REQUIRED": "Top up once with this card on the Billing page (that confirms it), "
+                                    "then retry",
     "CARD_DECLINED": "Use another saved card (--card <pm_id>) or fix the card on the Billing page",
-    "NO_SAVED_CARD": "Add a card, or top up once by card, on the Billing page; then retry",
+    "NO_SAVED_CARD": "Save a card with Add card on the Billing page, then retry",
     "NO_DEFAULT_CARD": "Pass --card <pm_id>, or set a default card on the Billing page",
     "WALLET_NOT_SUPPORTED": "Pass --card <pm_id> of a card saved as a card (not Link, Apple Pay or "
                             "Google Pay), or set such a card as the default on the Billing page",
@@ -291,10 +292,10 @@ def link_command(amount: float, wait: float | None, json_output: bool):
 
     For an agent with no card of its own: it hands the printed `url` (Stripe Checkout) to
     a person, who enters a card there — and passes the bank's 3-D Secure check if it asks.
-    The balance is credited by Stripe's webhook seconds after the payment. The card is saved
-    on the account only while the platform's card top-up switch is on (not released yet: off
-    on lium.io). The key must hold the `billing` scope: LIUM_BILLING_API_KEY, else
-    `[api] billing_api_key` (written by `lium signup --billing-key`), else the usual key.
+    The balance is credited by Stripe's webhook seconds after the payment. The card is
+    not saved for `lium topup card`. The key must hold the `billing` scope:
+    LIUM_BILLING_API_KEY, else `[api] billing_api_key` (written by
+    `lium signup --billing-key`), else the usual key.
 
     With `--wait SECONDS` the command waits for the credit: the link is printed first (on
     stderr under --json, as one JSON line with `"event": "handoff"`), and the final document
@@ -391,10 +392,10 @@ def wait_command(above: float | None, timeout_s: float, json_output: bool):
 @handle_errors
 def card_command(amount: float, payment_method_id: str | None, idempotency_key: str | None, yes: bool,
                  wait: float | None, json_output: bool):
-    """Charge a saved card and top up the balance, with no browser (not released: the platform
-    switch is off).
+    """Charge a saved card and top up the balance, with no browser.
 
-    The card must already be saved on the account (a card top-up on the Billing page saves it).
+    The card is charged the amount plus a 3% fee: $50 of credit costs $51.50. A person saves it
+    first with Add card on the Billing page; a one-time card payment does not save it.
     The command asks before charging; `--yes` skips the question, and `--json` needs it, as
     `lium fund` does: behind a pipe nobody can answer, so it fails with confirmation_required
     before anything is sent. The charge is made straight away; the balance is credited by
@@ -450,10 +451,12 @@ def card_command(amount: float, payment_method_id: str | None, idempotency_key: 
         if json_output:
             raise CliFailure(
                 "confirmation_required",
-                f"Confirmation required: this charges ${amount:,.2f} to {target}. Pass --yes with --json.",
+                f"Confirmation required: this charges {card_charge(amount)} to {target} for ${amount:,.2f} of credit "
+                "(3% card fee). Pass --yes with --json.",
                 EXIT_CONFIGURATION_ERROR,
             )
-        if not ui.confirm(f"Charge ${amount:,.2f} to {target}? The charge is made straight away.", default=False):
+        if not ui.confirm(f"Charge {card_charge(amount)} to {target} for ${amount:,.2f} of credit (3% card fee)? "
+                          "The charge is made straight away.", default=False):
             ui.info("Nothing charged.")
             return
 
@@ -503,8 +506,7 @@ def card_command(amount: float, payment_method_id: str | None, idempotency_key: 
     card = result.get("card") or {}
     card_text = " ".join(part for part in [(card.get("brand") or "card").capitalize(),
                                            f"····{card['last4']}" if card.get("last4") else ""] if part)
-    amount_usd = result.get("amount_usd", amount)
-    ui.success(f"Charged ${amount_usd:,.2f} to {card_text}")
+    ui.success(f"Charged {card_charge(result.get('amount_usd', amount))} to {card_text}")
     if result.get("payment_intent_id"):
         ui.info(f"Payment intent:  {escape(str(result['payment_intent_id']))}")
     if result.get("idempotency_key"):
@@ -515,6 +517,12 @@ def card_command(amount: float, payment_method_id: str | None, idempotency_key: 
         ui.info(f"Credited in:     {credit['seconds_to_credit']:g} s")
     else:
         ui.dim("The credit lands within seconds of Stripe's confirmation; 'lium balance' shows it.")
+
+
+def card_charge(amount: float) -> str:
+    """What the card is charged for ``amount`` of credit: the platform adds 3 %, each rounded half-up to the cent."""
+    cents = int((Decimal(str(amount)) * 100).to_integral_value(ROUND_HALF_UP))
+    return f"${(cents + (cents * 3 + 50) // 100) / 100:,.2f}"
 
 
 def charge_pending_failure(result: dict) -> CliFailure:

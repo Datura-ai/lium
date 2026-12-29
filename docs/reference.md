@@ -38,7 +38,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium templates [SEARCH] [--arch hopper|blackwell] [--format json]` - List Docker templates with the CUDA build and the GPU generations it runs on
 - `lium fund` - Fund account with TAO from your wallet (`--alpha -k <hotkey> -a <USD>` pays with alpha stake instead; add `--netuid <N>` to pay from any subnet Lium accepts, the primary subnet otherwise; `--gamma -a <USD>` mints SN51 gamma from the wallet's TAO, credited 1 gamma = 1 USD)
 - `lium topup create -a <USD> -c <COIN> -n <NETWORK>` - Top up with a stablecoin (`lium topup currencies` lists them)
-- `lium topup card -a <USD> [--card <pm_id>] [--yes]` - Charge a card saved on the account, with no browser; the API key needs the `billing` scope (not released: the platform switch is off). Asks first; `--yes` skips the question and `--json` needs it. Sent once with an idempotency key; a lost answer or a 202 without a payment_intent_id exits 6 ("the charge may have gone through" / "still being confirmed") with the key and the same amount to re-run with, never a bare retry. A 202 with a payment_intent_id is success (exit 0). The same key with a different amount is a new charge. A 3-D Secure step-up (`CARD_AUTHENTICATION_REQUIRED` with a URL) exits 6 with the URL to confirm at, the transaction id and the exact re-run with the same `--idempotency-key`; a new key would open a second payment
+- `lium topup card -a <USD> [--card <pm_id>] [--yes]` - Charge a card saved on the account (**Add card** on the Billing page), with no browser; the API key needs the `billing` scope. The card is charged the amount plus a 3% fee. Asks first; `--yes` skips the question and `--json` needs it. Sent once with an idempotency key; a lost answer or a 202 without a payment_intent_id exits 6 ("the charge may have gone through" / "still being confirmed") with the key and the same amount to re-run with, never a bare retry. A 202 with a payment_intent_id is success (exit 0). The same key with a different amount is a new charge. A 3-D Secure step-up (`CARD_AUTHENTICATION_REQUIRED` with a URL) exits 6 with the URL to confirm at, the transaction id and the exact re-run with the same `--idempotency-key`; a new key would open a second payment
 - `lium transfer <EMAIL|USER_ID> <USD> [--note TEXT] [--yes] [--json]` - Send part of your balance to another account; the API key needs the `billing` scope. Asks first; `--yes` skips the question and `--json` needs it. Fails non-zero with the API's code: `self_transfer`, `insufficient_balance`, `recipient_unavailable` (no account with that e-mail or id, or a deleted or blocked one), or `missing_scope` (exit 6, with how to make a billing key). AMOUNT is rounded to the cent (half up, as the API does) before the question. A lost or unrecorded answer (also Ctrl-C while waiting, or the same key still in progress) exits 6 with `transfer_outcome_unknown` and the key: check transfer history on the Billing page of the account that owns the billing key, and if it is not there contact support with the key; do not run it again, with that key or a new one
 - `lium ssh-keys list|sync` - SSH public keys registered on the account
 
@@ -73,7 +73,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 ### Schedule Commands
 
 - `lium schedules list` - List scheduled terminations
-- `lium schedules rm <POD>` - Cancel scheduled termination
+- `lium schedules rm <INDEX>` - Cancel scheduled termination, by its number in `lium schedules list`
 
 ### Workspace Commands
 
@@ -316,7 +316,7 @@ lium bk rm my-pod
 
 # Manage schedules
 lium schedules list
-lium schedules rm my-pod
+lium schedules rm 1
 
 # Configuration management
 lium config show
@@ -455,7 +455,7 @@ the flag to pass:
 ```bash
 export LIUM_API_KEY=...            # no browser login is attempted without a terminal
 lium init --api-key $KEY           # or save the key once, without a browser
-lium up --gpu H100 -y --no-ssh     # -y: rent without the confirmation prompt
+lium up --gpu H100 -y --json       # -y: rent without the confirmation prompt; the SSH command is in .pod.ssh_command
 lium rm my-pod -y                  # -y on every destructive command; a piped rm without it exits 2 and removes nothing
 lium fund -w default -a 1.5 -y     # values that would be prompted for must be passed as options
 ```
