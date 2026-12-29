@@ -14,6 +14,7 @@ from lium.cli.cli import cli, get_version
 
 DOCS = Path(__file__).resolve().parent.parent / "docs"
 # For owners of servers, or about the terminal itself: `lium <command> --help` has them.
+# So `provider node notify-added` is in that help and docs/reference.md, not in llms-full.txt.
 SKIP = {"provider", "mine", "gpu-splitting", "theme", "completion", "mcp"}
 
 

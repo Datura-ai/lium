@@ -49,6 +49,8 @@ lium whoami --json
 - `--no-email` returns a **fingerprint**: a 32-character password, not biometrics. It is the only login at https://lium.io/login and is shown once. Nobody can recover it. Give it to the user for their password manager. Never put it in a pod, log, commit or ticket.
 - Without the CLI: `curl -fsS -X POST https://lium.io/api/auth/signup -H 'Content-Type: application/json' -d '{}'` returns `fingerprint` and `api_key`. When `api_key` is `null`, sign in with the fingerprint and make a key at https://lium.io/api-keys.
 - `signup` refuses to run while a key is already saved. Email confirmation is not needed to rent.
+- Ordinary approval, which `lium init` asks for, gives the key the scopes `read`, `rent` and `manage`, never `billing`: it cannot charge a saved card, send credit to another account or change Auto Top Up. An Auto Top Up the user has on still charges their card when the balance runs low.
+- A read-only approval grants only `read`, so it cannot rent: `up` fails with `missing_scope`, exit 6. A key sees either every pod of the account (`account`) or only the pods it created (`own`), so an empty `lium ps` does not prove that no pod is running.
 - A new account starts at zero. Add funds before the first rent.
 - The CLI makes and registers an SSH key by itself. It uses `LIUM_SSH_KEY_PATH`, else `ssh.key_path` in the config, else the first of `~/.ssh/id_ed25519`, `id_rsa`, `id_ecdsa`.
 - The curl examples below need the key in `LIUM_API_KEY`. To load the saved key without printing it:
@@ -75,7 +77,7 @@ lium fund -w default -a 1.5 -y                                     # from a TAO 
 - A card payment costs 3% more than the credit it adds. A person saves a card with **Add card** on https://lium.io/billing; paying through a `topup link` page does not save it. The bank may still ask for a confirmation: the answer then holds a `next_action_url` for the cardholder.
 - The `billing` scope comes from `lium signup --billing-key` or `LIUM_BILLING_API_KEY`. An ordinary key gets `missing_scope`.
 - `--wait` prints the invoice or link on stderr first. When time runs out it exits 3 with `credit_not_seen`: resume with `topup wait`, do not pay again.
-- To cap an agent, give it its own key with a budget at https://lium.io/api-keys. At the budget its pods are deleted and rents fail with `API_KEY_BUDGET_EXCEEDED`.
+- To cap an agent, set a budget on its key at https://lium.io/api-keys (a key from `lium init` too). A new approval makes a new key: set the budget again. At the budget its pods are deleted and rents fail with `API_KEY_BUDGET_EXCEEDED`.
 
 ## Find a node
 
@@ -135,12 +137,13 @@ A `data.pod_id` in the error means the pod exists and can bill: remove it, do no
 
 ```bash
 lium up --gpu A4000 --image pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime --cmd "sleep infinity" --internal-ports 22,8000 --ttl 2h -y --json
-lium up --gpu H100 --image vllm/vllm-openai:latest -e HF_TOKEN="$HF_TOKEN" --internal-ports 22,8000 --ttl 2h -y --json
+lium up --gpu H100 --image vllm/vllm-openai:latest -e HF_TOKEN="$HF_TOKEN" --internal-ports 22 --ttl 2h -y --json
 lium up --gpu A4000 --dockerfile ./Dockerfile --ttl 2h -y --json       # built remotely
 lium templates pytorch --format json | jq -r '.[] | "\(.id) \(.docker_image):\(.docker_image_tag)"'
 lium up --gpu H100 -t TEMPLATE_ID --ttl 2h -y --json
 ```
 
+- Do not expose vLLM's port 8000: its `--api-key` does not protect every path. Reach it with `lium port-forward POD 8000`, or put a proxy in front that checks a key on every path.
 - Without `-t` or `--image` you get the PyTorch template that fits the node's driver. It starts fastest.
 - Base images (`pytorch/pytorch`, `nvidia/cuda`, `ubuntu`) exit at once without `--cmd "sleep infinity"`. Keep port 22 in `--internal-ports`. Debian or Ubuntu based images are the safe choice.
 - The image's CUDA version must not be above the node's `max_cuda_version`. GB10 nodes are ARM: the image needs a `linux/arm64` build.
@@ -226,7 +229,7 @@ curl -fsS -X POST $API/pods/$POD_ID/multiple-ssh-keys -H "X-API-Key: $LIUM_API_K
   -d '{"user_public_keys": ["ssh-ed25519 AAAA... colleague"]}'     # works at once, no restart
 ```
 
-- Only ports in the `ports` map are reachable: `http://<ip>:<external port>`. Bind the server to `0.0.0.0` on the internal port. The port is public, so give the service a password or key.
+- Only ports in the `ports` map are reachable: `http://<ip>:<external port>`. Bind the server to `0.0.0.0` on the internal port. The port is public, so give the service a password or key that covers every path.
 - Ask for ports when you rent: `--ports 3`, or `--internal-ports 22,8000` with `--image`. `up --jupyter` installs Jupyter at the start. To open a port later, see "Change a running pod".
 - `lium port-forward` runs until you stop it. It also reaches ports that are not exposed and servers on `127.0.0.1` in the pod; those go over SSH.
 - `lium ssh-keys sync` registers keys for new pods only.
