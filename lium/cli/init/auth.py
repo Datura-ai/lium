@@ -113,10 +113,13 @@ def browser_auth() -> Optional[str]:
         ui.error(f"Failed to request auth URL: {e}")
         return None
 
-    ui.info("Approve this login in your browser:")
-    ui.print(browser_url, soft_wrap=True)
     with quiet_fds():
-        webbrowser.open(browser_url)
+        opened = webbrowser.open(browser_url)
+    if opened:
+        ui.info("Approve this login in your browser. No page there? Press Ctrl-C and run 'lium init' with --no-browser.")
+    else:
+        ui.info("Approve this login in your browser:")
+        ui.print(browser_url, soft_wrap=True)
     ui.info("Waiting for browser approval. Press Ctrl-C to stop.")
     return poll_auth(session_id, max_attempts=float("inf"), deadline=deadline,
                      earliest_deadline=requested_at + expires_in)

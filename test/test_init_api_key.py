@@ -440,10 +440,22 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
     assert init_auth_module.browser_auth() == ("sk_x" if approved_at else None)
     assert now == end
     collected.set()
-    # the link is there, unbroken, also when the browser "opened": over SSH or in a coding agent nobody sees that page
+    assert "Waiting for browser approval. Press Ctrl-C to stop." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_browser_login_prints_the_link_only_when_no_browser_opened(monkeypatch, capsys, opened):
+    url = "https://lium.io/cli/approve/" + "x" * 43
+    monkeypatch.setattr(init_auth_module.ui.console, "_width", 64)
+    monkeypatch.setattr(init_auth_module, "init_auth", lambda: (url, "session", 600))
+    monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: opened)
+    monkeypatch.setattr(init_auth_module, "poll_auth", lambda *a, **k: "sk_x")
+
+    assert init_auth_module.browser_auth() == "sk_x"
     output = capsys.readouterr().out
-    assert url in output
-    assert "Waiting for browser approval. Press Ctrl-C to stop." in output
+    assert ("/cli/approve/" in output) is not opened
+    assert (url in output) is not opened  # printed unbroken on a narrow terminal
+    assert ("--no-browser" in output) is opened
 
 
 @pytest.mark.parametrize("second", ["expired", "stalled"])
