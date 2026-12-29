@@ -478,6 +478,24 @@ def test_a_rate_limited_port_check_is_retried_after_retry_after(
     assert posts == ["port-check"] * len(answers) + ["executors"]
 
 
+def test_a_slow_nvlink_query_does_not_use_the_time_kept_for_the_add(monkeypatch, tmp_path) -> None:
+    """8 s left, the port opens at second 4, `nvidia-smi topo -m` takes 5 s: the add goes out at second 5, not 9."""
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    spent, added = [], []
+    clock = SimpleNamespace(time=lambda: NOW + sum(spent), monotonic=lambda: sum(spent), sleep=spent.append)
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
+    monkeypatch.setattr(reg, "port_reachable", lambda *a: sum(spent) >= 4)
+    monkeypatch.setattr(reg, "find_node", lambda *a, **k: None)
+    monkeypatch.setattr(reg, "read_nvlink_pairs", lambda run: spent.append(5))
+    monkeypatch.setattr(reg, "register_node", lambda *a, **k: added.append(sum(spent)) or reg.NodeRecord(None, False))
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=NOW + 8), "--dir", str(target), "--wait", "1"])
+
+    assert result.exit_code == 2 and added == [5], result.output   # 2: added, not in the node list yet
+
+
 @pytest.mark.parametrize("answer, expected", [
     (_Resp(200, {"success": True, "data": {"reachable": False}}), False),
     (_Resp(404, {"detail": "Not Found"}), None),   # a portal without the route

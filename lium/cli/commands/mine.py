@@ -2011,6 +2011,7 @@ def _register_and_wait(
             port = reg.executor_port(executor_dir)
             ip = ip_override or reg.public_ipv4_or_fail(_get_public_ip())
             price_per_gpu = reg.resolve_price(gpu_type, price)
+            nvlink_pairs = reg.read_nvlink_pairs(_run)   # can take seconds: not in the 4 s kept for the add below
             # a closed port gets the node refused: wait for the owner's port forward instead of ending the install there.
             # At most until 4 s before the token ends: the add needs it too (0 or less left = this machine's clock is ahead)
             wait_s, left = wait_minutes * 60, token.seconds_left()
@@ -2046,7 +2047,7 @@ def _register_and_wait(
                 ip_address=ip,
                 port=port,
                 price_per_gpu=price_per_gpu,
-                nvlink_pairs=reg.read_nvlink_pairs(_run),
+                nvlink_pairs=nvlink_pairs,
                 vram_mib=inventory.vram_mib,
                 detected_gpu_type=inventory.gpu_type,
             )
