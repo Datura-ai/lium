@@ -651,6 +651,7 @@ def handle_errors(func):
             ctx = click.get_current_context(silent=True)
             if ctx and (run := ctx.meta.get("lium.hint_command")):
                 hint = (hint or default_hint(code, exit_code)).replace("'lium ", f"'{run} ")
+                hint = hint.replace("`lium ", f"`{run} ")  # the API quotes commands this way
             # ``prefix`` ("Error: ") is for the human line only; the JSON
             # message stays the bare text a program can match on.
             if debug_enabled():

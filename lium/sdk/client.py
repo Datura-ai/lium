@@ -864,7 +864,12 @@ def _reword_move_refusal(error: LiumError) -> None:
     elif code in MOVE_CHANGED_HINTS:
         error.hint = MOVE_CHANGED_HINTS[code]
     else:
-        return
+        hint = error.hint or ""
+        kept = _without_repeat_advice(hint)
+        if kept == hint and _without_repeat_advice(str(error)) == str(error):
+            return
+        cause = f"{kept.rstrip('.')}. " if kept else ""
+        error.hint = f"{cause}Look at the current target, price and backup, then decide again"
     error.data.pop("hint", None)
     error.args = (_without_repeat_advice(str(error)) or "The move was refused",)
     if isinstance(error.data.get("message"), str):

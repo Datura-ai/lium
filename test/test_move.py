@@ -192,7 +192,7 @@ def test_cli_printed_commands_keep_the_named_workspace(api, monkeypatch, tmp_pat
 
 @pytest.mark.parametrize("target, reply, command", [
     ("train", None, "ps --json"),
-    ("pod-old", _Resp({"error": {"code": "pod_not_found"}}, 404), "ps"),
+    ("pod-old", _Resp({"error": {"code": "pod_not_found", "hint": "`lium ps` lists yours"}}, 404), "ps"),
     ("pod-old", _Resp({"error": {"code": "conflict"}}, 409), "ps"),
     ("pod-old", _Resp({"error": {"code": "own_rent_in_progress"}}, 400), "ps"),
     ("pod-old", _Resp({**NEW, "replayed": True}), "ps"),
@@ -204,7 +204,7 @@ def test_cli_move_refusal_hints_keep_the_named_workspace(api, tmp_path, target, 
     args = ["--workspace", "research", "move", target, "--yes", "--json"]
     result = CliRunner().invoke(cli, args, env={"LIUM_WORKSPACE": None})
     error = json.loads(result.stderr.splitlines()[-1])["error"]
-    assert f"'lium --workspace research {command}'" in error["hint"]
+    assert f"lium --workspace research {command}" in error["hint"]
 
 
 def test_cli_describe_checks_the_old_pods_history_by_id(api, monkeypatch):
@@ -296,6 +296,30 @@ def test_a_refused_move_never_says_retry(api, status, code, message, shown):
     assert str(refused.value) == f"API error {status}: {shown}"
     assert "retry" not in refused.value.hint and "decide again" in refused.value.hint
     assert "lium ps" in refused.value.hint and "not changed" not in refused.value.hint
+
+
+LOOK_AGAIN = "Look at the current target, price and backup, then decide again"
+NEW_DRIVER = "The node's driver is too old for this image; rent a node with a newer driver."
+
+
+@pytest.mark.parametrize("code, message, hint, shown", [
+    ("image_registry_credentials_refused", "The registry refused the Docker credential.",
+     "The registry refused the saved login; update the registry login (a token may have expired) and rent again.",
+     f"The registry refused the saved login; update the registry login (a token may have expired). {LOOK_AGAIN}"),
+    ("image_not_found", "The image does not exist.", "Fix the image name or tag and rent again, or pick another template.",
+     f"Fix the image name or tag. {LOOK_AGAIN}"),
+    ("bad_request", "This pod has no saved SSH key.", "Fix the input and retry.", f"Fix the input. {LOOK_AGAIN}"),
+    ("not_known_here", "The move was refused. Try again later.", None, LOOK_AGAIN),
+    ("image_needs_newer_driver", "The driver is too old.", NEW_DRIVER, NEW_DRIVER),  # no repeat advice: unchanged
+])
+def test_any_other_refusal_keeps_its_own_advice_without_the_repeat(api, code, message, hint, shown):
+    api.answers = [_Resp({"message": message, "error": {"code": code, "hint": hint}}, 400)]
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    with pytest.raises(LiumError) as refused:
+        lium.move(pod)
+    assert len(api.sent) == 1 and refused.value.code == code and refused.value.hint == shown
+    assert "again" not in str(refused.value)
 
 
 @pytest.mark.parametrize("status, code, funding", [
