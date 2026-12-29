@@ -15,7 +15,7 @@ def entire_volume_backup_warning(pod, backup_path: str) -> str | None:
 
     if not backup_path or backup_path.rstrip("/") == volume_path.rstrip("/"):
         return (
-            "This backs up the entire volume. For more reliable backups, prefer a stable subdirectory "
-            "that is not being actively changed."
+            f"This backs up the entire volume, {volume_path}. Files outside it are not backed up. "
+            "For more reliable backups, prefer a stable subdirectory that is not being actively changed."
         )
     return None
