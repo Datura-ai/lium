@@ -49,6 +49,7 @@ def poll_auth(session_id: str, max_attempts: int = 6, interval: int = 5,
         final = left < 1.5
         try:
             # one GET at a time, so the earlier ones give up 1 s before the deadline and leave room for a final one
+            # not a hard limit: DNS or a trickling reply can outlast it, accepted rather than adding a thread
             if isfinite(deadline):
                 timeout = Timeout(total=min(5, left if final else left - 1))  # connect and read together
             else:
@@ -66,20 +67,20 @@ def poll_auth(session_id: str, max_attempts: int = 6, interval: int = 5,
             return None
         except Exception:
             pass
-        if final:
+        if final:  # accepted: if this GET fails, an approval just made is lost and lium init starts a new login
             break
         time.sleep(max(0, min(interval, deadline - 1 - time.monotonic())))
     return None
 
 def browser_auth() -> Optional[str]:
     """Open browser for authentication and poll for approval."""
+    deadline = time.monotonic() + 600  # the page's 10 minutes, counted from before /init so the last GET beats expiry
     try:
         browser_url, session_id = init_auth()
     except Exception as e:
         ui.error(f"Failed to request auth URL: {e}")
         return None
 
-    deadline = time.monotonic() + 600  # the page accepts a login for 10 minutes; a slow browser start counts too
     with quiet_fds():
         opened = webbrowser.open(browser_url)
     if opened:

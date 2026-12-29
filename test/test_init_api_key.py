@@ -415,11 +415,12 @@ def test_browser_login_stops_after_ten_minutes_when_replies_are_slow(monkeypatch
     assert now == 600
 
 
-@pytest.mark.parametrize("first, slow_at, approved_at, key, ends_at", [
-    (4, 599, 601, None, 600),  # a 4 s first 503 puts a GET at 599 s, and that one stalls
-    (0.25, 595.25, 597, "sk_x", 599),  # the GET at 595.25 s would answer "pending" at 600.20 s
+@pytest.mark.parametrize("init_reply, first, slow_at, approved_at, key, ends_at", [
+    (0, 4, 599, 601, None, 600),  # a 4 s first 503 puts a GET at 599 s, and that one stalls
+    (0, 0.25, 595.25, 597, "sk_x", 599),  # the GET at 595.25 s would answer "pending" at 600.20 s
+    (5.25, 0, None, 597, "sk_x", 599),  # a slow /init reply must not push the last GET past expiry
 ])
-def test_browser_login_leaves_time_for_a_final_get(monkeypatch, first, slow_at, approved_at, key, ends_at):
+def test_browser_login_leaves_time_for_a_final_get(monkeypatch, init_reply, first, slow_at, approved_at, key, ends_at):
     now = 0
 
     def sleep(seconds):
@@ -436,7 +437,7 @@ def test_browser_login_leaves_time_for_a_final_get(monkeypatch, first, slow_at, 
         body = {"status": "approved", "api_key": "sk_x"} if started >= approved_at else {"status": "pending"}
         return SimpleNamespace(status_code=503 if started == 0 else 200, json=lambda: body)
 
-    monkeypatch.setattr(init_auth_module, "init_auth", lambda: ("https://lium.io/cli/approve/x", "session"))
+    monkeypatch.setattr(init_auth_module, "init_auth", lambda: sleep(init_reply) or ("https://lium.io/cli/approve/x", "session"))
     monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: True)
     monkeypatch.setattr(init_auth_module.requests, "get", get)
     monkeypatch.setattr(init_auth_module.time, "sleep", sleep)
