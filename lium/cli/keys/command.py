@@ -157,7 +157,7 @@ def keys_list_command(workspace: Optional[str], json_output: bool):
 )
 @click.option(
     "--daily-budget", type=BUDGET_RANGE, metavar="USD",
-    help="Most USD the pods this key creates may be billed on one UTC day; at it the key's pods are deleted (data outside a volume is lost) and "
+    help="USD per UTC day for the pods this key creates (time already used can go over it); at it the key's pods are deleted (data outside a volume is lost) and "
          "new rentals through the key are refused. At least $1, whole cents (needs a server with per-key budgets)",
 )
 @click.option(
@@ -205,11 +205,11 @@ def keys_create_command(
     Budgets are USD per window — day, month, lifetime; at one, the server deletes the key's pods (data
     outside a volume is lost) and refuses a rent, a pod extend or a top-up through it with
     `API_KEY_BUDGET_EXCEEDED` (exit 6), naming the window hit.
-    `lium keys budget` changes them later. A server without per-key budgets (lium.io today) cannot record a
+    `lium keys budget` changes them later. A server without per-key budgets cannot record a
     budget, and one without pod visibility cannot record that: the CLI then refuses to create the key (exit 2;
     a key the server minted uncapped is revoked) unless --allow-unbudgeted is passed — each checked on its own,
     so a server that knows pod visibility but not budgets takes --pod-visibility.
-    With two-factor on, the server asks for a code before it mints the key: a hidden terminal prompt asks, or
+    If the server asks for a two-factor code before it mints the key, a hidden terminal prompt asks, or
     --totp-code-stdin reads it from stdin (the code that signed you in is spent; use the next one). The code is
     never a command-line value. A passkey-only account creates keys on lium.io.
 
