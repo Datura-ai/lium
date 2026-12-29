@@ -3131,7 +3131,7 @@ class Lium:
         or ask support before writing. After ``undeploy_failed`` or on bare metal (a whole server without a container),
         ask support first regardless of the event.
         You can move a pod when its machine is down (:attr:`PodInfo.node_offline`), its container runtime is down
-        (:attr:`PodInfo.node_runtime_down`) or a reboot failed. If the pod stopped for low balance, top up first.
+        (:attr:`PodInfo.node_runtime_down`) or a reboot failed. If a standalone pod stopped for low balance, top up first.
         During the disk grace period you can then move it even if the machine is online and its GPUs are rented again.
         After a conflict, check :meth:`ps` for the pod's current status and any replacement.
         Moving ends any reserved term on this pod and may forfeit its deposit.
@@ -3157,7 +3157,7 @@ class Lium:
             LiumRentOutcomeUnknownError: no usable answer, an earlier move of this pod is not finished, or the new pod of
                 a refused move could not be removed. The request is sent once and the pod may have moved: remove no pod,
                 do not move it again, and write to support@lium.io with the pod's ID and ``request_id``.
-            LiumMoveInterruptedError: Ctrl-C while waiting for the answer; a ``KeyboardInterrupt`` with the same hint.
+            LiumMoveInterruptedError: Ctrl-C while waiting for or returning the result; a ``KeyboardInterrupt``.
                 After confirmation, ``pod_id`` identifies the new pod. Wait for it to start and, if the move used
                 a backup, for the restore to finish before using those files.
         """
@@ -3180,7 +3180,10 @@ class Lium:
             "move_on_failed_start": False,
         }
         candidate_id = confirmed_id = request_id = None
-        try:
+
+        def submit_move() -> Dict[str, Any]:
+            nonlocal candidate_id, confirmed_id, request_id
+
             # Rent and deletion can take longer than 30 s. Only v2 honors the backup and machine choices,
             # so even a same-origin redirect must not replay the POST on another route.
             reply = self._request(
@@ -3228,6 +3231,9 @@ class Lium:
                 "ssh_cmd": created.get("ssh_connect_cmd") or None,
                 "executor_id": created.get("executor_id"),
             }
+
+        try:
+            return submit_move()
         except (requests.RequestException, LiumError, KeyboardInterrupt) as e:
             if candidate_id is not None and not isinstance(e, KeyboardInterrupt):
                 raise

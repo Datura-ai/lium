@@ -443,14 +443,14 @@ def test_cli_only_a_missing_move_route_gives_the_portal_hint(api, body, code):
     assert ("bare metal" in failure["error"]["hint"]) == (code == "move_unavailable")
 
 
-@pytest.mark.parametrize("when", ["unchecked", "handoff", "ssh", "return"])
+@pytest.mark.parametrize("when", ["unchecked", "handoff", "ssh", "return", "sdk_return"])
 def test_ctrl_c_after_the_answer_names_the_new_pod(api, monkeypatch, when):
     def interrupted(self, pod):
         raise KeyboardInterrupt
 
     def interrupt_after_validation(frame, event, arg):
-        if frame.f_code is Lium.move.__code__:
-            if when == "return":
+        if frame.f_code is Lium.move.__code__ or (when != "return" and frame.f_code.co_name == "submit_move"):
+            if when in ("return", "sdk_return"):
                 if event == "return" and arg is not None:
                     raise KeyboardInterrupt
             elif event == "line" and frame.f_locals.get("candidate_id" if when == "unchecked" else "confirmed_id"):
@@ -467,6 +467,16 @@ def test_ctrl_c_after_the_answer_names_the_new_pod(api, monkeypatch, when):
             sys.settrace(interrupt_after_validation)
         else:
             monkeypatch.setattr(Lium, "_release_ssh", interrupted)
+        if when == "sdk_return":
+            lium = Lium(Config(api_key="test"))
+            (pod,) = lium.ps()
+            with pytest.raises(KeyboardInterrupt) as stopped:
+                lium.move(pod)
+            error = stopped.value
+            assert isinstance(error, LiumMoveInterruptedError) and error.code == "move_interrupted"
+            assert (error.pod_id, error.request_id, error.executor_id) == ("pod-new", "req-1", "node-a")
+            assert len(api.sent) == 1
+            return
         result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     finally:
         sys.settrace(previous)

@@ -56,7 +56,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     Otherwise, use Replace node if available on the portal's cluster bar.
 
     Use this command when the machine or its container runtime is down, or after a failed reboot.
-    If the pod stopped for low balance, top up first. During the disk grace period you
+    If a standalone pod stopped for low balance, top up first. During the disk grace period you
     can then move it even if the machine is online and its GPUs are rented again.
 
     Rents a machine with the same GPUs, template, name and SSH keys, restores the latest
