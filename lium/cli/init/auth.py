@@ -70,30 +70,34 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
     try:
         while max_attempts > 0 and (started := time.monotonic()) < deadline:
             max_attempts -= 1
-            if started < fast_from:
-                result = poll(min(5, deadline - started))
-                if result is not pending:
-                    return result
-                wake_at = fast_from
+            wake_at = fast_from
+            if deadline == float("inf"):
+                result = poll(5)
             else:
-                wake_at = min(started + 0.25, last_poll if started < last_poll else deadline)
-                Thread(target=lambda: replies.put(poll(1.5)), daemon=True).start()
+                timeout = min(5, deadline - started)
+                if started >= fast_from:
+                    wake_at = min(started + 0.25, last_poll if started < last_poll else deadline)
+                    timeout = 1.5
+                Thread(target=lambda timeout=timeout: replies.put(poll(timeout)), daemon=True).start()
                 active += 1
                 while active and result is pending:
-                    timeout = None if active == 2 else max(0, wake_at - time.monotonic())
+                    until = deadline if active == 2 else wake_at
                     try:
-                        result = replies.get(timeout=timeout)
+                        result = replies.get(timeout=max(0, until - time.monotonic()))
                     except Empty:
                         break
                     active -= 1
-                if result is not pending:
-                    break
+            if result is not pending or active == 2:
+                break
             delay = wake_at - time.monotonic()
             if delay > 0:
                 time.sleep(min(interval, delay))
-        if active and (result is pending or not result):
-            result = replies.get()
+        while active and (result is pending or not result):
+            result = replies.get(timeout=2)  # a GET stuck in DNS never replies
+            active -= 1
         return None if result is pending else result
+    except Empty:
+        return None
     except KeyboardInterrupt:
         if not active:
             raise

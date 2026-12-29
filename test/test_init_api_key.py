@@ -374,6 +374,7 @@ def test_config_dir_is_created_with_its_parents(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("ttl, init_delay, created_at, latency, approved_at, end", [
     (600, 0, 0, lambda t: 0, 597, 599),
+    (600, 0, 0, lambda now: (0.25, 4.95) if now == 595 else 0, 597, 599),
     (45, 0, 0, lambda t: 1, None, 45),
     (600, 5, 0, lambda t: 0, 597, 599),
     (600, 5, 0, lambda t: 4.2 if t == 595 else 0, 597, 599.2),
@@ -401,8 +402,9 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
         def __init__(self, delay, *, init=False):
             self.init = init
             self.approved = approved_at is not None and approved_at <= now < expiry
-            if not self.approved and now + delay > expiry:
+            if approved_at is not None and now < approved_at and now + delay >= expiry:
                 finish = now + delay
+                advance(max(0, ttl - 1 - now))
                 collected.wait(5)
                 delay = finish - now
             advance(delay)
@@ -419,10 +421,13 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
 
     def get(url, timeout):
         delay = latency(now)
+        if isinstance(delay, tuple):
+            connect, delay = delay
+            advance(connect)
+        answer = Answer(min(delay, timeout))
         if delay > timeout:
-            advance(timeout)
             raise init_auth_module.requests.Timeout
-        return Answer(delay)
+        return answer
 
     monkeypatch.setattr(init_auth_module.ui.console, "_width", 64)
     monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: True)
@@ -439,6 +444,25 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
     output = capsys.readouterr().out
     assert url in output
     assert "Waiting for browser approval. Press Ctrl-C to stop." in output
+
+
+@pytest.mark.parametrize("second", ["expired", "stalled"])
+def test_poll_auth_bounds_the_wait_for_stalled_gets(monkeypatch, second):
+    release = Event()
+    replies = iter(["stalled", second])
+
+    def get(url, timeout):
+        if next(replies) == "stalled":
+            release.wait(5)
+            return SimpleNamespace(status_code=200, json=lambda: {"status": "approved", "api_key": "too_late"})
+        return SimpleNamespace(status_code=200, json=lambda: {"status": "expired"})
+
+    monkeypatch.setattr(init_auth_module.requests, "get", get)
+    try:
+        assert init_auth_module.poll_auth("session", deadline=init_auth_module.time.monotonic() + 1) is None
+        assert next(replies, None) is None
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize("code, body", [(404, {}), (200, {"status": "expired"})])
