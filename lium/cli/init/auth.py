@@ -1,7 +1,5 @@
 import base64, hashlib, os, secrets, time, requests, webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from queue import Empty, SimpleQueue
-from threading import Thread
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
@@ -30,25 +28,20 @@ class quiet_fds:
         os.close(self._stdout); os.close(self._stderr)
         self._null.close()
 
-def init_auth() -> tuple[str, str, float]:
-    """Request a new auth session. Returns (browser_url, session_id, expires_in_seconds)."""
+def init_auth() -> tuple[str, str]:
+    """Request a new auth session. Returns (browser_url, session_id)."""
     url = "https://lium.io/api/cli-auth/init"
     resp = requests.post(url, timeout=10)
     resp.raise_for_status()
     data = resp.json()
-    return data["browser_url"], data["session_id"], data.get("expires_in_seconds", 600)
+    return data["browser_url"], data["session_id"]
 
-def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
-              deadline: float = float("inf"), earliest_deadline: Optional[float] = None) -> Optional[str]:
-    """Return the approved key or None if the session is gone or the wait ends."""
+def poll_auth(session_id: str, max_attempts: int = 6, interval: int = 5) -> Optional[str]:
+    """Poll for auth approval. Returns API key, or None on timeout or when the session is gone."""
     url = f"https://lium.io/api/cli-auth/poll/{session_id}"
-    # The session starts somewhere during the init POST, even if our clock disagrees with expires_at.
-    fast_from = (deadline if earliest_deadline is None else earliest_deadline) - 1
-    pending = object()
-
-    def poll(timeout):
+    for _ in range(max_attempts):
         try:
-            resp = requests.get(url, timeout=timeout)
+            resp = requests.get(url, timeout=5)
             if resp.status_code == 404:
                 return None
             if resp.status_code == 200:
@@ -61,54 +54,13 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
             return None
         except Exception:
             pass
-        return pending
-
-    last_poll = deadline - 0.1
-    active = 0
-    replies = SimpleQueue()
-    result = pending
-    try:
-        while max_attempts > 0 and (started := time.monotonic()) < deadline:
-            max_attempts -= 1
-            wake_at = fast_from
-            if deadline == float("inf"):
-                result = poll(5)
-            else:
-                timeout = min(5, deadline - started)
-                if started >= fast_from:
-                    wake_at = min(started + 0.25, last_poll if started < last_poll else deadline)
-                    timeout = 1.5
-                Thread(target=lambda timeout=timeout: replies.put(poll(timeout)), daemon=True).start()
-                active += 1
-                while active and result is pending:
-                    until = deadline if active == 2 else wake_at
-                    try:
-                        result = replies.get(timeout=max(0, until - time.monotonic()))
-                    except Empty:
-                        break
-                    active -= 1
-            if result is not pending or active == 2:
-                break
-            delay = wake_at - time.monotonic()
-            if delay > 0:
-                time.sleep(min(interval, delay))
-        while active and (result is pending or not result):
-            result = replies.get(timeout=2)  # a GET stuck in DNS never replies
-            active -= 1
-        return None if result is pending else result
-    except Empty:
-        return None
-    except KeyboardInterrupt:
-        if not active:
-            raise
-        return None
+        time.sleep(interval)
+    return None
 
 def browser_auth() -> Optional[str]:
     """Open browser for authentication and poll for approval."""
     try:
-        requested_at = time.monotonic()
-        browser_url, session_id, expires_in = init_auth()
-        deadline = time.monotonic() + expires_in
+        browser_url, session_id = init_auth()
     except Exception as e:
         ui.error(f"Failed to request auth URL: {e}")
         return None
@@ -121,8 +73,7 @@ def browser_auth() -> Optional[str]:
         ui.info("Approve this login in your browser:")
         ui.print(browser_url, soft_wrap=True)
     ui.info("Waiting for browser approval. Press Ctrl-C to stop.")
-    return poll_auth(session_id, max_attempts=float("inf"), deadline=deadline,
-                     earliest_deadline=requested_at + expires_in)
+    return poll_auth(session_id, max_attempts=120)  # the page accepts a login for 10 minutes
 
 
 class _HandBack(BaseHTTPRequestHandler):

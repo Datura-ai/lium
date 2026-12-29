@@ -2,7 +2,6 @@
 
 import json
 import stat
-from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -372,82 +371,30 @@ def test_config_dir_is_created_with_its_parents(monkeypatch, tmp_path):
     assert manager.config_dir.is_dir()
 
 
-@pytest.mark.parametrize("ttl, init_delay, created_at, latency, approved_at, end", [
-    (600, 0, 0, lambda t: 0, 597, 599),
-    (600, 0, 0, lambda now: (0.25, 4.95) if now == 595 else 0, 597, 599),
-    (45, 0, 0, lambda t: 1, None, 45),
-    (600, 5, 0, lambda t: 0, 597, 599),
-    (600, 5, 0, lambda t: 4.2 if t == 595 else 0, 597, 599.2),
-    (600, 5, 4.5, lambda t: 0, 602, 602),
-    (600, 0, 0, lambda t: 0, 599.5, 599.5),
-    (600, 0, 0, lambda t: 0, 599.8, 599.9),
-    (600, 5, 2, lambda t: 4.2 if t == 599 else 0, 600.5, 600.5),  # a stalled GET in the last second
-    (600, 0, 0, lambda t: 1.2 if t >= 599 else 0, 598.9, 600.2),  # slow replies in the last second are still read
-    (600, 0.1, 0.1, lambda now: 1.2 if now == 599 else 0.05 if now > 599 else 0, 599.8, 600.05),
-])
-def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch, capsys, ttl, init_delay, created_at, latency, approved_at, end):
-    """The page accepts an approval for 10 minutes; a person who needed 35 seconds got "Authentication failed"."""
+def test_browser_login_approved_after_35_seconds_returns_the_key(monkeypatch):
     now = 0
-    expiry = created_at + ttl
-    collected = Event()
-    url = "https://lium.io/cli/approve/" + "x" * 43
 
-    def advance(seconds):
+    def sleep(seconds):
         nonlocal now
         now += seconds
 
-    class Answer:
-        status_code = 200
-
-        def __init__(self, delay, *, init=False):
-            self.init = init
-            self.approved = approved_at is not None and approved_at <= now < expiry
-            if approved_at is not None and now < approved_at and now + delay >= expiry:
-                finish = now + delay
-                advance(max(0, ttl - 1 - now))
-                collected.wait(5)
-                delay = finish - now
-            advance(delay)
-
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            if self.init:
-                return {"browser_url": url, "session_id": "session", "expires_in_seconds": ttl}
-            if self.approved:
-                return {"status": "approved", "api_key": "sk_x"}
-            return {"status": "pending", "expires_at": "1970-01-01T01:10:00Z" if init_delay else None}
-
     def get(url, timeout):
-        delay = latency(now)
-        if isinstance(delay, tuple):
-            connect, delay = delay
-            advance(connect)
-        answer = Answer(min(delay, timeout))
-        if delay > timeout:
-            raise init_auth_module.requests.Timeout
-        return answer
+        body = {"status": "approved", "api_key": "sk_x"} if now >= 35 else {"status": "pending"}
+        return SimpleNamespace(status_code=200, json=lambda: body)
 
-    monkeypatch.setattr(init_auth_module.ui.console, "_width", 64)
+    monkeypatch.setattr(init_auth_module, "init_auth", lambda: ("https://lium.io/cli/approve/x", "session"))
     monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: True)
-    monkeypatch.setattr(init_auth_module.requests, "post", lambda *a, **k: Answer(init_delay, init=True))
     monkeypatch.setattr(init_auth_module.requests, "get", get)
-    monkeypatch.setattr(init_auth_module.time, "time", lambda: 3600 + now)
-    monkeypatch.setattr(init_auth_module.time, "monotonic", lambda: now)
-    monkeypatch.setattr(init_auth_module.time, "sleep", advance)
+    monkeypatch.setattr(init_auth_module.time, "sleep", sleep)
 
-    assert init_auth_module.browser_auth() == ("sk_x" if approved_at else None)
-    assert now == end
-    collected.set()
-    assert "Waiting for browser approval. Press Ctrl-C to stop." in capsys.readouterr().out
+    assert init_auth_module.browser_auth() == "sk_x"
 
 
 @pytest.mark.parametrize("opened", [True, False])
 def test_browser_login_prints_the_link_only_when_no_browser_opened(monkeypatch, capsys, opened):
     url = "https://lium.io/cli/approve/" + "x" * 43
     monkeypatch.setattr(init_auth_module.ui.console, "_width", 64)
-    monkeypatch.setattr(init_auth_module, "init_auth", lambda: (url, "session", 600))
+    monkeypatch.setattr(init_auth_module, "init_auth", lambda: (url, "session"))
     monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: opened)
     monkeypatch.setattr(init_auth_module, "poll_auth", lambda *a, **k: "sk_x")
 
@@ -462,32 +409,13 @@ def test_browser_login_prints_the_link_only_when_no_browser_opened(monkeypatch, 
 def test_the_command_in_the_browser_hint_prints_a_link(monkeypatch, home, api, ssh_setup_ok, saved):
     if saved:
         home.set("api.api_key", saved)
-    monkeypatch.setattr(init_actions, "init_auth", lambda: ("https://lium.io/cli/approve/next", "next", 600))
+    monkeypatch.setattr(init_actions, "init_auth", lambda: ("https://lium.io/cli/approve/next", "next"))
 
     result = CliRunner().invoke(cli, ["init", "--force", "--no-browser"])
 
     assert result.exit_code == 0, result.output
     assert "https://lium.io/cli/approve/next" in result.output
     assert home.get("api.api_key") == saved
-
-
-@pytest.mark.parametrize("second", ["expired", "stalled"])
-def test_poll_auth_bounds_the_wait_for_stalled_gets(monkeypatch, second):
-    release = Event()
-    replies = iter(["stalled", second])
-
-    def get(url, timeout):
-        if next(replies) == "stalled":
-            release.wait(5)
-            return SimpleNamespace(status_code=200, json=lambda: {"status": "approved", "api_key": "too_late"})
-        return SimpleNamespace(status_code=200, json=lambda: {"status": "expired"})
-
-    monkeypatch.setattr(init_auth_module.requests, "get", get)
-    try:
-        assert init_auth_module.poll_auth("session", deadline=init_auth_module.time.monotonic() + 1) is None
-        assert next(replies, None) is None
-    finally:
-        release.set()
 
 
 @pytest.mark.parametrize("code, body", [(404, {}), (200, {"status": "expired"})])
