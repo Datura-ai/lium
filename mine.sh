@@ -8,7 +8,7 @@ LIUM_INSTALL_HINT="Stuck? Send the error message, without your command and token
 # If running from pipe, save to temp file and re-execute
 # (Preserves interactive capabilities if needed)
 if [[ ! -t 0 ]] && [[ -z "$LIUM_INSTALLER_REEXEC" ]]; then
-    bootstrap_error() { echo "$1"; echo "$LIUM_INSTALL_HINT"; exit 1; }
+    bootstrap_error() { echo "$1"; (echo "$LIUM_INSTALL_HINT") || :; exit 1; }
     TEMP_SCRIPT=$(mktemp) || bootstrap_error "Failed to create temp file"
     trap 'rm -f "$TEMP_SCRIPT"' EXIT INT TERM
     cat > "$TEMP_SCRIPT" || bootstrap_error "Failed to write installer script"
@@ -214,7 +214,7 @@ main() {
     fi
 
     # Before the start: `exec` hands signals and the exit code to lium, so nothing of this script runs after it
-    echo "$LIUM_INSTALL_HINT"
+    (echo "$LIUM_INSTALL_HINT") || :
 
     # Execute lium mine
     if [[ ${#LIUM_ARGS[@]} -gt 0 ]]; then

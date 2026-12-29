@@ -133,6 +133,35 @@ def test_mine_sh_says_where_to_write_and_hands_over_to_lium_mine(stock_ubuntu):
     assert lines[-1] == f"lium {installer.pid}"
 
 
+@pytest.mark.parametrize("bootstrap, expected", [(False, 7), (True, 1)])
+def test_mine_sh_keeps_exit_code_when_stdout_closes_before_the_hint(stock_ubuntu, bootstrap, expected):
+    env, _ = stock_ubuntu
+    bin_dir = Path(env["PATH"])
+    if bootstrap:
+        del env["LIUM_INSTALLER_REEXEC"]
+        (bin_dir / "mktemp").unlink()
+        ready = "Failed to create temp file"
+        setup = 'echo() { unset -f echo; builtin echo "$@"; read -r -t 10 || exit 99; }'
+    else:
+        ready = "checking --help"
+        setup = "exec 3>&1"
+        _stub(
+            bin_dir / "lium",
+            'if [ "$2" = --help ]; then\n'
+            '  echo "checking --help" >&3\n  read -r -t 10 || exit 99\n  echo "  --register TOKEN"\n  exit 0\nfi\nexit 7\n',
+        )
+
+    with subprocess.Popen(
+        ["bash", "-c", setup + '\nsource "$@"', "bash", str(MINE_SH), "--register", "tok"],
+        env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    ) as installer:
+        assert any(line.strip() == ready for line in installer.stdout)
+        installer.stdout.close()
+        installer.stdin.write("\n")
+        installer.stdin.close()
+        assert installer.wait(timeout=30) == expected
+
+
 def test_mine_sh_says_where_to_write_when_it_stops_before_lium(stock_ubuntu):
     env, log = stock_ubuntu
     (Path(env["PATH"]) / "python3").unlink()
