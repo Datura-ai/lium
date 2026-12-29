@@ -167,7 +167,7 @@ def _blocked_downloads() -> str:
 
     def ask(host: str) -> None:
         try:
-            requests.head(f"https://{host}", timeout=_DOWNLOAD_ANSWER_SECS)
+            requests.head(f"https://{host}", timeout=_DOWNLOAD_ANSWER_SECS, auth=lambda request: request)
         except requests.RequestException:
             return
         answered.add(host)

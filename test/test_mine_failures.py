@@ -90,15 +90,31 @@ def test_a_failed_step_exits_non_zero(monkeypatch):
 def test_a_failed_step_names_the_download_hosts_the_machine_cannot_reach(monkeypatch):
     import requests
 
-    def head(url, timeout):
+    def head(url, timeout, auth=None):
         if url in ("https://registry-1.docker.io", "https://auth.docker.io"):
             raise requests.ConnectTimeout()
 
     monkeypatch.setattr(requests, "head", head)
     said = mine._blocked_downloads()
     assert "cannot reach registry-1.docker.io, auth.docker.io. " in said and "run the same command again" in said
-    monkeypatch.setattr(requests, "head", lambda url, timeout: None)
+    monkeypatch.setattr(requests, "head", lambda url, timeout, auth=None: None)
     assert mine._blocked_downloads() == ""
+
+
+def test_failed_step_probes_do_not_send_netrc_credentials(monkeypatch):
+    import requests
+
+    sent = []
+
+    def send(session, request, **kwargs):
+        sent.append(request)
+        return requests.Response()
+
+    monkeypatch.setattr(requests.sessions, "get_netrc_auth", lambda url: ("mirror-user", "mirror-password"))
+    monkeypatch.setattr(requests.sessions.Session, "send", send)
+    assert mine._blocked_downloads() == ""
+    assert len(sent) == len(mine._DOWNLOAD_HOSTS)
+    assert all("Authorization" not in request.headers for request in sent)
 
 
 def test_a_failed_step_shows_its_error_before_a_name_lookup_that_hangs(monkeypatch, tmp_path):
@@ -108,7 +124,7 @@ def test_a_failed_step_shows_its_error_before_a_name_lookup_that_hangs(monkeypat
 
     errors, printed_first, lookup = [], [], threading.Event()
 
-    def head(url, timeout):   # requests' timeout does not cover the name lookup
+    def head(url, timeout, auth=None):   # requests' timeout does not cover the name lookup
         printed_first.append(list(errors))
         lookup.wait(30)
 
