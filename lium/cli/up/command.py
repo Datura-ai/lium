@@ -703,6 +703,8 @@ def up_command(
             confirm_msg += f" Restore backup {restore_backup_id} to {restore_path} after startup."
         if archive is not None:
             confirm_msg += f" Uploads {context_dir} as the build context ({len(archive) // 1024} KiB)."
+            if context_dir == Path.home().resolve():
+                confirm_msg += " Warning: this is your home folder. Every file in it that the ignore rules do not leave out is uploaded."
         asked_at = time.monotonic()
         if not ui.confirm(confirm_msg):
             return
