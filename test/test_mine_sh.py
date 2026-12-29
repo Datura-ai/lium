@@ -113,22 +113,24 @@ def test_mine_sh_without_apt_names_the_missing_tools_and_stops(stock_ubuntu):
     assert not log.exists()
 
 
-STUCK = "Send the lines above to support@lium.io"
+STUCK = "Send the error message, without your command and token, to support@lium.io"
 
 
-@pytest.mark.parametrize("code, says_where_to_write", [(0, False), (1, True), (2, False)])
-def test_mine_sh_says_where_to_write_when_lium_mine_fails_and_keeps_its_exit_code(
-    stock_ubuntu, code, says_where_to_write
-):
+def test_mine_sh_says_where_to_write_and_hands_over_to_lium_mine(stock_ubuntu):
     env, _ = stock_ubuntu
+    # exit 7 and the installer's own PID: lium replaced it, so signals and the exit code are lium's
+    _stub(Path(env["PATH"]) / "lium", '[ "$2" = --help ] && echo "  --register TOKEN" && exit 0\necho "lium $$"\nexit 7\n')
     for tool in ("git", "curl"):
         _stub(Path(env["PATH"]) / tool, "exit 0\n")
-    _stub(Path(env["PATH"]) / "lium", f'[ "$2" = --help ] && echo "  --register TOKEN" && exit 0\nexit {code}\n')
 
-    result = subprocess.run(["bash", str(MINE_SH), "--register", "tok"], env=env, capture_output=True, text=True)
+    installer = subprocess.Popen(
+        ["bash", str(MINE_SH), "--register", "tok"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    lines = installer.communicate(timeout=30)[0].splitlines()
 
-    assert result.returncode == code, result.stdout + result.stderr
-    assert (STUCK in result.stdout) is says_where_to_write
+    assert installer.returncode == 7, lines
+    assert lines[-2].startswith("Stuck? " + STUCK)
+    assert lines[-1] == f"lium {installer.pid}"
 
 
 def test_mine_sh_says_where_to_write_when_it_stops_before_lium(stock_ubuntu):
@@ -170,14 +172,3 @@ def test_mine_sh_says_where_to_write_when_pipe_setup_fails(stock_ubuntu, tool):
 
     assert result.returncode == 1
     assert result.stdout.rstrip().splitlines()[-1].startswith("Stuck? " + STUCK)
-
-
-def test_mine_sh_keeps_clicks_exit_1_without_the_hint_on_ctrl_c(stock_ubuntu):
-    env, _ = stock_ubuntu
-    # Send Ctrl-C to both the installer and the CLI in their own process group.
-    _stub(Path(env["PATH"]) / "lium", "trap 'exit 1' INT\nkill -INT 0\n")
-
-    result = subprocess.run(["bash", str(MINE_SH)], env=env, capture_output=True, text=True, start_new_session=True)
-
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert STUCK not in result.stdout

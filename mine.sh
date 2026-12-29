@@ -3,7 +3,7 @@
 # curl -fsSL https://raw.githubusercontent.com/Datura-ai/lium-cli/main/mine.sh | bash -s -- -k <HOTKEY>
 #   or, from the portal's Add Node page: ... | bash -s -- --register <TOKEN>   (adds the node to your account and waits until it is listed)
 
-LIUM_INSTALL_HINT="Stuck? Send the lines above to support@lium.io: we help until your node is listed."
+LIUM_INSTALL_HINT="Stuck? Send the error message, without your command and token, to support@lium.io: we help until your node is listed."
 
 # If running from pipe, save to temp file and re-execute
 # (Preserves interactive capabilities if needed)
@@ -35,9 +35,8 @@ NC='\033[0m'
 log_ok() { echo -e "${GREEN}✓${NC} $1"; }
 log_err() { echo -e "${RED}✗${NC} $1"; }
 
-# Skip exit 2 only from `lium mine` (pending listing or usage error). uv can fail with 2.
-running_mine=0
-trap 'rc=$?; (( rc == 0 || (running_mine && rc == 2) )) || echo "$LIUM_INSTALL_HINT"' EXIT
+# In a subshell: a reader that has gone away must not change the exit code
+trap '(( $? == 0 )) || (echo "$LIUM_INSTALL_HINT") || :' EXIT
 
 LIUM_ARGS=("$@")
 
@@ -214,10 +213,15 @@ main() {
         fi
     fi
 
-    # Execute lium mine; not `exec`, which would drop the EXIT trap
-    trap 'trap - EXIT' INT  # Click can exit 1 on Ctrl-C during setup. Keep its status and skip the hint.
-    running_mine=1
-    "$LIUM_BIN" mine "${LIUM_ARGS[@]}"
+    # Before the start: `exec` hands signals and the exit code to lium, so nothing of this script runs after it
+    echo "$LIUM_INSTALL_HINT"
+
+    # Execute lium mine
+    if [[ ${#LIUM_ARGS[@]} -gt 0 ]]; then
+        exec "$LIUM_BIN" mine "${LIUM_ARGS[@]}"
+    else
+        exec "$LIUM_BIN" mine
+    fi
 }
 
 main
