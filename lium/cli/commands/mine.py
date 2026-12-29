@@ -609,7 +609,7 @@ def _setup_executor_env(
         return isinstance(p, int) and 1 <= p <= 65535
 
     if not re.fullmatch(_SS58_HOTKEY, hotkey or ""):
-        raise Exception(f"Invalid hotkey format: {hotkey}")
+        raise Exception("Invalid hotkey format: enter the miner hotkey's SS58 address, not a key or seed phrase")
 
     for p, name in [(internal_port, "INTERNAL_PORT"),
                     (external_port, "EXTERNAL_PORT"),

@@ -1112,3 +1112,11 @@ def test_host_tuning_turns_on_ntp_and_holds_only_installed_packages(monkeypatch)
     mine._host_tuning()
     assert ran[0] == "timedatectl set-ntp true"
     assert ran[-1] == "apt-mark hold nvidia-driver-580 docker-ce containerd.io"
+
+
+def test_an_invalid_hotkey_is_not_repeated_in_the_error(tmp_path):
+    # providers send us this error: a pasted API key or seed phrase must not be in it
+    (tmp_path / ".env.template").write_text("")
+    with pytest.raises(Exception, match="Invalid hotkey format") as error:
+        mine._setup_executor_env(tmp_path, hotkey="pasted secret")
+    assert "pasted secret" not in str(error.value)
