@@ -137,6 +137,8 @@ def test_only_fixed_disks_of_one_size_and_the_minimum_are_joined():
     assert storage.joinable_disks([disk(1), disk(2), disk(3, transport="usb"), disk(4, is_removable=True)]) == pair
     assert storage.joinable_disks([disk(1), disk(2, serial="S1")]) == []  # one drive seen twice
     assert storage.joinable_disks([disk(1), disk(2), disk(3, 150)]) == pair
+    # 300 GiB either way: the group must not depend on the order the disks are listed in
+    assert storage.joinable_disks([disk(4, 150), disk(5, 150), disk(1), disk(2), disk(3)]) == [*pair, "/dev/nvme3n1"]
 
 
 def test_auto_select_rejects_multiple_blank_disks():

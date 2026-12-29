@@ -530,7 +530,8 @@ def _parent_disk_path(devices: list[BlockDevice], device: BlockDevice) -> str:
 def joinable_disks(blank_disks: list[BlockDevice]) -> list[str]:
     """The disks of one size to join into one volume (RAID0): the size with the most space in all, two disks or more."""
     by_size: dict[int, dict[str, str]] = {}
-    for disk in blank_disks:
+    # path order: the menu and the planner list the disks differently and must break a tie alike
+    for disk in sorted(blank_disks, key=lambda d: d.path):
         if (
             disk.size_bytes < MIN_TARGET_BYTES
             or disk.is_removable
