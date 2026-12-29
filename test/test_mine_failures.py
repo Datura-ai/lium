@@ -143,6 +143,8 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
             return "Type:  io.containerd.snapshotter.v1\nExports:\n               root      /images\nCapabilities: rebase\n", ""
         if "stat -f" in cmd:
             return f"{images_gib * 1024**2} 1024\n", ""
+        if "df --output=source" in cmd:
+            return "Filesystem\n/dev/sda1\n", ""
         for field, value in {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}": "overlayfs\n",
                              ".Containerd.Address": f"{socket}\n", ".DockerRootDir": "/docker\n"}.items():
             if field in cmd:
@@ -171,6 +173,25 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
     else:
         mine._check_free_disk(tmp_path)
+
+
+@pytest.mark.parametrize("source, unused_gib, offered", [
+    ("/dev/mapper/ubuntu--vg-ubuntu--lv", "400", True),
+    ("/dev/mapper/ubuntu--vg-ubuntu--lv", "20", False),    # still too small after it
+    ("/dev/mapper/ubuntu--vg-ubuntu--lv", "", False),      # vgs could not read the group
+    ("/dev/sdb1", "400", False),                           # Docker's directory is on another disk
+])
+def test_a_disk_ubuntus_installer_left_unused_is_named_first(monkeypatch, tmp_path, source, unused_gib, offered):
+    # the installer's default is a 100 GiB system volume on any disk over 200 GiB
+    answers = {"df --output=source": f"Filesystem\n{source}\n",
+               "vgs ": f"  {int(unused_gib) * 1024**3}\n" if unused_gib else "", ".DockerRootDir": "/docker\n"}
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(free=93 * 1024**3))
+    with pytest.raises(Exception, match="93.0 GiB free on /docker") as err:
+        mine._check_free_disk(tmp_path)
+    assert ("left 400 GiB of this disk unused" in str(err.value)) is offered
+    assert ("sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv" in str(err.value)) is offered
 
 
 def test_a_command_in_an_error_is_printed_on_one_line(monkeypatch, tmp_path: Path):

@@ -655,6 +655,21 @@ def _image_store_root(plugin_selector: str = "") -> str:
     return root[1] if root else ""
 
 
+_GROW_UBUNTU_VOLUME = "sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv"
+
+
+def _unused_ubuntu_volume(path: str) -> int:
+    """Bytes that `_GROW_UBUNTU_VOLUME` would add below `path`: Ubuntu Server's installer makes the system volume
+    100 GiB on any disk over 200 GiB and leaves the rest free."""
+    sudo = "" if os.geteuid() == 0 else "sudo -n "
+    if "/ubuntu--vg-ubuntu--lv" not in _run(f"{sudo}df --output=source {shlex.quote(path)}", check=False,
+                                             timeout=_QUICK_CHECK_SECS)[0]:
+        return 0
+    free = _run(f"{sudo}vgs --noheadings --nosuffix --units b -o vg_free ubuntu-vg", check=False,
+                timeout=_QUICK_CHECK_SECS)[0].strip()
+    return int(free) if free.isdigit() else 0
+
+
 def _check_free_disk(executor_dir: Path):
     from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
@@ -680,6 +695,10 @@ def _check_free_disk(executor_dir: Path):
         # moved there, the images have to be pulled again
         if free_on(docker_root) >= (NODE_FREE_DISK_GIB + NODE_IMAGES_GIB) * GIB:
             fix += f"\nDocker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free)."
+        spare = _unused_ubuntu_volume(root)
+        if free_on(root) + spare >= needed_gib * GIB:
+            fix = (f"Ubuntu Server's installer left {spare / GIB:.0f} GiB of this disk unused. Give it to the system, "
+                   f"nothing is deleted, then run the same command again:\n{_GROW_UBUNTU_VOLUME}")
         raise Exception(
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
