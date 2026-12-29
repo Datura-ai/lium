@@ -376,7 +376,10 @@ def test_cli_moves_nothing_when_the_backup_changes_during_confirmation(
 @pytest.mark.parametrize("status, offline, action", [
     ("RUNNING", True, "Replace node if available"),
     ("REBOOT_FAILED", False, "reboot the pod again"),
-    ("STOPPED", False, "If the pod stopped for low balance, top up and reboot it to keep its files."),
+    ("STOPPED", False, (
+        "If the pod stopped for low balance, top up and reboot it during the disk grace period if the node still has enough "
+        "free GPUs. Files on its local volume are kept, its other local files are gone."
+    )),
 ])
 def test_cli_cluster_member_points_to_portal_recovery(api, status, offline, action):
     api.pods = [{

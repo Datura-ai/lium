@@ -49,7 +49,9 @@ from lium.sdk.utils import generate_huid
 def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_output: bool):
     """Move a standalone pod to another machine.
 
-    Cluster members: If the pod stopped for low balance, top up and reboot it to keep its files.
+    Cluster members: If the pod stopped for low balance, top up and reboot it during the disk grace
+    period if the node still has enough free GPUs. Files on its local volume are kept, its other local
+    files are gone.
     If a reboot failed but the node and its container runtime are up, use Reboot for the pod.
     Otherwise, use Replace node if available on the portal's cluster bar.
 
@@ -98,7 +100,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         f"Price: ${machine['hourly_price']:.2f}/h{old_price}. "
         "The move accepts a price increase of up to $0.01 per GPU-hour."
     )
-    approval_hint = "Preview the current target, price and backup without --yes. Get fresh approval"
+    approval_hint = "Preview the current target, price and backup without --yes. Get fresh approval for the move"
     if backup:
         ui.info(
             f"Backup {options['backup_id']}, completed {format_date(backup)}. Local files outside the backup and later changes are lost."
@@ -117,7 +119,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     else:
         ui.warning("Backup: none; the files of this pod are lost, except on an attached volume")
         approval_hint += (
-            " for the target, price and a move without a backup before using --empty. "
+            ", including a move without a backup, before using --empty. "
             "Files outside attached volumes will be lost"
         )
         if yes and not empty:

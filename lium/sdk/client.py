@@ -3036,8 +3036,9 @@ class Lium:
         """Where :meth:`move` can put a pod (``GET /pods/{id}/move-targets``).
 
         The API refuses cluster members before listing targets. If the pod stopped for low balance, top up and reboot
-        it to keep its files. If a reboot failed but the node and its container runtime are up, use Reboot for the pod.
-        Otherwise, use Replace node if available on the cluster bar on lium.io.
+        it during the disk grace period if the node still has enough free GPUs. Files on its local volume are kept,
+        its other local files are gone. If a reboot failed but the node and its container runtime are up, use Reboot for
+        the pod. Otherwise, use Replace node if available on the cluster bar on lium.io.
 
         Returns:
             The API's answer: ``targets``, up to 10 free machines with the pod's GPUs, cheapest first (``executor_id``,
@@ -3053,7 +3054,8 @@ class Lium:
             _reword_move_refusal(e)
             if e.code == "conflict" and pod.cluster_id:
                 e.hint = (
-                    "If the pod stopped for low balance, top up and reboot it to keep its files. "
+                    "If the pod stopped for low balance, top up and reboot it during the disk grace period if the node "
+                    "still has enough free GPUs. Files on its local volume are kept, its other local files are gone. "
                     "For a failed reboot on a healthy node, reboot the pod again from the portal. "
                     "Otherwise, open the cluster on lium.io and use Replace node if available on the cluster bar"
                 )
@@ -3114,7 +3116,8 @@ class Lium:
     ) -> Dict[str, Any]:
         """Move a standalone pod to another machine with the same GPUs.
 
-        Cluster members: If the pod stopped for low balance, top up and reboot it to keep its files.
+        Cluster members: If the pod stopped for low balance, top up and reboot it during the disk grace period if the
+        node still has enough free GPUs. Files on its local volume are kept, its other local files are gone.
         If a reboot failed but the node and its container runtime are up, use Reboot for the pod.
         Otherwise, use Replace node if available on the portal's cluster bar.
 
