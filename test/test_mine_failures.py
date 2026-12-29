@@ -179,6 +179,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     ("/dev/mapper/ubuntu--vg-ubuntu--lv", "400", True),
     ("/dev/mapper/ubuntu--vg-ubuntu--lv", "20", False),    # still too small after it
     ("/dev/mapper/ubuntu--vg-ubuntu--lv", "", False),      # vgs could not read the group
+    ("/dev/mapper/ubuntu--vg-ubuntu--lv--docker", "400", False),
     ("/dev/sdb1", "400", False),                           # Docker's directory is on another disk
 ])
 def test_a_disk_ubuntus_installer_left_unused_is_named_first(monkeypatch, tmp_path, source, unused_gib, offered):

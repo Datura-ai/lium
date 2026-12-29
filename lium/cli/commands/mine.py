@@ -662,8 +662,8 @@ def _unused_ubuntu_volume(path: str) -> int:
     """Bytes that `_GROW_UBUNTU_VOLUME` would add below `path`: Ubuntu Server's installer makes the system volume
     100 GiB on any disk over 200 GiB and leaves the rest free."""
     sudo = "" if os.geteuid() == 0 else "sudo -n "
-    if "/ubuntu--vg-ubuntu--lv" not in _run(f"{sudo}df --output=source {shlex.quote(path)}", check=False,
-                                             timeout=_QUICK_CHECK_SECS)[0]:
+    df, _ = _run(f"{sudo}df --output=source {shlex.quote(path)}", check=False, timeout=_QUICK_CHECK_SECS)
+    if df.partition("\n")[2].strip() != "/dev/mapper/ubuntu--vg-ubuntu--lv":
         return 0
     free = _run(f"{sudo}vgs --noheadings --nosuffix --units b -o vg_free ubuntu-vg", check=False,
                 timeout=_QUICK_CHECK_SECS)[0].strip()
@@ -696,7 +696,7 @@ def _check_free_disk(executor_dir: Path):
         if free_on(docker_root) >= (NODE_FREE_DISK_GIB + NODE_IMAGES_GIB) * GIB:
             fix += f"\nDocker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free)."
         spare = _unused_ubuntu_volume(root)
-        if free_on(root) + spare >= needed_gib * GIB:
+        if spare and free_on(root) + spare >= needed_gib * GIB:
             fix = (f"Ubuntu Server's installer left {spare / GIB:.0f} GiB of this disk unused. Give it to the system, "
                    f"nothing is deleted, then run the same command again:\n{_GROW_UBUNTU_VOLUME}")
         raise Exception(
