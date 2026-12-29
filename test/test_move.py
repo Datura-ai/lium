@@ -180,6 +180,7 @@ def test_cli_printed_commands_keep_the_named_workspace(api, monkeypatch, tmp_pat
 
     api.pods = [{**POD, "id": RECOVERY_ID, "node_offline": False}]
     assert shell("bk", "restore-logs", RECOVERY_ID).exit_code == EXIT_CONFIGURATION_ERROR  # no key without the name
+    monkeypatch.setenv("LIUM_SSH_KEY_PATH", "")
     monkeypatch.setattr(SetupSshKeyAction, "execute", lambda *_: pytest.fail("ps needs no SSH key"))
     listed = shell(*shlex.split(f"{run}ps")[1:], "--json")
     assert listed.exit_code == 0 and RECOVERY_ID in listed.output, listed.output

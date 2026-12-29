@@ -16,7 +16,7 @@ from click.testing import CliRunner
 
 from lium.cli.cli import cli
 from lium.cli.ps import display as ps_display
-from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR
+from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, EXIT_PERMISSION_DENIED
 from lium.sdk import Config, Lium
 from lium.sdk.exceptions import LiumAuthError, LiumError
 from lium.sdk.workspaces import NEEDS_SESSION, NOT_ENABLED
@@ -289,6 +289,23 @@ def test_workspace_flag_picks_the_saved_key_and_refuses_when_none_is_saved(home,
     assert refused_json.exit_code == EXIT_CONFIGURATION_ERROR and "'ops'" in refused_json.output
     assert refused_env.exit_code == EXIT_CONFIGURATION_ERROR and "'ops'" in refused_env.output
     assert _endpoints(responses.calls) == ["pods", "statement", "me"]  # the saved run only
+
+
+@responses.activate
+def test_a_saved_team_read_key_can_list_pods_but_be_refused_billing_history(home):
+    write_config(home, "[ssh]\nkey_path = /dev/null\n[workspace.research]\napi_key = sk_test_research\n")
+    pods = fixture("pods_research")
+    responses.add(responses.GET, f"{API}/pods", json=pods)
+    responses.add(responses.GET, f"{API}/billing/statement", status=403, json={"detail": "Forbidden"})
+    responses.add(responses.GET, f"{API}/pods/{pods[0]['id']}/statement", json={"total": 2.0})
+
+    listed = run("--workspace", "research", "ps", "--json")
+    history = run("--workspace", "research", "billing", "history")
+
+    assert listed.exit_code == 0, listed.output
+    assert json.loads(listed.output)[0]["spent_usd"] == 2.0
+    assert history.exit_code == EXIT_PERMISSION_DENIED, history.output
+    assert all(call.request.headers["X-API-KEY"] == "sk_test_research" for call in responses.calls)
 
 
 @responses.activate
