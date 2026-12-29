@@ -11,6 +11,7 @@ import re
 import socket
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import jwt as pyjwt
 import pytest
@@ -404,7 +405,7 @@ def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_
     monkeypatch.setattr(reg, "port_reachable", reachable)
     portal = _Portal()
     portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
-    portal.on("GET", "/executors", _listing(port=18080))
+    portal.on("GET", "/executors", _Resp(200, {"data": []}), _listing(port=18080))
     portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
     monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
     monkeypatch.setattr(reg, "confirm_register_token", lambda http: None)
@@ -418,7 +419,47 @@ def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_
     text, cloned = warnings[0]
     assert "can't reach TCP port 18080 of this machine at 203.0.113.7" in text and "12200" not in text and not cloned
     assert listening[:2] == [(18080, True), (12200, True)]   # something answered while the portal dialled
-    assert [port for port, _ in listening[2:]] == [18080] * 3 and portal.calls[0]["method"] == "POST"
+    assert [port for port, _ in listening[2:]] == [18080] * 3 and portal.calls[1]["method"] == "POST"
+
+
+def test_a_closed_port_does_not_cost_a_rerun_its_node_url_with_one_minute_left(monkeypatch, tmp_path) -> None:
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: False)
+    clock = SimpleNamespace(monotonic=time.monotonic, sleep=lambda secs: pytest.fail("waited for port"))
+    monkeypatch.setattr(mine, "time", clock)
+    portal = _Portal()
+    portal.on("GET", "/executors", _listing_with_gpus("NVIDIA L4", 1))
+    portal.on("POST", "/executors", _Resp(400, {"detail": reg._ALREADY_EXISTS}))
+    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=int(time.time()) + 60), "--dir", str(target), "--wait", "5"])
+
+    assert result.exit_code == 0 and "/nodes/node-1" in result.output, result.output
+    assert [call["method"] for call in portal.calls] == ["GET", "POST", "GET", "GET"]
+
+
+def test_a_rate_limited_port_check_is_retried_after_retry_after(monkeypatch, tmp_path):
+    probe = reg.port_reachable
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    monkeypatch.setattr(reg, "port_reachable", probe)
+    slept = []
+    monkeypatch.setattr(mine, "time", SimpleNamespace(monotonic=lambda: sum(slept), sleep=slept.append))
+    portal = _Portal()
+    portal.on("POST", "/executors/port-check", _Resp(200, {"reachable": False}),
+              _rate_limited("7"), _Resp(200, {"reachable": True}))
+    portal.on("GET", "/executors", _Resp(200, {"data": []}), _listing())
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "1"])
+
+    assert result.exit_code == 0 and slept == [15, 7], result.output
+    posts = [call["url"].rsplit("/", 1)[1] for call in portal.calls if call["method"] == "POST"]
+    assert posts == ["port-check"] * 3 + ["executors"]
 
 
 @pytest.mark.parametrize("answer, expected", [

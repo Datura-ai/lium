@@ -232,6 +232,8 @@ def _check_gpu_driver(compute_dir: Path) -> None:
         problem = str(exc)
     # its last line sends the owner to the script's own --check; here the same command goes on
     fix = re.sub(r"\n +After the reboot:.*", "", _setup_advice(compute_dir, "check_nvidia_driver"))
+    if fix:
+        fix = f"If a rental is running, wait until it ends.\n{fix}"
     raise Exception(f"{fix or problem}\nAfter the reboot run the same command again.")
 
 
@@ -640,13 +642,14 @@ def _node_images_present(executor_dir: Path) -> bool:
     return True
 
 
-def _image_store_root() -> str:
-    """Where the containerd that Docker uses unpacks the images and keeps the containers' files; "" when it doesn't say."""
+def _image_store_root(plugin_selector: str = "") -> str:
+    """Where the containerd that Docker uses unpacks the images and keeps the containers' files (or the root of
+    `plugin_selector`); "" when it doesn't say."""
     driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
     address = _run("docker info --format '{{.Containerd.Address}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     plugin = _run(f"{sudo}ctr --address {shlex.quote(address or '/run/containerd/containerd.sock')} plugins ls -d "
-                  + shlex.quote(f"type==io.containerd.snapshotter.v1,id=={driver}"),
+                  + shlex.quote(plugin_selector or f"type==io.containerd.snapshotter.v1,id=={driver}"),
                   check=False, timeout=_QUICK_CHECK_SECS)[0]
     root = re.search(r"^\s*root\s+(/.*\S)", plugin, re.MULTILINE)
     return root[1] if root else ""
@@ -667,9 +670,11 @@ def _check_free_disk(executor_dir: Path):
     docker_root = _run("docker info --format '{{.DockerRootDir}}'", check=False)[0].strip() or "/var/lib/docker"
     root = docker_root
     # Docker 29's image store keeps the images and the containers' files there, whatever Docker's own directory is
-    if "io.containerd.snapshotter" in _run("docker info --format '{{json .DriverStatus}}'", check=False)[0]:
+    containerd_store = "io.containerd.snapshotter" in _run("docker info --format '{{json .DriverStatus}}'", check=False)[0]
+    if containerd_store:
         root = _image_store_root() or docker_root
-    needed_gib = NODE_FREE_DISK_GIB + (0 if _node_images_present(executor_dir) else NODE_IMAGES_GIB)
+    cached = _node_images_present(executor_dir)
+    needed_gib = NODE_FREE_DISK_GIB + (0 if cached else NODE_IMAGES_GIB)
     if free_on(root) < needed_gib * GIB:
         fix = f"Free space on {root} and run the same command again, or use a host with a disk of at least 160 GB."
         # moved there, the images have to be pulled again
@@ -679,6 +684,11 @@ def _check_free_disk(executor_dir: Path):
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
+    # the downloaded layers can sit on another disk than the unpacked images
+    if containerd_store and not cached:
+        content = _image_store_root("type==io.containerd.content.v1,id==content")
+        if content and free_on(content) < NODE_IMAGES_GIB * GIB:
+            raise Exception(f"Not enough free disk on {content}: {NODE_IMAGES_GIB} GiB needed to download the images.")
 
 
 def _settle_sudo():
@@ -926,8 +936,11 @@ def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
             except OSError as exc:
                 if exc.errno != errno.EADDRINUSE:   # in use: the node of an earlier run answers there
                     continue
-            if reg.port_reachable(http, ip, outside) is False:
-                closed.append(outside)
+            try:
+                if reg.port_reachable(http, ip, outside) is False:
+                    closed.append(outside)
+            except reg.ProviderError:
+                break
     if not closed:
         return
     names = " and ".join(map(str, closed))
@@ -1959,9 +1972,23 @@ def _register_and_wait(
             price_per_gpu = reg.resolve_price(gpu_type, price)
             # a closed port gets the node refused: wait for the owner's port forward instead of ending the install there
             deadline = time.monotonic() + wait_minutes * 60
-            while time.monotonic() < deadline and reg.port_reachable(http, ip, port) is False:
-                show(f"port {port} is closed from outside: open it, and this goes on by itself")
-                time.sleep(15)
+            checked_address = False
+            while time.monotonic() < deadline:
+                detail = f"port {port} is closed from outside: open it, and this goes on by itself"
+                delay = 15
+                try:
+                    if reg.port_reachable(http, ip, port) is not False:
+                        break
+                    if not checked_address:
+                        if reg.find_node(http, miner_hotkey=token.miner_hotkey, ip_address=ip, port=port) is not None:
+                            break
+                        checked_address = True
+                except reg.ProviderError as exc:
+                    if exc.code == reg.PORTAL_RATE_LIMIT:
+                        detail = "portal rate limit: retrying the port check"
+                        delay = max(1, exc.context.get("retry_after") or delay)
+                show(detail)
+                time.sleep(min(delay, max(0, deadline - time.monotonic())))
             show("")
             record = reg.register_node(
                 http,

@@ -304,10 +304,12 @@ def confirm_register_token(http: PortalHTTP) -> None:
 
 
 def port_reachable(http: PortalHTTP, ip_address: str, port: int) -> bool | None:
-    """Whether the portal can connect to this port from outside; None when it can't say (an older portal, no answer)."""
+    """Whether the portal can reach this port. Return None for no answer; pass rate limits on so step 7 can retry."""
     try:
         body = http.post(PORT_CHECK, json_body={"ip_address": ip_address, "port": port})
-    except ProviderError:
+    except ProviderError as exc:
+        if exc.code == PORTAL_RATE_LIMIT:
+            raise
         return None
     return body.get("reachable") if isinstance(body, dict) else None
 

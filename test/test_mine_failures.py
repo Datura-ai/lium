@@ -129,13 +129,17 @@ SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker
     ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False, False),
     ("overlay2", 46, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
     ("io.containerd.snapshotter.v1", 46, 190, False, OWN_SOCKET, True, True),        # Docker's own containerd: a folder only root may open
+    ("io.containerd.snapshotter.v1", 190, 0, False, OWN_SOCKET, True, False),
 ])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
         monkeypatch, tmp_path, store, images_gib, docker_gib, cached, socket, stops, names_docker):
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
     def run(cmd, **k):
         if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
-            assert f"--address {socket} " in cmd and "type==io.containerd.snapshotter.v1,id==overlayfs" in cmd
+            assert f"--address {socket} " in cmd
+            if "type==io.containerd.content.v1,id==content" in cmd:
+                return "Type:  io.containerd.content.v1\nExports:\n               root      /docker/content\n", ""
+            assert "type==io.containerd.snapshotter.v1,id==overlayfs" in cmd
             return "Type:  io.containerd.snapshotter.v1\nExports:\n               root      /images\nCapabilities: rebase\n", ""
         if "stat -f" in cmd:
             return f"{images_gib * 1024**2} 1024\n", ""
@@ -148,13 +152,16 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     def disk_usage(path):
         if path == "/images" and socket == OWN_SOCKET:
             raise PermissionError(path)
-        return SimpleNamespace(free={"/images": images_gib, "/docker": docker_gib}[path] * 1024**3)
+        free_gib = {"/images": images_gib, "/docker": docker_gib, "/docker/content": docker_gib}
+        return SimpleNamespace(free=free_gib[path] * 1024**3)
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
     monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine.shutil, "disk_usage", disk_usage)
     if stops:
-        with pytest.raises(Exception, match=f"46.0 GiB free on /images, {100 if cached else 130} GiB needed") as err:
+        expected = (f"46.0 GiB free on /images, {100 if cached else 130} GiB needed" if docker_gib else
+                    "Not enough free disk on /docker/content: 30 GiB needed")
+        with pytest.raises(Exception, match=expected) as err:
             mine._check_free_disk(tmp_path)
         assert ("(190 GiB free)" in str(err.value)) is names_docker
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
@@ -216,7 +223,8 @@ def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(mon
     monkeypatch.setattr(mine, "_run", lambda cmd, **kw: run("exit 9" if "nvidia-smi" in cmd else cmd, **kw))
     with pytest.raises(Exception) as err:
         mine._check_gpu_driver(tmp_path)
-    assert str(err.value) == ("  FIX  no driver\n         sudo apt-get install -y nvidia-driver\n"
+    assert str(err.value) == ("If a rental is running, wait until it ends.\n"
+                              "  FIX  no driver\n         sudo apt-get install -y nvidia-driver\n"
                               "After the reboot run the same command again.")
 
 
