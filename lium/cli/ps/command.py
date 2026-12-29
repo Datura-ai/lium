@@ -204,7 +204,7 @@ def ps_command(
     except ValueError as exc:
         raise CliFailure("invalid_arguments", str(exc), EXIT_CONFIGURATION_ERROR)
 
-    ensure_config()
+    ensure_config(ssh=False)
     lium = Lium()
 
     # The table always says which account answered. Two shells can hold different keys (a stale

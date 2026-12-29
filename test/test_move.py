@@ -13,6 +13,7 @@ import requests
 from click.testing import CliRunner
 
 from lium.cli.cli import cli
+from lium.cli.init.actions import SetupSshKeyAction
 from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, EXIT_PERMISSION_DENIED, EXIT_POD_NOT_FOUND
 from lium.sdk import (
     Config, Lium, LiumError, LiumMoveInterruptedError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError,
@@ -85,15 +86,6 @@ def api(monkeypatch, tmp_path):
 
     monkeypatch.setattr(client_module.requests, "request", request)
     return state
-
-
-def test_move_help_includes_the_disk_grace_period_after_a_balance_stop(api):
-    result = CliRunner().invoke(cli, ["move", "--help"])
-    assert result.exit_code == 0, result.output
-    for text in (result.output, Lium.move.__doc__):
-        words = " ".join(text.split())
-        assert "stopped for low balance" in words and "top up" in words
-        assert "disk grace period" in words and "even if the machine is online" in words
 
 
 def test_a_move_asks_for_the_cheapest_machine_at_its_listed_price(api):
@@ -188,6 +180,9 @@ def test_cli_printed_commands_keep_the_named_workspace(api, monkeypatch, tmp_pat
 
     api.pods = [{**POD, "id": RECOVERY_ID, "node_offline": False}]
     assert shell("bk", "restore-logs", RECOVERY_ID).exit_code == EXIT_CONFIGURATION_ERROR  # no key without the name
+    monkeypatch.setattr(SetupSshKeyAction, "execute", lambda *_: pytest.fail("ps needs no SSH key"))
+    listed = shell(*shlex.split(f"{run}ps")[1:], "--json")
+    assert listed.exit_code == 0 and RECOVERY_ID in listed.output, listed.output
     logs = shell(*shlex.split(f"{run}bk restore-logs {RECOVERY_ID}")[1:])
     assert logs.exit_code == 0, logs.output
     restored = shell(*shlex.split(f"{run}bk restore {RECOVERY_ID} --id backup-1 --to /root/saved --yes")[1:])

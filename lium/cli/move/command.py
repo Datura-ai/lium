@@ -101,7 +101,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             "Lium requests deletion of the old pod before the files are restored. "
             "If the restore fails, the backup may be the only copy left. Save its ID. "
             "To restore it, use a running pod in the original workspace and an API key with access to both the backup "
-            "and the pod. To select another saved workspace key, add --workspace NAME after lium. "
+            "and the pod. To select another saved workspace key, set --workspace NAME after lium, replacing any already there. "
             "Set POD_ID to the destination pod's full ID and RESTORE_PATH to a new or empty directory "
             "inside the destination pod's local volume."
         )

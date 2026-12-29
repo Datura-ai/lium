@@ -284,7 +284,7 @@ def _run(monkeypatch, module, pods, args, fake=None, **kwargs):
     fake.pods = pods
     monkeypatch.setattr(module, "Lium", fake)
     if hasattr(module, "ensure_config"):
-        monkeypatch.setattr(module, "ensure_config", lambda: None)
+        monkeypatch.setattr(module, "ensure_config", lambda **_: None)
     return CliRunner().invoke(cli, args, **kwargs)
 
 
