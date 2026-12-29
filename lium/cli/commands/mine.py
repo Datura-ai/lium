@@ -223,6 +223,15 @@ def _clone_or_update_repo(target_dir: Path, branch: str):
         _run(["git", "clone", "--depth", "1", "--single-branch", "--branch", branch, repo, str(target_dir)])
 
 
+_PCI_DEVICES = Path("/sys/bus/pci/devices")
+
+
+def _has_blackwell_gpu() -> bool:
+    """By PCI id (NVIDIA, 0x2900 and up), so without a driver or lspci: Ubuntu's PCI name list can predate Blackwell."""
+    return any((card / "vendor").read_text().strip() == "0x10de" and int((card / "device").read_text(), 16) >= 0x2900
+               for card in _PCI_DEVICES.glob("*"))
+
+
 def _check_gpu_driver(compute_dir: Path) -> None:
     """Right after the clone, before Docker is installed: without a working NVIDIA driver no later step can pass.
     Stops with the setup script's own fix, which picks the driver package for this GPU and this Ubuntu."""
@@ -245,6 +254,8 @@ def _check_gpu_driver(compute_dir: Path) -> None:
         problem = str(exc)
     # its last line sends the owner to the script's own --check; here the same command goes on
     fix = re.sub(r"\n +After the reboot:.*", "", _setup_advice(compute_dir, "check_nvidia_driver"))
+    if _has_blackwell_gpu():   # runs only the open module; the script names the closed one when lspci can't tell it the card
+        fix = re.sub(r"(nvidia-driver-\d+-server)(?!-open)", r"\1-open", fix)
     if fix:
         fix = f"If a rental is running, wait until it ends.\n{fix}"
     raise Exception(f"{fix or problem}\nAfter the reboot run the same command again.")
@@ -2049,7 +2060,7 @@ def _register_and_wait(
                     closed = reachable is False or (closed and reachable is None)
                     if not closed:
                         break
-                # the token is refused: the add below says so, with the way to a new one. 404: this portal has no port check
+                # the token is refused: the add below says so, with the way to a new one. 404 or 405: this portal has no port check
                 except (reg.ProviderAuthError, reg.ProviderNotFoundError):
                     break
                 except reg.ProviderError as exc:

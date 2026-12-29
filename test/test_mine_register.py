@@ -471,6 +471,7 @@ def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, 
     (3600, [False, 502, True], None, [15, 15]),   # one failed request while the owner's router restarts
     (3600, [False, 401], None, [15]),   # a refused token is not waited out
     (3600, [False, 404], None, [15]),   # the portal went back to a version without the port check
+    (3600, [False, 405], None, [15]),   # that version answers 405: the path matches its /executors/{id}
     (3600, [404], None, []),
 ])
 def test_a_rate_limited_port_check_is_retried_after_retry_after(

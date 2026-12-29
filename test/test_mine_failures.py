@@ -296,6 +296,24 @@ def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(mon
                               "After the reboot run the same command again.")
 
 
+@pytest.mark.parametrize("pci_id, named, told", [
+    ("0x2901", "nvidia-driver-580-server", "nvidia-driver-580-server-open"),   # B200
+    ("0x2901", "nvidia-driver-580-server-open", "nvidia-driver-580-server-open"),
+    ("0x2330", "nvidia-driver-580-server", "nvidia-driver-580-server"),   # H100
+])
+def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(monkeypatch, tmp_path, pci_id, named, told):
+    card = tmp_path / "pci" / "0000:01:00.0"
+    card.mkdir(parents=True)
+    (card / "vendor").write_text("0x10de\n")
+    (card / "device").write_text(f"{pci_id}\n")
+    monkeypatch.setattr(mine, "_PCI_DEVICES", card.parent)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: False)
+    monkeypatch.setattr(mine, "_setup_advice", lambda *a: f"  FIX  no driver\n         sudo apt-get install -y {named} && sudo reboot")
+    with pytest.raises(Exception) as err:
+        mine._check_gpu_driver(tmp_path)
+    assert f"install -y {told} && sudo reboot" in str(err.value)
+
+
 @pytest.mark.parametrize("kernel, sign", [
     ("5.15.167.4-microsoft-standard-WSL2", None),
     ("6.6.87-custom", "/run/WSL"),

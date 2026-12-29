@@ -311,6 +311,8 @@ def port_reachable(http: PortalHTTP, ip_address: str, port: int) -> bool | None:
     except ProviderError as exc:
         if exc.code == PORTAL_RATE_LIMIT or isinstance(exc, (ProviderAuthError, ProviderNotFoundError)):
             raise
+        if exc.context.get("status") == 405:   # a portal without this route: the path matches /executors/{id}
+            raise ProviderNotFoundError(exc.message, context=exc.context) from exc
         return None
     return body.get("reachable") if isinstance(body, dict) else None
 
