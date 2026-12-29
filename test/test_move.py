@@ -405,6 +405,24 @@ def test_cli_moves_nothing_when_the_backup_changes_during_confirmation(
     assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "backup_gone" and not api.sent
 
 
+def test_cli_moves_nothing_when_the_tier_changes_during_confirmation(api, monkeypatch):
+    def preview(tier):
+        return _Resp({"targets": [{**TARGETS[0], "tier": tier}], "backup_completed_at": api.backup, "backup_id": "backup-1"})
+
+    def answer(*args, **kwargs):
+        api.preview = preview("spot")
+        return True
+
+    api.preview = preview("secure")
+    monkeypatch.setattr("lium.cli.ui.confirm", answer)
+    result = CliRunner().invoke(cli, ["move", "train", "--json"])
+    assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "conflict" and not api.sent
+
+    api.preview = preview("secure")
+    moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    assert moved.exit_code == 0 and api.sent[0]["expected_tier"] == "secure", moved.output
+
+
 @pytest.mark.parametrize("status, offline, action", [
     ("RUNNING", True, "Replace node if available"),
     ("REBOOT_FAILED", False, "reboot the pod again"),
@@ -616,6 +634,28 @@ def test_cli_empty_move_prints_the_new_pod_id_for_cleanup(api, monkeypatch):
     monkeypatch.setattr(Lium, "rm", lambda self, pod: removed.append(pod.id))
     cleanup = CliRunner().invoke(cli, ["rm", RECOVERY_ID, "--yes"])
     assert cleanup.exit_code == 0 and removed == [RECOVERY_ID], cleanup.output
+
+    # a pod whose name is that ID, listed first: the printed command never takes it, also when the new pod is gone
+    assert f"\nlium rm --id {RECOVERY_ID}\n" in moved.stdout
+    namesake = {**POD, "id": "pod-other", "pod_name": RECOVERY_ID}
+    for pods, gone, code in [([namesake, replacement], [RECOVERY_ID], 0), ([namesake], [], EXIT_POD_NOT_FOUND)]:
+        api.pods = pods
+        removed.clear()
+        cleanup = CliRunner().invoke(cli, ["rm", "--id", RECOVERY_ID, "--yes"])
+        assert cleanup.exit_code == code and removed == gone, cleanup.output
+    both = CliRunner().invoke(cli, ["rm", "--id", RECOVERY_ID, "--all", "--yes"])
+    assert both.exit_code == EXIT_CONFIGURATION_ERROR and removed == []
+    by_name = CliRunner().invoke(cli, ["rm", RECOVERY_ID, "--yes"])
+    assert by_name.exit_code == 0 and removed == ["pod-other"], by_name.output
+
+
+def test_cli_a_pod_without_a_template_is_sent_to_a_new_pod_and_its_backup(api):
+    message = "Pod has no template to recreate from. Switch to a valid template before rebooting."
+    api.answers = [_Resp({"message": message, "error": {"code": "bad_request"}}, 400)]
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    error = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert result.exit_code == EXIT_API_ERROR and len(api.sent) == 1
+    assert "Keep it" in error["hint"] and "lium up --dockerfile" in error["hint"] and "lium bk restore" in error["hint"]
 
 
 def test_cli_an_empty_move_needs_a_fresh_preview_and_approval(api):

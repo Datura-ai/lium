@@ -864,6 +864,11 @@ def _reword_move_refusal(error: LiumError) -> None:
         error.hint = f"{funding.rstrip('.')}. {MOVE_APPROVAL_HINT}"
     elif code in MOVE_CHANGED_HINTS:
         error.hint = MOVE_CHANGED_HINTS[code]
+    elif "Pod has no template" in str(error):  # built from a Dockerfile; the API sends no code of its own for it
+        error.hint = (
+            "This pod cannot be moved. Keep it, rent a new pod with 'lium up --dockerfile' and restore the saved backup "
+            "there with 'lium bk restore'"
+        )
     else:
         hint = error.hint or ""
         kept = _without_repeat_advice(hint)
@@ -3040,6 +3045,7 @@ class Lium:
         it during the disk grace period if the node still has enough free GPUs. Files on its local volume are kept,
         its other local files are gone. If a reboot failed but the node and its container runtime are up, use Reboot for
         the pod. Otherwise, use Replace node if available on the cluster bar on lium.io.
+        A pod without a template gets targets too, but :meth:`move` cannot move it.
 
         Returns:
             The API's answer: ``targets``, up to 10 of the cheapest free machines with the pod's GPUs (``executor_id``,
@@ -3143,6 +3149,7 @@ class Lium:
         *,
         expected_price_per_gpu_hour: Optional[float] = None,
         expected_backup_id: Optional[str] = UNSET,
+        expected_tier: Optional[str] = None,
         receipt: Optional[Dict[str, Optional[str]]] = None,
     ) -> Dict[str, Any]:
         """Move a standalone pod to another machine with the same GPUs.
@@ -3151,6 +3158,10 @@ class Lium:
         node still has enough free GPUs. Files on its local volume are kept, its other local files are gone.
         If a reboot failed but the node and its container runtime are up, use Reboot for the pod.
         Otherwise, use Replace node if available on the portal's cluster bar.
+
+        A pod built from a Dockerfile has no template and cannot be moved, even if :meth:`move_targets` lists targets and
+        a backup. Rent a new pod with :meth:`up` and ``dockerfile_content``, and restore the saved backup there with
+        :meth:`restore`. Keep the old pod until the restore has completed.
 
         Rents the machine with the pod's template, name, SSH keys and scheduled termination, restores the latest backup
         into ``restored`` under the pod's volume, and requests deletion of the old pod as soon as the new one is rented,
@@ -3178,6 +3189,8 @@ class Lium:
             expected_backup_id: Pass the ``backup_id`` from :meth:`move_targets`, including ``None`` for an empty
                 preview. If it changed by the time this call checks, the move is refused (``backup_gone``).
                 Omit this argument to use the latest backup at the start of this call.
+            expected_tier: The ``tier`` you agreed to from :meth:`move_targets`. If the machine has another one by the
+                time this call checks, the move is refused (``conflict``). Default: its tier at the start of this call.
             receipt: A dict cleared on entry. Only a confirmed move sets ``pod_id`` and ``request_id`` (None if
                 unavailable). Check it if a plain ``KeyboardInterrupt`` interrupts the return to your code.
 
@@ -3209,6 +3222,12 @@ class Lium:
                 code="backup_gone",
                 hint=MOVE_CHANGED_HINTS["backup_gone"],
             )
+        tier = target.get("tier")
+        if expected_tier is not None and tier != expected_tier:
+            raise LiumError(
+                f"The machine's tier is now {tier}, not {expected_tier}. The pod was not changed.",
+                code="conflict", hint=MOVE_APPROVAL_HINT,
+            )
         price = target["price_per_gpu"] if expected_price_per_gpu_hour is None else expected_price_per_gpu_hour
         payload = {
             "executor_id": target["executor_id"],
@@ -3217,6 +3236,8 @@ class Lium:
             "backup_id": backup_id,
             "move_on_failed_start": False,
         }
+        if tier is not None:
+            payload["expected_tier"] = tier
         candidate_id = confirmed_id = request_id = None
 
         def submit_move() -> Dict[str, Any]:

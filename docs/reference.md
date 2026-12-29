@@ -28,10 +28,11 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium scp <POD> <LOCAL_FILE> [REMOTE_PATH]` - Copy files to pods (add `-d` to download from pods)
 - `lium rsync <POD> <LOCAL_DIR> [REMOTE_PATH]` - Sync directories to pods (`--bwlimit`, `--exclude`, `--delete`, `--progress`; resumes on re-run)
 - `lium cp <SRC_POD>:<PATH> <DST_POD>:<PATH>` - Copy files from one pod to another over SSH
-- `lium rm <POD>` - Remove/stop a pod (`--name-only` to refuse `lium ps` row numbers in scripts; `--format json` prints what was removed with its estimated spend; `--rating 1-5 --feedback "..."` rates the node in the same call)
+- `lium rm <POD>` - Remove/stop a pod (`--name-only` to refuse `lium ps` row numbers in scripts; `--id` to accept only full pod IDs; `--format json` prints what was removed with its estimated spend; `--rating 1-5 --feedback "..."` rates the node in the same call)
 - `lium reboot <POD>` - Reboot a pod
 - `lium move <POD> [--to NODE] [--empty] [--yes] [--json]` - Move a standalone pod to matching GPUs after a host, container runtime or reboot failure. `move_unavailable`: use the pod's page on lium.io (bare metal: support@lium.io). `--to` limits the move to one node. `--yes` needs the full pod ID and, without a backup, `--empty`. Interactive confirmation alone allows an empty move. Moving ends any reserved term and may forfeit the deposit.
     - **Files:** Lium requests deletion of the old pod before restoring its latest backup to `<volume>/restored`; other local files and later changes are lost. Write to an attached volume only after `lium describe <old pod ID> --json` shows `last_event.to_status=DELETED` and `last_event.reason=user_initiated` (`undeploy_failed`, bare metal or missing history: ask support first). If startup writes to it, confirm the old workload stopped before moving.
+    - **Built from a Dockerfile:** The pod has no template and cannot be moved, even if the preview shows a machine and a backup. Rent a new pod with `lium up --dockerfile` and restore the saved backup there with `lium bk restore`. Keep the old pod until the restore has completed.
     - **Low balance:** After topping up, you can move a stopped standalone pod during the disk grace period even if its host is online and its GPUs are rented again.
     - **Cluster members:** If the pod stopped for low balance, top up and reboot it during the disk grace period if the node still has enough free GPUs. Files on its local volume are kept, its other local files are gone. After a failed reboot on a healthy node, choose **Reboot**. Otherwise, use **Replace node** if available on the portal's cluster bar.
 - `lium reset-gpu <POD> [--gpu N ...]` - Reset a pod's hung GPUs; stops the pod's processes, keeps its files; waits 1-2 min for the result
@@ -97,7 +98,8 @@ Teams share a workspace whose billing owner pays. An API key is bound to one wor
 - `lium keys show <NAME|ID>` / `lium keys scopes` - One key with "What this key can do" in the server's words (`GET /keys/scopes`), spent/budget per window, its pods and the last requests its budget refused (`GET /keys/{id}/refusals`: how many today, the newest one's route, amount and window) / every scope and pod-visibility value with what it allows. Both need a newer Lium server: an older one answers `not_found` for `scopes` and shows the scope names alone in `show`
 - `lium keys budget <NAME|ID> [--daily-budget USD] [--monthly-budget USD] [--max-budget USD] [--no-daily-budget] [--no-monthly-budget] [--no-max-budget]` - Set or clear a key's budgets after creation (`PATCH /keys/{id}`; at least $1, whole cents, daily ≤ monthly ≤ max; a budget not named is left alone). Scopes and pod visibility stay fixed at creation. Needs a server with per-key budgets (an older server has no such route, and a window it did not record is refused, exit 2)
 - `lium ps --key <NAME|ID>` / `lium billing history [--key <NAME|ID>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--format json]` - The pods one API key rented / what the ledger charged per pod, removed pods included, for the account or one key (`GET /billing/statement`). The per-key filter needs a server that stamps pods and charges with their key: an older server cannot filter, and both commands then say so and show the account's figures as the account's. A key name needs `lium workspaces login`; an id does not
-- `lium --workspace NAME <command>` / `LIUM_WORKSPACE=NAME` - Run one command with the key saved for NAME (refused, exit 2, when none is saved); `ps`, `ls`, `up`, `rm`, `move` print the workspace they act in, and when that key, or the one saved for the stored default, turns out to act elsewhere, its workspace cannot be read or its config section has no `id`, `up` / `rm` / `move` refuse (exit 2). For reads, `ps` and `ls` warn when the workspace lookup fails or reports a different workspace. `lium workspaces …` and `lium keys …` themselves run with `LIUM_API_KEY`, else NAME's saved key, else the stored default's saved key, else `[api] api_key`, so they can mint or save the missing key
+- `lium --workspace NAME <command>` / `LIUM_WORKSPACE=NAME` - Run one command with the key saved for NAME (exit 2 when none is saved). `ps`, `ls`, `up`, `rm` and `move` print the workspace they act in. When NAME's or the stored default's saved key acts elsewhere, its workspace cannot be read or its section has no `id`, `up` / `rm` / `move` refuse (exit 2). For reads, `ps` and `ls` warn when the workspace lookup fails or reports a different workspace.
+- `lium workspaces …` and `lium keys …` run with `LIUM_API_KEY`, else the key saved for `--workspace` NAME, else the stored default's, else `[api] api_key`, so they can mint or save the missing key
 
 ### Configuration Commands
 
@@ -653,12 +655,12 @@ for pod in lium.ps():
             continue
         print(options["backup_completed_at"], options["backup_id"])
         for node in options["targets"]:
-            print(node["executor_id"], node.get("country_code"), node["price_per_gpu"])
+            print(node["executor_id"], node.get("country_code"), node.get("tier"), node["price_per_gpu"])
 ```
 
 Confirm the outage and review the backup. Lium requests deletion of the old pod before restoring the backup. Local files outside the backup and later changes are lost. Moving ends any reserved term and may forfeit the deposit. If startup writes to a shared volume, confirm the old workload has stopped first.
 
-Save the preview's `backup_id` with the pod ID before moving. Pass the reviewed IDs and price. This example rejects backup changes (`backup_gone`) and prices above $2.51 per GPU-hour (`price_changed`, or `conflict` if the price rises while the machine is being rented).
+Save the preview's `backup_id` with the pod ID before moving. Pass the reviewed IDs, price and tier. This example rejects backup changes (`backup_gone`), another tier (`conflict`) and prices above $2.51 per GPU-hour (`price_changed`, or `conflict` if the price rises while the machine is being rented).
 
 ```python
 old = next(pod for pod in lium.ps() if pod.id == "<pod id>")
@@ -667,7 +669,7 @@ receipt = {}
 try:
     new = lium.move(
         old, executor_id="<node id>", expected_price_per_gpu_hour=2.50,
-        expected_backup_id=backup_id, receipt=receipt,
+        expected_backup_id=backup_id, expected_tier="<tier>", receipt=receipt,
     )
 except KeyboardInterrupt:
     if receipt:

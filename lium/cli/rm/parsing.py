@@ -109,6 +109,7 @@ def parse(
     in_duration: str | None,
     at_time: str | None,
     allow_index: bool | None = None,
+    by_id: bool = False,
 ) -> tuple[dict | None, str | None]:
     """Parse rm command inputs, returns (parsed_data_dict, error_message).
 
@@ -123,6 +124,11 @@ def parse(
     index_matches = []
     if all_flag:
         selected_pods = all_pods
+    elif targets and by_id:
+        wanted = {target.strip() for target in targets.split(",")}
+        selected_pods = [pod for pod in all_pods if pod.id in wanted]
+        if not selected_pods:
+            return None, f"{NO_MATCHING_PODS}: {targets}"
     elif targets:
         matches = resolve_targets(targets, all_pods, allow_index=allow_index)
         selected_pods = [m.pod for m in matches]

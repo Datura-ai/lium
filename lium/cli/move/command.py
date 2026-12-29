@@ -70,6 +70,10 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     attached volume at startup, check that the old workload has stopped before you move.
     Moving ends any reserved term on this pod and may forfeit its deposit.
 
+    A pod built from a Dockerfile has no template and cannot be moved, even if a machine and a backup
+    are shown. Rent a new pod with 'lium up --dockerfile' and restore the saved backup there with
+    'lium bk restore'. Keep the old pod until the restore has completed.
+
     \b
     Examples:
       lium move my-pod
@@ -182,11 +186,13 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             new = lium.move(
                 pod, machine["executor_id"], allow_empty=empty or not backup,
                 expected_price_per_gpu_hour=machine["price_per_gpu"], expected_backup_id=options["backup_id"],
+                expected_tier=machine.get("tier"),
             )
         if json_output:
             result = json.dumps(new, sort_keys=True)
         else:
             result = f"Moved {pod.huid}: the new pod is {new['id']} ({new['huid']}). '{run} ps' shows when it runs"
+            result += f"\nTo remove the new pod later, run\n{run} rm --id {new['id']}"
             if backup:
                 # Lium._request uses the workspace key (billing owner), not the member's session, for both calls.
                 result += f"\nFor the restore path and progress on the new pod, run\n{run} bk restore-logs {new['id']}"

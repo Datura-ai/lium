@@ -45,6 +45,7 @@ def build_removal_plan(
     at_time: Optional[str],
     allow_index: Optional[bool] = None,
     quiet: bool = False,
+    by_id: bool = False,
 ) -> Optional[RemovalPlan]:
     """Resolve TARGETS into a plan. None means there was nothing to remove.
 
@@ -54,6 +55,8 @@ def build_removal_plan(
     is_valid, error = validation.validate(targets, remove_all, in_duration, at_time)
     if not is_valid:
         raise CliFailure("invalid_arguments", error, EXIT_CONFIGURATION_ERROR)
+    if by_id and remove_all:
+        raise CliFailure("invalid_arguments", "Cannot specify both --id and --all", EXIT_CONFIGURATION_ERROR)
 
     all_pods = ui.load("Loading pods", lambda: lium.ps())
     if not all_pods:
@@ -69,7 +72,7 @@ def build_removal_plan(
         )
 
     parsed, error = parsing.parse(
-        targets, remove_all, all_pods, in_duration, at_time, allow_index=allow_index
+        targets, remove_all, all_pods, in_duration, at_time, allow_index=allow_index, by_id=by_id
     )
     if error:
         raise CliFailure(
@@ -140,6 +143,7 @@ def rerun_with_yes(
     output_format: str = "table",
     feedback: Optional[str] = None,
     rating: Optional[int] = None,
+    by_id: bool = False,
 ) -> str:
     """The command line that was given, with ``--yes`` added — what a refused caller re-runs.
 
@@ -159,6 +163,8 @@ def rerun_with_yes(
         words.extend(["--at", shlex.quote(at_time)])
     if name_only:
         words.append("--name-only")
+    if by_id:
+        words.append("--id")
     if output_format != "table":
         words.extend(["--format", output_format])
     if rating is not None:
@@ -206,6 +212,7 @@ def refuse_without_a_terminal(plan: RemovalPlan, rerun: str) -> NoReturn:
     is_flag=True,
     help="Treat TARGETS as ids, names or huids only; never as 'lium ps' row numbers (for scripts).",
 )
+@click.option("--id", "by_id", is_flag=True, help="Treat TARGETS as full pod ids only; never as names, huids or row numbers.")
 @click.option(
     "--format", "output_format",
     type=click.Choice(["table", "json"]),
@@ -226,6 +233,7 @@ def rm_command(
     in_duration: Optional[str],
     at_time: Optional[str],
     name_only: bool,
+    by_id: bool,
     output_format: str,
     json_output: bool,
     feedback: Optional[str],
@@ -263,7 +271,7 @@ def rm_command(
     show_workspace(lium, acting=True, on_stderr=output_format == "json")
     plan = build_removal_plan(
         lium, targets, remove_all, in_duration, at_time,
-        allow_index=False if name_only else None, quiet=output_format == "json",
+        allow_index=False if name_only else None, quiet=output_format == "json", by_id=by_id,
     )
     if plan is None:
         if output_format == "json":
@@ -275,7 +283,7 @@ def rm_command(
             plan, rerun_with_yes(
                 targets, remove_all, in_duration, at_time, name_only,
                 workspace=lium.config.workspace if lium.config.workspace_explicit else None,
-                output_format=output_format, feedback=feedback, rating=rating,
+                output_format=output_format, feedback=feedback, rating=rating, by_id=by_id,
             )
         )
 
