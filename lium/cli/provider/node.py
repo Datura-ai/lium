@@ -621,7 +621,9 @@ def notice_period_command() -> None:
     "permanent_removal",
     is_flag=True,
     default=False,
-    help="Permanent removal: at the start time the renter's pod is deleted and the node is marked removed.",
+    help="Permanent removal: at the start time the renter's pod is deleted and the node is marked removed. "
+    "7 days after the notice ends, the node is deleted for good, "
+    "with its Node ID and history (notices added from 11 January 2027 UTC).",
 )
 @click.option("--reason", default=None, help="Reason shown to the renters of the node.")
 @with_provider_overrides

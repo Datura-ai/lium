@@ -120,7 +120,7 @@ Group-level flags inherited by every subcommand: `-w/--coldkey`, `-k/--hotkey`, 
 - `lium provider node min-gpu set|unset <NODE_ID> [COUNT]` - Min GPU count for rental matchmaking
 - `lium provider node pods <NODE_ID>` - Pods currently rented on a node
 - `lium provider node machine-requests <NODE_ID>` - Pending tenant requests on a node
-- `lium provider node notice-period set <NODE_ID> --start <ISO 8601> --minutes N | --permanent [--reason TEXT]` - Open a notice period: a maintenance window of up to 60 minutes, or a permanent removal
+- `lium provider node notice-period set <NODE_ID> --start <ISO 8601> --minutes N | --permanent [--reason TEXT]` - Open a notice period: a maintenance window of up to 60 minutes, or a permanent removal. 7 days after the notice of a permanent removal ends, the node is deleted for good, with its Node ID and history (notices added from 11 January 2027 UTC)
 - `lium provider node notice-period unset <NODE_ID>` - Close the node's notice period
 - `lium provider node notify-added <NODE_ID> --request-id <REQ>` - Mail the renter of a machine request that this node fits it
 - `lium provider config show|opt-in|opt-out|set-email|set-subscriptions` - Portal-account configuration (incl. lium.io central miner server toggle)

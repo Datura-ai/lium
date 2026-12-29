@@ -72,3 +72,10 @@ def test_dry_run_shows_the_tier_and_sends_nothing(portal, args) -> None:
     assert result.exit_code == 0, result.output
     assert "tier='secure'" in result.output
     assert portal.posts == []
+
+
+def test_permanent_help_counts_the_7_days_from_the_end_of_the_notice() -> None:
+    result = _run("node", "notice-period", "set", "--help")
+
+    assert result.exit_code == 0, result.output
+    assert "7 days after the notice ends, the node is deleted for good" in " ".join(result.output.split())
