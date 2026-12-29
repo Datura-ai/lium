@@ -399,8 +399,8 @@ def test_browser_login_stops_after_ten_minutes_when_replies_are_slow(monkeypatch
         now += seconds
 
     def get(url, timeout):
-        sleep(latency)
-        if latency == timeout:
+        sleep(min(latency, timeout))
+        if latency >= timeout:
             raise requests.Timeout
         return SimpleNamespace(status_code=503)
 
@@ -412,6 +412,36 @@ def test_browser_login_stops_after_ten_minutes_when_replies_are_slow(monkeypatch
 
     assert init_auth_module.browser_auth() is None
     assert now == 600
+
+
+@pytest.mark.parametrize("first, slow_at, approved_at, key, ends_at", [
+    (4, 599, 601, None, 600),  # a 4 s first 503 puts a GET at 599 s, and that one stalls
+    (0.25, 595.25, 597, "sk_x", 599),  # the GET at 595.25 s would answer "pending" at 600.20 s
+])
+def test_browser_login_leaves_time_for_a_final_get(monkeypatch, first, slow_at, approved_at, key, ends_at):
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def get(url, timeout):
+        started = now
+        latency = {0: first, slow_at: 4.95}.get(started, 0)
+        sleep(min(latency, timeout))
+        if latency >= timeout:
+            raise requests.Timeout
+        body = {"status": "approved", "api_key": "sk_x"} if started >= approved_at else {"status": "pending"}
+        return SimpleNamespace(status_code=503 if started == 0 else 200, json=lambda: body)
+
+    monkeypatch.setattr(init_auth_module, "init_auth", lambda: ("https://lium.io/cli/approve/x", "session"))
+    monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: True)
+    monkeypatch.setattr(init_auth_module.requests, "get", get)
+    monkeypatch.setattr(init_auth_module.time, "sleep", sleep)
+    monkeypatch.setattr(init_auth_module.time, "monotonic", lambda: now)
+
+    assert init_auth_module.browser_auth() == key
+    assert now == ends_at
 
 
 @pytest.mark.parametrize("opened", [True, False])
