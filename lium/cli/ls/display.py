@@ -1,5 +1,6 @@
 """Display formatting logic for ls command."""
 
+import math
 from collections import Counter
 from typing import Any, Callable, Dict, List, Optional
 
@@ -79,9 +80,9 @@ def _maybe_int(x: Any) -> str:
 
 
 def _maybe_gi_from_capacity(capacity: Any) -> str:
-    """Convert MiB to GiB."""
+    """Round VRAM up to a whole GiB, as --min-vram does."""
     v = _intish(capacity)
-    return str(round(v / 1024)) if v else "—"
+    return str(math.ceil(v / 1024)) if v else "—"
 
 
 def _maybe_gi_from_big_number(n: Any) -> str:

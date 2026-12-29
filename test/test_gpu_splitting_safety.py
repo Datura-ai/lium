@@ -46,6 +46,7 @@ def test_setup_yes_with_two_blank_disks_formats_only_the_image_file(monkeypatch,
     host = _loop_file_plan(tmp_path)
     host.preflight.block_devices = [_nvme(1), _nvme(2)]
     commands = _loop_file_host(monkeypatch, host)
+    monkeypatch.setattr(gpu_splitting.platform, "release", lambda: "7.0.0-56-generic")
     monkeypatch.setattr(gpu_splitting.shutil, "which", lambda name: f"/usr/sbin/{name}")
     monkeypatch.setattr(gpu_splitting, "DEFAULT_DOCKER_ROOT", host.preflight.docker_state.docker_root_dir)
     monkeypatch.setattr(gpu_splitting, "_preflight", lambda: host.preflight)

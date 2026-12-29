@@ -94,7 +94,7 @@ from .utils import (
     MAX_REDIRECTS,
     extract_gpu_type,
     generate_huid,
-    gpu_short_matches,
+    gpu_name_matches,
     parse_api_timestamp,
     request_same_origin,
     spend_cap_deadline,
@@ -441,7 +441,8 @@ def _satisfies_spec(executor: ExecutorInfo, spec: Dict[str, Any]) -> bool:
     disk = specs.get("hard_disk") or {}
     disk_kib = disk.get("free") if disk.get("free") is not None else disk.get("total")
     floors = {
-        "min_vram_gb": (gpu_detail.get("capacity") or 0) / _MIB_PER_GB if gpu_detail.get("capacity") else None,
+        # whole GB, as listed: a 24 GB card reports 24,564 MiB
+        "min_vram_gb": math.ceil(gpu_detail["capacity"] / _MIB_PER_GB) if gpu_detail.get("capacity") else None,
         "min_cpus": (specs.get("cpu") or {}).get("count"),
         # the RAM a pod gets: the host total less the reserve GET /executors serves (as the server's rent-by-spec);
         # an older backend sends no pod_reserve, so it counts as 0; never below the server's 1 GiB pod floor
@@ -802,7 +803,8 @@ def _pull_progress(row: Dict[str, Any]) -> Optional[str]:
     match = re.fullmatch(
         r"Pulling docker image .+: ([0-9]+ of [0-9]+ layers done, [0-9]+\.[0-9]+ GB downloaded)", message
     )
-    return match.group(1) if match else None
+    # a layer counts as done once it is unpacked, which on a large image goes on for minutes after the download
+    return match.group(1).replace("done", "unpacked") if match else None
 
 
 def _pod_gpu_count(row: Dict[str, Any]) -> Optional[int]:
@@ -857,7 +859,7 @@ def _get_client_version() -> str:
 
 @dataclass(frozen=True)
 class AlphaQuote:
-    """USD -> alpha quote from ``GET /balance/convert/alpha``.
+    """USD -> alpha quote from ``GET /tao/pay/balance/convert/alpha``.
 
     ``netuid`` is the subnet the alpha transfer goes to. The API sets it, and the
     transfer uses the value from the quote.
@@ -871,7 +873,7 @@ class AlphaQuote:
 
 @dataclass(frozen=True)
 class AlphaSubnet:
-    """One subnet whose alpha Lium accepts as payment (``GET /balance/alpha/subnets``)."""
+    """One subnet whose alpha Lium accepts as payment (``GET /tao/pay/balance/alpha/subnets``)."""
 
     netuid: int
     name: str
@@ -880,7 +882,7 @@ class AlphaSubnet:
 
 @dataclass(frozen=True)
 class AlphaSubnets:
-    """The accepted-subnet set from ``GET /balance/alpha/subnets``.
+    """The accepted-subnet set from ``GET /tao/pay/balance/alpha/subnets``.
 
     ``primary`` is the subnet a quote without a ``netuid`` is made on; the set itself
     follows pool liquidity on the pay API, so it changes without a CLI release.
@@ -1557,9 +1559,9 @@ class Lium:
             restore_path: New or empty subdirectory where the backup is restored.
                 Required when ``backup_id`` is provided.
             wait: When ``True``, block until the pod is RUNNING with an SSH
-                endpoint and return it as a :class:`PodInfo`. The pod is billing
-                from the moment the rent call returns, so a timeout raises a
-                :class:`LiumError` that names the pod id.
+                endpoint and return it as a :class:`PodInfo`. A timeout
+                leaves the pod rented and raises a :class:`LiumError` that
+                names the pod id.
             timeout: Seconds to wait for readiness when ``wait`` is set.
             gpu_count: Rent only this many of the node's GPUs (GPU splitting). ``None``
                 takes every GPU that is free on the node right now (the whole node when
@@ -2793,7 +2795,7 @@ class Lium:
                 A server without the filter ignores the parameter and lists every pod the caller can see.
 
         Returns:
-            List of :class:`PodInfo` objects representing the caller's running pods.
+            List of :class:`PodInfo` objects: the caller's pods, starting and stopped ones too.
         """
         params = {"api_key_id": api_key_id} if api_key_id else None
         data = self._request("GET", "/pods", params=params).json()
@@ -2943,7 +2945,11 @@ class Lium:
         return self.down(pod, feedback=feedback, rating=rating)
 
     def reboot(self, pod: PodInfo, volume_id: Optional[str] = None) -> Dict[str, Any]:
-        """Reboot a pod.
+        """Reboot a pod. This replaces the container and stops its processes.
+        Files in the container's writable layer, including those in /tmp, survive only if
+        the node still has the old container. Otherwise only the pod's volume and /mnt survive.
+        If Docker inside the pod uses an anonymous volume at /var/lib/docker, rebooting
+        deletes that volume and the images and named volumes stored there.
 
         Args:
             pod: Pod to reboot.
@@ -3127,15 +3133,12 @@ class Lium:
         return prefix[0] if len(prefix) == 1 else None
 
     def cluster_template(self) -> Template:
-        """The template every cluster rental must use (``daturaai/lium-cluster``); newest tag wins."""
-        candidates = [t for t in self.templates() if (t.docker_image or "").startswith(self.CLUSTER_IMAGE_PREFIX)]
+        """The official template a cluster rental uses by default (``daturaai/lium-cluster``); newest tag wins."""
+        candidates = [t for t in self.templates() if t.official and t.docker_image == self.CLUSTER_IMAGE_PREFIX]
         if not candidates:
-            raise LiumNotFoundError(f"No template with image {self.CLUSTER_IMAGE_PREFIX} is available")
-
-        def tag_key(t: Template):
-            return tuple(int(p) if p.isdigit() else -1 for p in re.split(r"[.\-]", t.docker_image_tag or "0"))
-
-        return max(candidates, key=tag_key)
+            raise LiumNotFoundError(f"No official template with image {self.CLUSTER_IMAGE_PREFIX} is available")
+        # "0.0.13-cuda13.0" -> [0, 0, 13, 13, 0]
+        return max(candidates, key=lambda t: [int(n) for n in re.findall(r"\d+", t.docker_image_tag or "")])
 
     def up_cluster(
         self,
@@ -3730,10 +3733,7 @@ class Lium:
 
             for machine in available_machines:
                 machine_name = machine.get("name", "")
-                # Both sides go through normalize_gpu_short inside gpu_short_matches: pattern hits
-                # are already upper-case, but a name with no pattern hit keeps its casing ("Ti", "Xp"),
-                # and `--gpu ti` must still find it; a bare "4090" names RTX4090 — the form users type most.
-                if gpu_short_matches(gpu_short, extract_gpu_type(machine_name)):
+                if gpu_name_matches(gpu_short, machine_name):
                     matching_machines.append(machine_name)
 
             # Return comma-separated list of all matches
@@ -3782,12 +3782,10 @@ class Lium:
             # an empty marketplace has no types to show back — "Types on the marketplace:" with
             # nothing after it would read as a typo; the caller's rented-out/no-match message fits
             return None
-        # "known" is decided the way _resolve_machine_name matches — an exact catalog name first
-        # (`ls()` falls back to passing the full machine name, and tab completion offers exactly
-        # those), then every extracted type, fall-through spellings included (`ti`, `xp`) — so a
+        # "known" is decided the way _resolve_machine_name matches, so a
         # spelling the listing resolves is never called a typo; the list shown back is the typed
         # one gpu_short_types keeps (the fall-through words are not something --gpu can usefully take).
-        if gpu_short in names or any(gpu_short_matches(gpu_short, extract_gpu_type(name)) for name in names):
+        if any(gpu_name_matches(gpu_short, name) for name in names):
             return None
         return sorted({t for t in (extract_gpu_type(n) for n in names) if re.fullmatch(r"[A-Z]*\d{2,4}[A-Z]*", t)})
 
@@ -3811,7 +3809,8 @@ class Lium:
         type that covers several catalog names must be given by one of them.
 
         With ``auto_rent`` the server rents the cheapest matching node itself, once one lists at or below
-        ``max_price_per_gpu_hour`` within ``start_after``..``start_before`` (UTC), for ``hours``, with the
+        ``max_price_per_gpu_hour`` within ``start_after``..``start_before`` (UTC), for ``hours`` (default:
+        until the pod is deleted or the balance runs out), with the
         template (ID, HUID or name; default: the server picks one for the node's GPU and driver) and SSH
         keys given (default: the configured keys). A node where your rental failed to start in the last
         24 hours comes last. It needs ``count``, a paid top-up on the account, the personal workspace and,
@@ -3824,7 +3823,7 @@ class Lium:
         if gpu in names:
             machine_name = gpu
         else:
-            matches = [name for name in names if gpu_short_matches(gpu, extract_gpu_type(name))]
+            matches = [name for name in names if gpu_name_matches(gpu, name)]
             if not matches:
                 raise ValueError(f"No GPU type matches '{gpu}'")
             if len(matches) > 1:
@@ -4634,8 +4633,8 @@ class Lium:
                 applied inside the job shell after its login profile, so the
                 given value wins.
             workdir: Directory to ``cd`` into first.
-            job_dir: Where the job files live (default ``/workspace/logs``, the
-                fast local volume, not the encrypted ``/root``).
+            job_dir: Where the job files live (default ``/workspace/logs``;
+                gone with the pod unless that path is on a volume).
             timeout: Seconds allowed for the launcher itself (not the job).
 
         Raises:
@@ -5966,7 +5965,7 @@ class Lium:
         raise LiumError("Failed to add wallet. Wallet not found after 5 attempts.")
 
     def alpha_subnets(self) -> AlphaSubnets:
-        """The subnets whose alpha Lium accepts as payment (``GET /balance/alpha/subnets``).
+        """The subnets whose alpha Lium accepts as payment (``GET /tao/pay/balance/alpha/subnets``).
 
         Hard-fails (no fallback): the pay API answers 503 while it has no accepted set,
         which ``_request`` raises as ``LiumServerError``.
@@ -5988,7 +5987,7 @@ class Lium:
         )
 
     def convert_alpha(self, usd: Any, netuid: Optional[int] = None) -> AlphaQuote:
-        """Quote ``usd`` (USD) -> alpha via ``GET /balance/convert/alpha``.
+        """Quote ``usd`` (USD) -> alpha via ``GET /tao/pay/balance/convert/alpha``.
 
         The response carries the alpha amount to transfer (``converted``) and the
         subnet ``netuid`` the transfer goes to. ``netuid`` picks one of the accepted
@@ -6013,7 +6012,7 @@ class Lium:
         )
 
     def company_wallet(self, app_id: str) -> str:
-        """Resolve the Lium deposit address via ``GET /wallet/company/?app_id=``.
+        """Resolve the Lium deposit address via ``GET /tao/pay/wallet/company/``.
 
         Returns the company ``wallet_hash``, the SS58 address Lium credits deposits
         to. A 404 (app has no wallet) raises ``LiumNotFoundError`` (a ``LiumError``)
@@ -6462,13 +6461,12 @@ class Lium:
         payment_method_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Top up the balance from a saved card, with no browser (``POST /payments/topup``;
-        not released — behind a platform switch the team turns on).
+        """Top up the balance from a saved card, with no browser (``POST /payments/topup``).
 
-        The card must already be saved on the account (a card top-up on the Billing page
-        saves it). The charge is made off-session; the balance is credited by the same
-        Stripe webhook that credits a Checkout top-up, usually within seconds, so
-        :meth:`balance` may lag this call briefly. The key must hold the ``billing``
+        The card is charged ``amount_usd`` plus a 3 % fee. A person saves it first with Add card
+        on the Billing page; a one-time card payment does not save it. The charge
+        is made off-session; the balance is credited by the same Stripe webhook that
+        credits a Checkout top-up, usually within seconds, so :meth:`balance` may lag this call briefly. The key must hold the ``billing``
         scope (or be a browser session); today's ``read`` / ``rent`` / ``manage`` keys are
         refused with :class:`LiumPermissionError`.
 
@@ -6625,11 +6623,9 @@ class Lium:
 
         Nothing is charged by this call: whoever opens ``url`` enters a card (and passes the bank's
         3-D Secure check, if it asks) and the balance is credited by Stripe's webhook once the payment
-        succeeds. This is how an agent with no card of its own asks a person to pay. The card is saved
-        on the account for :meth:`topup_card` only while the platform's card top-up switch is on (not
-        released yet: off on lium.io). The key
-        must hold the ``billing`` scope (or be a browser session); a ``read`` / ``rent`` / ``manage`` key
-        is refused with :class:`LiumPermissionError`.
+        succeeds. This is how an agent with no card of its own asks a person to pay. The card is not
+        saved for :meth:`topup_card`. The key must hold the ``billing`` scope (or be a browser
+        session); a ``read`` / ``rent`` / ``manage`` key is refused with :class:`LiumPermissionError`.
 
         Args:
             amount_usd: At least $10, the platform's top-up minimum.

@@ -373,7 +373,8 @@ def exec_command(
       lium exec 1 -d --log /workspace/train.log --script train.sh
 
     \b
-    The process exits with the remote command's exit code, so
+    The process exits with the remote command's exit code (the highest
+    one with several pods), so
     'lium exec <pod> "cmd" && next-step' behaves the way a caller expects.
     With --detach it exits 0 once the command has been started.
 

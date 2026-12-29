@@ -1,7 +1,7 @@
 # Releasing lium
 
 The version is the git tag. Publishing a GitHub release on a tag `vX.Y.Z` runs `.github/workflows/release.yml`, which
-builds the wheel and the binaries from that tag and uploads them; `publish-pypi.yml` then publishes the tag to PyPI
+builds the wheel, the binaries and `llms-full.txt` (https://lium.io/llms-full.txt) from that tag and uploads them; `publish-pypi.yml` then publishes the tag to PyPI
 if it is on `main`. Nothing in the tree is bumped. Create the release with `--prerelease` so `latest` moves
 only once the assets are up. PR CI skips the live e2e, so `release.yml` runs the full `ci.yml` (pytest and the live
 e2e) on the tag alongside the builds and publishes nothing unless it is green; re-run the failed jobs after a fix. The `lium` CLI and the

@@ -14,8 +14,8 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium balance` - Show the account balance (add `--format json` for machine-readable output)
 - `lium whoami` - Show which API key is in use, where it came from, and the account it belongs to
 - `lium ls [--gpu TYPE] [--count N] [--country CODE] [--min-vram GB] [--max-price USD] [--tier spot|flex|secure] [--format json]` - List available nodes
-- `lium up [NODE_ID]` - Create a pod (NODE_ID is the HUID or UUID from `lium ls`, or its row number; or use filters like `--gpu`, `--count`, `--country`; cap it with `--ttl 6h` or `--budget 12.50`; `--json` prints the ready pod as JSON instead of opening SSH)
-- `lium request <GPU> [-n COUNT] [--auto-rent --max-price USD --hours H [-t TEMPLATE]] [--start-after/--start-before UTC]` - Ask providers for a sold-out GPU type (listed on https://lium.io/machine-requests). With `--auto-rent`, Lium rents the cheapest matching node itself once one lists at or below `--max-price` per GPU-hour inside the window, for `--hours`, with your configured SSH keys and `-t TEMPLATE` (default: a template that fits the node). A node where your rental failed to start in the last 24 hours comes last. You get a mail when it starts. It needs a paid top-up on the account and the personal workspace, and an API key needs the `rent` scope. Needs a newer Lium server
+- `lium up [NODE_ID]` - Create a pod (NODE_ID is the HUID or UUID from `lium ls`, or its row number; or use filters like `--gpu`, `--count`, `--country`; cap it with `--ttl 6h` or `--budget 12.50`; `--json` prints the ready pod as JSON instead of opening SSH, its id in `.pod.id`)
+- `lium request <GPU> [-n COUNT] [--auto-rent --max-price USD [--hours H] [-t TEMPLATE]] [--start-after/--start-before UTC]` - Ask providers for a sold-out GPU type (listed on https://lium.io/machine-requests). With `--auto-rent`, Lium rents the cheapest matching node itself once one lists at or below `--max-price` per GPU-hour inside the window, with your configured SSH keys and `-t TEMPLATE` (default: a template that fits the node). A node where your rental failed to start in the last 24 hours comes last. You get a mail when it starts. With `--hours` the balance must cover the whole run; without it one hour is enough, and the pod runs until you delete it or the balance runs out. It needs a paid top-up on the account and the personal workspace, and an API key needs the `rent` scope. Needs a newer Lium server
 - `lium ps [--sort KEY] [--filter KEY=VALUE] [--key NAME|ID] [--watch N] [--wide] [--format json]` - List active pods; the `#` column is the row number `rm`/`ssh`/`exec`/`scp` accept in the same shell, for 10 minutes, and only while the pod shown on that row is still listed — the rows of the last listing, in the order shown (sorted or filtered). Use the huid in scripts. During an image pull, `ps` and `up` show layers completed and GB downloaded when reported. “Estimate elapsed” means the original estimate has passed. A PENDING pod gets a line under the table with the backend's start estimate and phase, worded as `lium up` words it (`eager-wolf-aa PENDING · est. ready in ~18 s (phase: pulling image)`); its `--format json` row carries the same text as `eta_hint` (`null` when the backend sent neither).
 - `lium spend [--format json]` - Hourly burn, estimated spend per pod, balance and runway
 - `lium record <pod> [--format json]` - What a run ran on (GPU, image, driver/CUDA, interconnect) and what it cost; works after removal with the pod UUID
@@ -38,7 +38,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium templates [SEARCH] [--arch hopper|blackwell] [--format json]` - List Docker templates with the CUDA build and the GPU generations it runs on
 - `lium fund` - Fund account with TAO from your wallet (`--alpha -k <hotkey> -a <USD>` pays with alpha stake instead; add `--netuid <N>` to pay from any subnet Lium accepts, the primary subnet otherwise; `--gamma -a <USD>` mints SN51 gamma from the wallet's TAO, credited 1 gamma = 1 USD)
 - `lium topup create -a <USD> -c <COIN> -n <NETWORK>` - Top up with a stablecoin (`lium topup currencies` lists them)
-- `lium topup card -a <USD> [--card <pm_id>] [--yes]` - Charge a card saved on the account, with no browser; the API key needs the `billing` scope (not released: the platform switch is off). Asks first; `--yes` skips the question and `--json` needs it. Sent once with an idempotency key; a lost answer or a 202 without a payment_intent_id exits 6 ("the charge may have gone through" / "still being confirmed") with the key and the same amount to re-run with, never a bare retry. A 202 with a payment_intent_id is success (exit 0). The same key with a different amount is a new charge. A 3-D Secure step-up (`CARD_AUTHENTICATION_REQUIRED` with a URL) exits 6 with the URL to confirm at, the transaction id and the exact re-run with the same `--idempotency-key`; a new key would open a second payment
+- `lium topup card -a <USD> [--card <pm_id>] [--yes]` - Charge a card saved on the account (**Add card** on the Billing page), with no browser; the API key needs the `billing` scope. The card is charged the amount plus a 3% fee. Asks first; `--yes` skips the question and `--json` needs it. Sent once with an idempotency key; a lost answer or a 202 without a payment_intent_id exits 6 ("the charge may have gone through" / "still being confirmed") with the key and the same amount to re-run with, never a bare retry. A 202 with a payment_intent_id is success (exit 0). The same key with a different amount is a new charge. A 3-D Secure step-up (`CARD_AUTHENTICATION_REQUIRED` with a URL) exits 6 with the URL to confirm at, the transaction id and the exact re-run with the same `--idempotency-key`; a new key would open a second payment
 - `lium transfer <EMAIL|USER_ID> <USD> [--note TEXT] [--yes] [--json]` - Send part of your balance to another account; the API key needs the `billing` scope. Asks first; `--yes` skips the question and `--json` needs it. Fails non-zero with the API's code: `self_transfer`, `insufficient_balance`, `recipient_unavailable` (no account with that e-mail or id, or a deleted or blocked one), or `missing_scope` (exit 6, with how to make a billing key). AMOUNT is rounded to the cent (half up, as the API does) before the question. A lost or unrecorded answer (also Ctrl-C while waiting, or the same key still in progress) exits 6 with `transfer_outcome_unknown` and the key: check transfer history on the Billing page of the account that owns the billing key, and if it is not there contact support with the key; do not run it again, with that key or a new one
 - `lium ssh-keys list|sync` - SSH public keys registered on the account
 
@@ -73,7 +73,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 ### Schedule Commands
 
 - `lium schedules list` - List scheduled terminations
-- `lium schedules rm <POD>` - Cancel scheduled termination
+- `lium schedules rm <INDEX>` - Cancel scheduled termination, by its number in `lium schedules list`
 
 ### Workspace Commands
 
@@ -137,8 +137,8 @@ Full reference with every flag and runnable examples: <https://docs.lium.io/deve
 - `lium theme dark|light` - Set the CLI colour theme (the argument is required; there is no `auto`; the value is stored as `[ui] theme` — `lium config get ui.theme` reads it back)
 - `lium mine` - Set up this host as a provider node (the host must be a full VM or bare metal, not a container: `lium mine` and `lium gpu-splitting` stop with that message inside one)
 - `lium mine --register <TOKEN>` - Same, then add the node to your portal account from what the host reports and wait until it is listed (token from the portal's Add Node page; the account, and what the node reports under, come from the token — no `-k`)
-- `sudo lium gpu-splitting setup [--device /dev/...] [--yes]` - Prepare Docker storage for LIUM GPU splitting. Without `--device`, two or more blank disks of one size are joined into one volume after one question: type `raid0`, or the path of one disk to use only that one. `--yes` alone creates an XFS image file and never formats a disk
-- `lium gpu-splitting check [--device /dev/...]` - Inspect the host and print the GPU-splitting plan
+- `sudo "$(command -v lium)" gpu-splitting setup [--device /dev/...] [--yes]` - Prepare Docker storage for LIUM GPU splitting. Without `--device`, setup offers to join two or more blank disks of one size. Type `raid0` to join them into one volume or the path of one disk to use only that one. `--yes` alone creates an XFS image file on supported kernels and never formats a disk
+- `sudo "$(command -v lium)" gpu-splitting check [--device /dev/...]` - Inspect the host and print the GPU-splitting plan
 - `lium gpu-splitting verify` - Verify Docker storage matches LIUM GPU-splitting requirements
 
 ### Command Examples
@@ -184,6 +184,11 @@ lium mine --register <TOKEN> --wait 0          # add the node, do not wait for t
 # Node behind CGNAT or a port-forwarding VPS: register the VPS address and forwarded port
 lium mine --auto --hotkey <HOTKEY> --ip <VPS_IP> --external-port <FORWARDED_PORT> --internal-port 8080
 
+# Router or firewall that forwards to other port numbers: [host port, outside port] pairs, at least 3
+# (the service port keeps its number: forward outside 8080 to 8080, or set --external-port)
+lium mine --register <TOKEN> --ssh-public-port 50000 \
+  --renting-port-mappings '[[40001,50001],[40002,50002],[40003,50003]]'
+
 # Second node behind the same public IP: forward its own service, SSH and renting ports to it
 # (without these flags it registers at the first node's address; --register refuses that when the two
 # machines' GPUs differ, but cannot tell apart two machines with the same GPU model and count)
@@ -195,7 +200,8 @@ lium mine --auto --renting-port-range 40000-40100
 # and the run says to re-run later), then `lium provider node add` it
 lium mine --auto --hotkey <NEW_HOTKEY>
 
-# Opt-in host setup in the same run (off by default): Docker storage on xfs/pquota in an image file
+# At a terminal, --register asks whether to set up Docker storage with a disk limit for pods, and goes on after 5 min
+# without an answer. To choose up front (no question; --auto skips it too): Docker storage on xfs/pquota in an image file
 # (or --storage /dev/<spare disk> to FORMAT that disk), NTP on and the driver/Docker/containerd packages held
 curl -fsSL https://lium.io/mine.sh | bash -s -- --register <TOKEN> --storage file --host-tuning
 # --storage raid0 ERASES the blank disks of one size and joins them into one volume for Docker's data
@@ -219,9 +225,10 @@ lium provider config opt-in --yes                  # use lium.io's central miner
 lium provider machine estimate --gpu-type "NVIDIA H200 NVL" --gpu-count 8
 lium provider --json status                        # JSON envelope for scripts/agents
 
-# Inspect or configure Docker storage for GPU splitting (Ubuntu/Debian + systemd, run setup as root)
-lium gpu-splitting check                 # step [2/2] names the command it runs; one that hangs is stopped and named
-sudo lium gpu-splitting setup --yes
+# Inspect or configure Docker storage for GPU splitting (Ubuntu/Debian + systemd). `check` and `setup` need root,
+# with the full path: sudo does not search ~/.local/bin or ~/.lium/bin
+sudo "$(command -v lium)" gpu-splitting check   # step [2/2] names the command it runs; one that hangs is stopped and named
+sudo "$(command -v lium)" gpu-splitting setup --yes
 lium gpu-splitting verify
 
 # Create pod with volume
@@ -310,7 +317,7 @@ lium bk rm my-pod
 
 # Manage schedules
 lium schedules list
-lium schedules rm my-pod
+lium schedules rm 1
 
 # Configuration management
 lium config show
@@ -348,7 +355,7 @@ One object per node, sorted as the table is; the names are stable:
 | `whole_host_only`, `whole_host_only_ssh_only` | `true`: the node rents only all its free GPUs (with `--jupyter` / without); `false`: it splits; `null`: the server did not say |
 | `price_per_gpu_hour`, `price_per_hour` | USD per GPU-hour and for the whole node |
 | `country`, `country_code`, `city` | country name, ISO code, city |
-| `vram_gb`, `ram_gb`, `cpu_count` | per-GPU VRAM (GiB), host RAM (GiB), CPU threads |
+| `vram_gb`, `ram_gb`, `cpu_count` | per-GPU VRAM rounded up to a whole GiB as in `--min-vram`, host RAM (GiB), CPU threads |
 | `disk_gb`, `disk_total_gb` | free and total host disk (GiB) |
 | `upload_mbps`, `download_mbps` | the backend's effective speeds: a VerifyX download or an average over the validator's cycles when it has one, else the node's latest speed-test sample |
 | `upload_source`, `download_source` | `measured` (checked or averaged) or `reported` (a single speed-test sample — the table's `~`); `null` with no figure |
@@ -449,7 +456,7 @@ the flag to pass:
 ```bash
 export LIUM_API_KEY=...            # no browser login is attempted without a terminal
 lium init --api-key $KEY           # or save the key once, without a browser
-lium up --gpu H100 -y --no-ssh     # -y: rent without the confirmation prompt
+lium up --gpu H100 -y --json       # -y: rent without the confirmation prompt; the SSH command is in .pod.ssh_command
 lium rm my-pod -y                  # -y on every destructive command; a piped rm without it exits 2 and removes nothing
 lium fund -w default -a 1.5 -y     # values that would be prompted for must be passed as options
 ```
