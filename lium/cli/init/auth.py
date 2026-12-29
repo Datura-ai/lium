@@ -74,7 +74,7 @@ def poll_auth(session_id: str, max_attempts: int = 6, interval: int = 5,
 
 def browser_auth() -> Optional[str]:
     """Open browser for authentication and poll for approval."""
-    deadline = time.monotonic() + 600  # the page's 10 minutes, counted from before /init so the last GET beats expiry
+    deadline = time.monotonic() + 600  # the page's 10 minutes, counted from before /init so the last GET beats expiry; a later approval is lost, accepted
     try:
         browser_url, session_id = init_auth()
     except Exception as e:

@@ -447,6 +447,38 @@ def test_browser_login_leaves_time_for_a_final_get(monkeypatch, init_reply, firs
     assert now == ends_at
 
 
+# Accepted limits of the last seconds: the login is lost or the command ends late, and `lium init` starts a new one.
+@pytest.mark.parametrize("init_reply, approved_at, unavailable_at, trickle_at, ends_at", [
+    (5.25, 602, None, None, 599),  # session created late in /init, approved after the last GET
+    (0, 597, 599, None, 599),  # a single 503 on the last GET
+    (599.6, 601, None, 599.6, 600.88),  # a 1.28 s trickling reply with 0.4 s left
+])
+def test_browser_login_accepted_limits_of_the_last_seconds(
+    monkeypatch, init_reply, approved_at, unavailable_at, trickle_at, ends_at,
+):
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def get(url, timeout):
+        started = now
+        if started == trickle_at:
+            sleep(1.28)  # no timeout stops a reply that keeps arriving
+        body = {"status": "approved", "api_key": "sk_x"} if started >= approved_at else {"status": "pending"}
+        return SimpleNamespace(status_code=503 if started == unavailable_at else 200, json=lambda: body)
+
+    monkeypatch.setattr(init_auth_module, "init_auth", lambda: sleep(init_reply) or ("https://lium.io/cli/approve/x", "session"))
+    monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: True)
+    monkeypatch.setattr(init_auth_module.requests, "get", get)
+    monkeypatch.setattr(init_auth_module.time, "sleep", sleep)
+    monkeypatch.setattr(init_auth_module.time, "monotonic", lambda: now)
+
+    assert init_auth_module.browser_auth() is None
+    assert now == pytest.approx(ends_at)
+
+
 @pytest.mark.parametrize("opened", [True, False])
 def test_browser_login_prints_the_link_only_when_no_browser_opened(monkeypatch, capsys, opened):
     url = "https://lium.io/cli/approve/" + "x" * 43
