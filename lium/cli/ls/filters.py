@@ -1,5 +1,6 @@
 """Client-side node filters for `lium ls` that the API does not offer as query parameters."""
 
+import math
 from dataclasses import dataclass
 from typing import Iterable, List, Optional
 
@@ -46,10 +47,10 @@ def _country_matches(executor: ExecutorInfo, wanted: tuple) -> bool:
 
 
 def vram_gb(executor: ExecutorInfo) -> Optional[int]:
-    """Per-GPU memory in GB as the table and JSON show it (an 81559 MiB H100 is "80")."""
+    """Per-GPU memory rounded up to a whole GB, the server's rule: an 81559 MiB H100 is 80, a 143771 MiB H200 is 141."""
     detail = display._first_gpu_detail(executor.specs)
     capacity = display._intish(detail.get("capacity"))
-    return round(capacity / 1024) if capacity else None
+    return math.ceil(capacity / 1024) if capacity else None
 
 
 def keep(executor: ExecutorInfo, filters: NodeFilters) -> bool:

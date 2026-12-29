@@ -716,6 +716,7 @@ def test_pending_pull_progress_in_ps_and_up(monkeypatch):
     assert client.ps()[0].eta_hint() == "estimate elapsed (phase: pulling image)"
     counts = "3 of 7 layers done, 1.2 GB downloaded"
     row["create_progress"] = {"stage": row["phase"], "message": f"Pulling docker image private:tag: {counts}"}
+    counts = "3 of 7 layers unpacked, 1.2 GB downloaded"
     pod = client.ps()[0]
     lines = pending_eta_lines([pod])
     WaitReadyAction()._progress(lines.append)(pod, "PENDING", 30)

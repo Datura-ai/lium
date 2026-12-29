@@ -44,6 +44,15 @@ def test_plain_ls_has_one_row_per_type_and_up_rents_its_cheapest_node(monkeypatc
     assert [(row[0], row[1], row[3], row[4]) for row in rows] == [("1", "H200", "3", "2.00"), ("3", "H100", "1", "2.50")]
 
 
+def test_h200_vram_matches_the_filter_in_table_and_json(monkeypatch):
+    args = ("--gpu", "H200", "--min-vram", "141")  # the H200 reports 143771 MiB
+    table = _ls(monkeypatch, *args)
+    rows = json.loads(_ls(monkeypatch, *args, "--format", "json").stdout)
+
+    assert any("×H200" in line and "141" in line.split() for line in table.output.splitlines())
+    assert rows[0]["vram_gb"] == 141
+
+
 @pytest.mark.parametrize("args", [(), ("--sort", "price_gpu"), ("--limit", "9"), ("--format", "json")])
 def test_every_listing_gives_a_node_the_same_number(monkeypatch, args):
     # `ls`, then `ls --format json` in another shell, then `up 3`: still the H100 the first table showed

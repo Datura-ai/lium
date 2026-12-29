@@ -25,7 +25,7 @@ from .client import Lium
 from .exceptions import LiumError, RemoteExecutionError
 from .models import ExecutorInfo
 from .result_codec import ResultEncodingError
-from .utils import gpu_short_matches
+from .utils import gpu_name_matches
 
 # How long the pod may outlive the call before the server removes it on its own.
 # It covers the boot wait, the result download and a caller that dies mid-call.
@@ -83,8 +83,8 @@ def _select_executor(executors: List[ExecutorInfo], spec: str) -> ExecutorInfo:
     ``2xA100`` here, never an ``8xA100``. The price compared and shown is that rental's
     (:func:`_rent_price`), not the whole host's.
 
-    The type is matched the way ``lium ls --gpu`` matches it (:func:`gpu_short_matches` on the
-    node's extracted ``gpu_type``): whole, never as a substring of the machine name — ``"A100"``
+    The type is matched the way ``lium ls --gpu`` matches it (:func:`gpu_name_matches` on the
+    machine name): whole words, never as a substring of the machine name — ``"A100"``
     names an A100 and not an RTX A1000, ``"H100"`` takes an ``H100 NVL`` and an ``H100 80GB``
     alike, a bare ``"4090"`` names the RTX 4090. A bare number that names several types
     (``"100"``: A100 and H100, as ``lium ls --gpu 100`` lists both) picks the cheapest across them.
@@ -94,11 +94,11 @@ def _select_executor(executors: List[ExecutorInfo], spec: str) -> ExecutorInfo:
     """
     count, gpu = _parse_machine(spec)
     offered = [e for e in executors if _rentable(e) > 0]   # a fully rented split host has nothing to rent
-    matches = [e for e in offered if _rentable(e) == count and gpu_short_matches(gpu, e.gpu_type)]
+    matches = [e for e in offered if _rentable(e) == count and gpu_name_matches(gpu, e.machine_name)]
     if not matches:
         same_type = sorted(
             {f"{_rentable(e)}x{e.gpu_type} ${_rent_price(e):.2f}/h"
-             for e in offered if gpu_short_matches(gpu, e.gpu_type)}
+             for e in offered if gpu_name_matches(gpu, e.machine_name)}
         )
         if same_type:
             hint = f" Available: {', '.join(same_type)}."

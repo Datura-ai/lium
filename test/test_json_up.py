@@ -272,6 +272,8 @@ def test_up_json_failure_after_the_rent_names_the_billing_pod_in_data(monkeypatc
     assert envelope["error"]["exit_code"] == exit_code
     assert envelope["data"]["pod_id"] == "pod-1"
     assert envelope["data"]["pod_name"] == "train"
+    if code == "pod_not_ready":
+        assert "'lium ps train'" in envelope["error"]["hint"] and "Do not run 'lium up' again" in envelope["error"]["hint"]
     # The console redirect is undone on the failure path too, not only on a clean return.
     assert ui.console.stderr is False
 
@@ -442,6 +444,15 @@ def test_up_json_image_refusal_names_the_image_not_the_node(monkeypatch, with_vo
         assert message.endswith(" The volume my-data was created and is kept.")
         expected.update(volume_id="vol-1", volume_huid="calm-lake-01")
     assert envelope["data"] == expected
+
+
+def test_up_json_image_that_needs_a_newer_driver_does_not_rule_out_other_nodes(monkeypatch):
+    rent_error = LiumError("API error 400: Image vllm/vllm-openai:v0.36.0 needs a driver with CUDA 13.2 or newer. "
+                           "Rent a node with a newer driver", code="image_needs_newer_driver")
+    result, _ = _run_up(monkeypatch, [], rent_error=rent_error)
+
+    message = json.loads(result.stderr.strip().splitlines()[-1])["error"]["message"]
+    assert message.endswith("Rent a node with a newer driver. No pod was created.")
 
 
 def test_up_json_gpu_dry_run_image_refusal_names_the_image_not_gpu_supply(monkeypatch):

@@ -143,11 +143,12 @@ def _is_image_refusal(exc: LiumError) -> bool:
 
 def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None = None) -> CliFailure:
     """The rent pre-flight checks the image against its registry before any node is used, so no pod
-    exists and every other node refuses the same image: name the image, not the node or GPU supply."""
+    exists. Every other node refuses the same image too, except one with a newer driver: name the image,
+    not the node or GPU supply."""
+    other_nodes = "." if exc.code == "image_needs_newer_driver" else ", and renting another node will not help."
     return CliFailure(
         exc.code,
-        f"The image was refused before any node was used: {exc}. No pod was created, "
-        f"and renting another node will not help.{kept}",
+        f"The image was refused before any node was used: {exc}. No pod was created{other_nodes}{kept}",
         EXIT_API_ERROR,
         data={**(_api_error_data(exc) or {}), **(created_volume or {})} or None,
         hint=exc.hint,
@@ -230,8 +231,8 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
 )
 @click.option(
     "--json", "json_output", is_flag=True,
-    help="Print the ready pod as machine-readable JSON on stdout (implies --no-ssh); progress goes to stderr, "
-         "a failure is the JSON error envelope on stderr",
+    help="Print the ready pod as machine-readable JSON on stdout (implies --no-ssh), its id in .pod.id; progress goes to stderr, "
+         "a failure is the JSON error envelope, the last line of stderr (2>err; tail -n 1 err | jq .error.code)",
 )
 @handle_errors
 @narrate_on_stderr_under_json
@@ -936,11 +937,13 @@ def up_command(
         )
         raise CliFailure(
             "pod_not_ready",
-            f"Pod {pod_name} (id: {pod_id}) is still starting after {wait_timeout}s and is billing{backend}."
-            f"{_termination_note(termination_time, termination_scheduled, pod_name)}{budget_not_scheduled} "
-            f"Wait with 'lium ps', or remove it with 'lium rm {pod_name}'.",
+            f"Pod {pod_name} (id: {pod_id}) is still starting after {wait_timeout}s{backend}. "
+            "The node's default image bills from RUNNING, any other image from the rent."
+            f"{_termination_note(termination_time, termination_scheduled, pod_name)}{budget_not_scheduled}",
             EXIT_GENERAL_ERROR,
             data=billing_pod,
+            hint=f"Do not run 'lium up' again: the pod exists. 'lium ps {pod_name}' shows when it is RUNNING; "
+                 f"'lium rm {pod_name}' removes it.",
         )
 
     pod = result.data["pod"]
