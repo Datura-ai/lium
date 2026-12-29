@@ -23,8 +23,14 @@ from lium.cli.utils import (
 )
 from lium.cli.workspaces.context import lium_command, show_workspace
 from lium.sdk import Lium, LiumError, LiumMoveInterruptedError, LiumRentOutcomeUnknownError
-from lium.sdk.client import MOVE_APPROVAL_HINT, MOVE_CHANGED_HINTS, _reword_move_refusal
+from lium.sdk.client import MOVE_APPROVAL_HINT, _reword_move_refusal
 from lium.sdk.utils import generate_huid
+
+
+def _no_answer(exc: requests.RequestException) -> CliFailure:
+    """A look before the move got no answer. The default hint, "retry", would skip a new preview."""
+    return CliFailure("api_timeout", f"The API did not answer ({type(exc).__name__}). Nothing was moved",
+                      EXIT_API_ERROR, hint=MOVE_APPROVAL_HINT)
 
 
 @click.command("move")
@@ -80,6 +86,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     except LiumError as e:
         _reword_move_refusal(e)
         raise
+    except requests.RequestException as e:
+        raise _no_answer(e) from e
     pod = one_pod(target, pods, "move", literal=True)
     # without a question only the ID will do: once a pod is gone, its row number, name or HUID can match another pod
     if yes and target.replace("-", "").lower() != pod.id.replace("-", "").lower():
@@ -87,7 +95,10 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             "invalid_arguments", f"With --yes, lium move takes only a full pod ID, not '{target}'. Nothing was moved.",
             EXIT_CONFIGURATION_ERROR, hint="'lium ps --json' shows the ID. Without --yes the question names the pod",
         )
-    options = lium.move_targets(pod)
+    try:
+        options = lium.move_targets(pod)
+    except requests.RequestException as e:
+        raise _no_answer(e) from e
     machine = lium.pick_move_target(options["targets"], node)
     backup = options["backup_completed_at"]
 
@@ -190,9 +201,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
                 pod.id, new_id, executor_id=machine["executor_id"], request_id=request_id,
             )
         elif isinstance(exc, requests.RequestException):
-            # move()'s look before it sends the move got no answer; the default hint, "retry", would skip a new preview
-            raise CliFailure("api_timeout", f"The API did not answer ({type(exc).__name__}). Nothing was moved",
-                             EXIT_API_ERROR, hint=MOVE_CHANGED_HINTS["price_changed"]) from exc
+            raise _no_answer(exc) from exc  # move()'s look before it sends the move
         else:
             raise
         data = {"id": error.pod_id, "request_id": error.request_id} if error.pod_id else None

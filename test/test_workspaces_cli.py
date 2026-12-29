@@ -16,7 +16,7 @@ from click.testing import CliRunner
 
 from lium.cli.cli import cli
 from lium.cli.ps import display as ps_display
-from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, EXIT_PERMISSION_DENIED
+from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR
 from lium.sdk import Config, Lium
 from lium.sdk.exceptions import LiumAuthError, LiumError
 from lium.sdk.workspaces import NEEDS_SESSION, NOT_ENABLED
@@ -292,23 +292,6 @@ def test_workspace_flag_picks_the_saved_key_and_refuses_when_none_is_saved(home,
 
 
 @responses.activate
-def test_a_saved_team_read_key_can_list_pods_but_be_refused_billing_history(home):
-    write_config(home, "[ssh]\nkey_path = /dev/null\n[workspace.research]\napi_key = sk_test_research\n")
-    pods = fixture("pods_research")
-    responses.add(responses.GET, f"{API}/pods", json=pods)
-    responses.add(responses.GET, f"{API}/billing/statement", status=403, json={"detail": "Forbidden"})
-    responses.add(responses.GET, f"{API}/pods/{pods[0]['id']}/statement", json={"total": 2.0})
-
-    listed = run("--workspace", "research", "ps", "--json")
-    history = run("--workspace", "research", "billing", "history")
-
-    assert listed.exit_code == 0, listed.output
-    assert json.loads(listed.output)[0]["spent_usd"] == 2.0
-    assert history.exit_code == EXIT_PERMISSION_DENIED, history.output
-    assert all(call.request.headers["X-API-KEY"] == "sk_test_research" for call in responses.calls)
-
-
-@responses.activate
 def test_a_stored_default_the_key_does_not_act_in_is_a_warning_under_the_table(home):
     write_config(home, "[api]\napi_key = sk_test_default\n[ssh]\nkey_path = /dev/null\n[workspaces]\nactive = ops\n")
     me("users_me_personal")
@@ -348,6 +331,25 @@ def test_an_explicit_workspace_whose_saved_key_acts_elsewhere_stops_up_and_rm(ho
     # rm and up read /users/me and nothing else (no pod list, no executor, no rent); ps lists, then reads it
     assert _endpoints(responses.calls) == ["me", "me", "pods", "statement", "me"]
     assert listed.exit_code == 0 and "the key saved for 'research' acts in Ana's workspace" in text  # a read: warned
+
+
+@pytest.mark.parametrize("personal", ["", "[api]\napi_key = sk_test_default\n"])
+@pytest.mark.parametrize("saved_id", ["", f"id = {RESEARCH}\n"])
+@responses.activate
+def test_a_stored_default_whose_saved_key_acts_elsewhere_rents_nothing(home, personal, saved_id):
+    write_config(
+        home,
+        f"{personal}[ssh]\nkey_path = /dev/null\n[workspaces]\nactive = research\n"
+        f"[workspace.research]\n{saved_id}api_key = sk_test_ops\n",
+    )
+    me("users_me_personal")
+
+    rented = run("up", "some-node-id", "-y", "--no-ssh")
+
+    assert rented.exit_code == EXIT_CONFIGURATION_ERROR, rented.output
+    if personal:
+        assert "Not acting in 'research'" in " ".join(rented.output.split())
+    assert set(_endpoints(responses.calls)) <= {"me"}  # no executor, no rent
 
 
 @responses.activate

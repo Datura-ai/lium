@@ -53,7 +53,8 @@ def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) ->
     says so. With ``acting=True`` (``up`` / ``rm`` / ``move``: a rental or a removal follows) and an explicit
     ``--workspace`` / LIUM_WORKSPACE, both cases are refusals instead (exit 2): a key that acts elsewhere,
     and a key whose workspace could not be read — nothing is rented or removed in a workspace the user
-    did not name, and nothing is rented or removed unverified.
+    did not name, and nothing is rented or removed unverified. The key saved for the stored default is refused
+    too when it acts elsewhere.
     """
     try:
         workspace = lium.workspaces.current()
@@ -80,7 +81,7 @@ def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) ->
         f"{which_key} acts in {workspace.name}, not in '{requested}'; "
         f"run `lium keys create <name> --workspace {requested} --save` to get one that does"
     )
-    if acting and lium.config.workspace_explicit:
+    if acting and (lium.config.workspace_explicit or "[workspace." in lium.config.api_key_source):
         # handle_errors escapes the message once before rendering
         raise CliFailure("workspace_mismatch", f"Not acting in '{requested}': {mismatch}", EXIT_CONFIGURATION_ERROR)
     (ui.notice_warning if on_stderr else ui.warning)(f"{context_line(workspace)} — {escape(mismatch)}")

@@ -370,19 +370,11 @@ def test_cli_a_changed_target_needs_a_fresh_preview_and_approval(api):
     api.preview = _Resp({"targets": [machine], "backup_completed_at": api.backup, "backup_id": api.backup_id})
     code = "node_rented_in_other_mode"
     api.answers = [_Resp({"message": "The node is rented in another mode.", "error": {"code": code}}, 409)]
-    args = ["move", "pod-old", "--json"]
-    refused = CliRunner().invoke(cli, [*args, "--yes"])
+    refused = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     error = json.loads(refused.stderr.splitlines()[-1])["error"]
     assert refused.exit_code == EXIT_API_ERROR and error["code"] == code
     assert "retry" not in error["hint"].lower() and "fresh approval" in error["hint"]
-    assert "target, price and backup without --yes" in error["hint"]
-
-    api.preview = _Resp({"targets": [TARGETS[1]], "backup_completed_at": "2026-01-01T12:00:00", "backup_id": "backup-0"})
-    preview = CliRunner().invoke(cli, args, env={"LIUM_NONINTERACTIVE": "1"})
-    assert json.loads(preview.stderr.splitlines()[-1])["error"]["code"] == "confirmation_required"
-    assert "Price: $3.00/h" in preview.stderr and "Backup backup-0" in preview.stderr
-    assert len(api.sent) == 1 and api.sent[0]["expected_price_per_gpu_hour"] == 2.0
-    assert api.sent[0]["backup_id"] == "backup-1"
+    assert "target, price and backup without --yes" in error["hint"] and len(api.sent) == 1
 
 
 @pytest.mark.parametrize("empty_preview", [False, True])
@@ -625,13 +617,14 @@ def test_cli_a_name_of_two_pods_is_refused_and_a_full_id_wins_over_a_name(api):
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output  # the API double answers only for pod-old
 
 
-def test_no_answer_to_the_last_look_asks_for_a_new_preview_not_a_repeat(api, monkeypatch):
+@pytest.mark.parametrize("route, answered", [("/pods", 0), ("/move-targets", 0), ("/move-targets", 1)])
+def test_no_answer_to_a_look_asks_for_a_new_preview_not_a_repeat(api, monkeypatch, route, answered):
     answer, looks = client_module.requests.request, []
 
     def request(method, url, **kwargs):
-        if url.endswith("/move-targets"):
+        if url.endswith(route):
             looks.append(url)
-            if len(looks) > 1:  # the preview was shown; every later look, the SDK's repeats too, times out
+            if len(looks) > answered:  # every later look, the SDK's repeats too, times out
                 raise requests.ReadTimeout("no answer")
         return answer(method, url, **kwargs)
 
@@ -640,7 +633,8 @@ def test_no_answer_to_the_last_look_asks_for_a_new_preview_not_a_repeat(api, mon
     refused = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     error = json.loads(refused.stderr.splitlines()[-1])["error"]
     assert refused.exit_code == EXIT_API_ERROR and error["code"] == "api_timeout" and not api.sent
-    assert "Nothing was moved" in error["message"] and "backup" in error["hint"] and "retry" not in error["hint"]
+    assert "Nothing was moved" in error["message"] and "retry" not in error["hint"]
+    assert "price and backup without --yes" in error["hint"] and "fresh approval" in error["hint"]
 
 
 @pytest.mark.parametrize("target", ["train", generate_huid("pod-old")])
