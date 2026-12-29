@@ -690,7 +690,10 @@ def up_command(
             ui.dim(f"Intro price on {executor.huid}: {price_words}.")
 
     if not no_backup:
-        ui.dim("Backups on: Lium backs up this pod's data automatically. Turn off with --no-backup.")
+        ui.dim(
+            "Backups on: Lium backs up the pod's volume automatically (/root on most templates). "
+            "Files outside it are not backed up. Turn off with --no-backup."
+        )
 
     if not yes:
         confirm_msg = (
