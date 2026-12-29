@@ -19,6 +19,7 @@ MIN_TARGET_BYTES = 100 * 1024**3
 # validator preflight, the GPU's default rental image: 25 GiB with their volumes on 29 Dec 2026). A 150 GB disk, the
 # least the docs name, passes. On 7 Oct 2026 a 100 GB disk passed every earlier check and failed only at step 6.
 NODE_FREE_DISK_GIB = 100
+# this decides in `lium mine`; check_free_disk_for_node in lium-io's setup script reserves 40, but only advises
 NODE_IMAGES_GIB = 30
 # the validator pays no idle incentive to a node whose total disk is under this many times its total GPU VRAM
 MIN_DISK_TO_VRAM_RATE = 1.5

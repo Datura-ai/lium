@@ -403,6 +403,16 @@ def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(mo
     assert len(asked) == lookups
 
 
+def test_a_name_lookup_that_hangs_does_not_stop_the_install_at_the_early_port_check(monkeypatch) -> None:
+    lookup, answered = threading.Event(), []
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: ("-P INPUT ACCEPT\n", ""))
+    monkeypatch.setattr(mine, "_EARLY_PORT_CHECK_SECS", 0.2)
+    monkeypatch.setattr(reg, "port_reachable", lambda *a: lookup.wait(9) or answered.append(1))
+    mine._warn_closed_ports(None, "203.0.113.7", {18080: 18080, 12200: 12200})
+    assert not answered   # both ports together: back before the first lookup ends
+    lookup.set()
+
+
 def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_is_open(monkeypatch, tmp_path) -> None:
     """Owners read "port 8080 can't be reached" only after the whole install, as the portal's refusal of the node."""
     target, _ = _stub_host(monkeypatch, tmp_path)

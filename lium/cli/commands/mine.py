@@ -232,30 +232,6 @@ def _has_blackwell_gpu() -> bool:
                for card in _PCI_DEVICES.glob("*"))
 
 
-_MIN_OPEN_DRIVER = "580.178.04"   # the validators' minimum
-
-
-def _check_open_driver_version(closed: str) -> None:
-    """The setup script compared the closed package with the minimum; apt can offer the open one older, or not at all."""
-    def offered(package: str) -> str:
-        out, _ = _run(f"LC_ALL=C apt-cache policy {package}", check=False, timeout=_QUICK_CHECK_SECS)
-        found = re.search(r"Candidate: (\d+(?:\.\d+)+)", out)
-        return found[1] if found else ""
-
-    found = offered(f"{closed}-open")
-    if found:
-        too_old = [int(n) for n in found.split(".")] < [int(n) for n in _MIN_OPEN_DRIVER.split(".")]
-    else:
-        too_old = bool(offered(closed))   # neither: apt has no package lists yet, so it can't tell
-    if too_old:
-        raise Exception(
-            f"This GPU needs the driver package {closed}-open in version {_MIN_OPEN_DRIVER} or newer, "
-            f"and apt offers {found or 'none'} on this machine.\n"
-            f"Run `sudo apt-get update && apt-cache policy {closed}-open`. "
-            f"When its Candidate is {_MIN_OPEN_DRIVER} or newer, run the same command again."
-        )
-
-
 def _check_gpu_driver(compute_dir: Path) -> None:
     """Right after the clone, before Docker is installed: without a working NVIDIA driver no later step can pass.
     Stops with the setup script's own fix, which picks the driver package for this GPU and this Ubuntu."""
@@ -278,11 +254,8 @@ def _check_gpu_driver(compute_dir: Path) -> None:
         problem = str(exc)
     # its last line sends the owner to the script's own --check; here the same command goes on
     fix = re.sub(r"\n +After the reboot:.*", "", _setup_advice(compute_dir, "check_nvidia_driver"))
-    if _has_blackwell_gpu():   # runs only the open module; the script names the closed one when lspci can't tell it the card
-        closed = re.search(r"nvidia-driver-\d+-server(?!-open)", fix)
-        if closed:
-            _check_open_driver_version(closed[0])
-        fix = re.sub(r"(nvidia-driver-\d+-server)(?!-open)", r"\1-open", fix)
+    if "(apt's " in fix:   # apt has no new enough package, or only an old list of them
+        fix += "\n         Or try `sudo apt-get update` first and run the same command again."
     if fix:
         fix = f"If a rental is running, wait until it ends.\n{fix}"
     raise Exception(f"{fix or problem}\nAfter the reboot run the same command again.")
@@ -388,7 +361,10 @@ def _setup_advice(compute_dir: Path, *names: str) -> str:
     script = compute_dir / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
     if not script.exists():
         return ""
-    checks = f". {shlex.quote(str(script))}; " + "; ".join(f"{name} || true" for name in names)
+    # Blackwell runs only the open module, and without a driver the script can't always tell the card: name the package
+    # before the script asks apt for its version
+    package = "nvidia_driver_package() { echo nvidia-driver-580-server-open; }; " if _has_blackwell_gpu() else ""
+    checks = f". {shlex.quote(str(script))}; {package}" + "; ".join(f"{name} || true" for name in names)
     cmd = ["env", "SYSBOX_SETUP_LIB=1", "bash", "-c", checks]
     try:
         out, _ = _run(cmd, check=False, timeout=_QUICK_CHECK_SECS)
@@ -990,6 +966,9 @@ def _host_ports_from_answers(answers: dict) -> dict[str, int]:
     return ports
 
 
+_EARLY_PORT_CHECK_SECS = 30   # all ports together, name lookup included
+
+
 def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
     """Before any download: listen on the node's ports ({port on this host: port outside}) and have the portal dial
     them, so a missing port forward shows in the first minute, not when the node is added. The install goes on."""
@@ -1003,6 +982,7 @@ def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
     if ip == "Unable to determine":   # step 7 asks again
         return
     closed = []
+    deadline = time.monotonic() + _EARLY_PORT_CHECK_SECS
     for inside, outside in ports.items():
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -1013,7 +993,7 @@ def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
                 if exc.errno != errno.EADDRINUSE:   # in use: the node of an earlier run answers there
                     continue
             try:
-                if reg.port_reachable(http, ip, outside) is False:
+                if _answer_by(deadline, lambda: reg.port_reachable(http, ip, outside)) is False:
                     closed.append(outside)
             except reg.ProviderError:
                 break

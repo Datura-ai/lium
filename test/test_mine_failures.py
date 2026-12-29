@@ -168,6 +168,8 @@ SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker
     ("io.containerd.snapshotter.v1", 46, 105, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
     ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False, False),  # 46 GiB at the plugin's root, 190 on its snapshots disk
     ("overlay2", 46, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
+    ("overlay2", 46, 135, False, SERVICE_SOCKET, False, False),                      # images to pull: 130 GiB are enough
+    ("overlay2", 46, 105, True, SERVICE_SOCKET, False, False),                       # images there: 100 GiB are enough
     ("io.containerd.snapshotter.v1", 46, 190, False, OWN_SOCKET, True, True),        # Docker's own containerd: a folder only root may open
     ("io.containerd.snapshotter.v1", 190, 20, False, OWN_SOCKET, True, False),       # no room for the downloaded layers
     ("io.containerd.snapshotter.v1", 190, 0, False, SERVICE_SOCKET, True, False),    # 40 GiB for them, Docker's own directory is full
@@ -296,32 +298,33 @@ def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(mon
                               "After the reboot run the same command again.")
 
 
-@pytest.mark.parametrize("pci_id, named, open_version, told", [
-    ("0x2901", "nvidia-driver-580-server", "580.190.01", "install -y nvidia-driver-580-server-open && sudo reboot"),   # B200
-    ("0x2901", "nvidia-driver-580-server-open", "580.190.01", "install -y nvidia-driver-580-server-open && sudo reboot"),
-    ("0x2330", "nvidia-driver-580-server", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # H100
-    # the validators want 580.178.04: the script saw 580.190.01 of the closed package, not what apt has of the open one
-    ("0x2901", "nvidia-driver-580-server", "580.126.09", "580.178.04 or newer, and apt offers 580.126.09"),
-    ("0x2901", "nvidia-driver-580-server", "", "580.178.04 or newer, and apt offers none"),
-    ("0x2901", "nvidia-driver-580-server", "580.178.04", "install -y nvidia-driver-580-server-open && sudo reboot"),
+@pytest.mark.parametrize("pci_id, closed, opened, told", [
+    ("0x2901", "580.126.09", "580.190.01", "install -y nvidia-driver-580-server-open && sudo reboot"),   # B200
+    ("0x2901", "580.190.01", "580.126.09", "from your vendor (apt's nvidia-driver-580-server-open is 580.126.09 here)"),
+    ("0x2330", "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # H100
 ])
-def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(monkeypatch, tmp_path, pci_id, named, open_version, told):
-    def policy(cmd, **kw):
-        version = open_version if cmd.endswith("-open") else "580.190.01"
-        return (f"  Candidate: {version}-0ubuntu0.24.04.1\n" if version else ""), ""
-
+def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(monkeypatch, tmp_path, pci_id, closed, opened, told):
     card = tmp_path / "pci" / "0000:01:00.0"
     card.mkdir(parents=True)
     (card / "vendor").write_text("0x10de\n")
     (card / "device").write_text(f"{pci_id}\n")
+    script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
+    script.parent.mkdir(parents=True)
+    # as in lium-io: the package first, then what apt has of it; without lspci the script picks the closed one
+    script.write_text(
+        "nvidia_driver_package() { echo nvidia-driver-580-server; }\n"
+        "check_nvidia_driver() {\n  local pkg version; pkg=$(nvidia_driver_package)\n"
+        f"  case $pkg in *-open) version={opened} ;; *) version={closed} ;; esac\n"
+        "  echo '  FIX  no driver'\n"
+        "  if [ $version = 580.190.01 ]; then echo \"         sudo apt-get install -y $pkg && sudo reboot\"\n"
+        "  else echo \"         Install it from your vendor (apt's $pkg is $version here)\"; fi\n}\n"
+    )
     monkeypatch.setattr(mine, "_PCI_DEVICES", card.parent)
     monkeypatch.setattr(mine, "_exists", lambda cmd: False)
-    monkeypatch.setattr(mine, "_run", policy)
-    monkeypatch.setattr(mine, "_setup_advice", lambda *a: f"  FIX  no driver\n         sudo apt-get install -y {named} && sudo reboot")
     with pytest.raises(Exception) as err:
         mine._check_gpu_driver(tmp_path)
     assert told in str(err.value)
-    assert ("sudo reboot" in str(err.value)) is ("sudo reboot" in told)
+    assert ("sudo apt-get update" in str(err.value)) is ("vendor" in told)
 
 
 @pytest.mark.parametrize("kernel, sign", [
