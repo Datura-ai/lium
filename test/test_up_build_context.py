@@ -91,6 +91,7 @@ def test_pack_prefers_the_dockerfiles_own_ignore_file(tmp_path):
 @pytest.mark.parametrize("nested", ["app", "app\nnotes"])
 def test_pack_leaves_out_credential_files_by_default_unless_re_included(tmp_path, nested):
     defaults = [".env", f"{nested}/.env.local", ".git/HEAD", f"{nested}/.ssh/config", ".aws/credentials", "tls.pem",
+                ".lium/config.ini", f"{nested}/.lium/provider-portal-token.json",
                 f"{nested}/tls.key", "id_ed25519", f"{nested}/id_rsa", ".netrc", f"{nested}/.npmrc",
                 f"{nested}/.env.example.bak", ".env.example\n", f"{nested}/.env.template\n"]
     kept = [".env.example", f"{nested}/.env.example", f"{nested}/main.py", "id_map.json", f"{nested}/id_map.json",
