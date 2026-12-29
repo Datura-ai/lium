@@ -156,9 +156,9 @@ class RequestAuthUrlAction:
         browser_url, session_id = init_auth()
 
         ui.info("Open this URL to authenticate:")
-        ui.print(f"\n  {browser_url}\n")
+        ui.print(f"\n  {browser_url}\n", soft_wrap=True)
         ui.info(f"Then complete authentication with:")
-        ui.print(f"\n  lium init --session {session_id}\n")
+        ui.print(f"\n  lium init --session {session_id}\n", soft_wrap=True)
 
         return ActionResult(ok=True, data={"session_id": session_id})
 
@@ -183,7 +183,7 @@ class VerifySessionAction:
         api_key = poll_auth(self.session_id, max_attempts=12, interval=5)
 
         if not api_key:
-            return ActionResult(ok=False, data={}, error="Authentication not approved yet. Make sure you opened the URL and approved access.")
+            return ActionResult(ok=False, data={}, error="This login is not approved, or it has expired. Approve it in the browser and run this command again, or start a new one: lium init --force --no-browser")
 
         config.set('api.api_key', api_key)
         ui.success("API key saved")

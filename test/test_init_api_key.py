@@ -391,30 +391,32 @@ def test_browser_login_approved_after_nine_minutes_returns_the_key(monkeypatch):
 
 
 @pytest.mark.parametrize("opened", [True, False])
-def test_browser_login_prints_the_link_only_when_no_browser_opened(monkeypatch, capsys, opened):
+def test_browser_login_prints_the_link_before_it_opens_the_browser(monkeypatch, capsys, opened):
     url = "https://lium.io/cli/approve/" + "x" * 43
     monkeypatch.setattr(init_auth_module.ui.console, "_width", 64)
     monkeypatch.setattr(init_auth_module, "init_auth", lambda: (url, "session"))
-    monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: opened)
+    printed = []
+    monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: printed.append(capsys.readouterr().out) or opened)
     monkeypatch.setattr(init_auth_module, "poll_auth", lambda *a, **k: "sk_x")
 
     assert init_auth_module.browser_auth() == "sk_x"
-    output = capsys.readouterr().out
-    assert ("/cli/approve/" in output) is not opened
-    assert (url in output) is not opened  # printed unbroken on a narrow terminal
-    assert ("lium init --force --no-browser" in output) is opened
+    assert url in printed[0]  # unbroken on a narrow terminal
+    assert "Press Ctrl-C to stop" in printed[0]
 
 
 @pytest.mark.parametrize("saved", [None, "sk_good"])
-def test_the_command_in_the_browser_hint_prints_a_link(monkeypatch, home, api, ssh_setup_ok, saved):
+def test_force_no_browser_prints_the_link_and_the_next_command_unbroken(monkeypatch, home, api, ssh_setup_ok, saved):
     if saved:
         home.set("api.api_key", saved)
-    monkeypatch.setattr(init_actions, "init_auth", lambda: ("https://lium.io/cli/approve/next", "next"))
+    session = "x" * 43
+    monkeypatch.setattr(init_actions.ui.console, "_width", 64)
+    monkeypatch.setattr(init_actions, "init_auth", lambda: (f"https://lium.io/cli/approve/{session}", session))
 
     result = CliRunner().invoke(cli, ["init", "--force", "--no-browser"])
 
     assert result.exit_code == 0, result.output
-    assert "https://lium.io/cli/approve/next" in result.output
+    assert f"https://lium.io/cli/approve/{session}" in result.output
+    assert f"lium init --session {session}" in result.output
     assert home.get("api.api_key") == saved
 
 
