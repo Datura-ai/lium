@@ -91,7 +91,7 @@ def test_a_failed_step_names_the_download_hosts_the_machine_cannot_reach(monkeyp
     import requests
 
     def head(url, timeout):
-        if "docker.io" in url:
+        if url in ("https://registry-1.docker.io", "https://auth.docker.io"):
             raise requests.ConnectTimeout()
 
     monkeypatch.setattr(requests, "head", head)
