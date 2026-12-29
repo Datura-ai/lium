@@ -209,5 +209,5 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             raise _no_answer(exc) from exc  # move()'s look before it sends the move
         else:
             raise
-        data = {"id": error.pod_id, "request_id": error.request_id} if error.pod_id else None
+        data = {k: v for k, v in (("id", error.pod_id), ("request_id", error.request_id)) if v} or None
         raise CliFailure(error.code, str(error), EXIT_API_ERROR, data=data, hint=error.hint) from exc

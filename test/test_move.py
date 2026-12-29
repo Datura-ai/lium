@@ -48,6 +48,13 @@ class _Resp:
         return self._body
 
 
+class _InterruptedResp(_Resp):
+    """Ctrl-C after the headers arrived, before the body was read."""
+
+    def json(self):
+        raise KeyboardInterrupt
+
+
 @pytest.fixture
 def api(monkeypatch, tmp_path):
     """The API behind `requests.request`: ``sent`` collects the move bodies, ``answers`` scripts the move's replies."""
@@ -144,7 +151,7 @@ def test_cli_restore_from_move_preview_needs_only_an_api_key(api, monkeypatch, t
         monkeypatch.delenv("LIUM_API_KEY")
         (tmp_path / ".lium").mkdir()
         (tmp_path / ".lium" / "config.ini").write_text(
-            "[workspaces]\nactive = research\n[workspace.research]\napi_key = workspace-owner\n"
+            "[workspaces]\nactive = research\n[workspace.research]\nid = ws-1\napi_key = workspace-owner\n"
         )
     monkeypatch.setenv("LIUM_SSH_KEY_PATH", "")
     monkeypatch.setattr("lium.cli.init.actions.SetupSshKeyAction.execute", lambda *_: pytest.fail("SSH setup"))
@@ -177,7 +184,7 @@ def test_cli_printed_commands_keep_the_named_workspace(api, monkeypatch, tmp_pat
     monkeypatch.delenv("LIUM_API_KEY")
     monkeypatch.setenv("LIUM_SESSION_TOKEN", "member-session")
     (tmp_path / ".lium").mkdir()
-    (tmp_path / ".lium" / "config.ini").write_text(f"[workspace.{name}]\napi_key = workspace-owner\n")
+    (tmp_path / ".lium" / "config.ini").write_text(f"[workspace.{name}]\nid = ws-1\napi_key = workspace-owner\n")
     monkeypatch.setattr(Lium, "_release_ssh", release)
     api.answers = [_Resp({**NEW, "id": RECOVERY_ID})]
     if named_by == "flag":
@@ -215,7 +222,7 @@ def test_cli_printed_commands_keep_the_named_workspace(api, monkeypatch, tmp_pat
 ])
 def test_cli_move_refusal_hints_keep_the_named_workspace(api, tmp_path, target, reply, command):
     (tmp_path / ".lium").mkdir()
-    (tmp_path / ".lium" / "config.ini").write_text("[workspace.research]\napi_key = workspace-owner\n")
+    (tmp_path / ".lium" / "config.ini").write_text("[workspace.research]\nid = ws-1\napi_key = workspace-owner\n")
     api.answers = [reply]
     args = ["--workspace", "research", "move", target, "--yes", "--json"]
     result = CliRunner().invoke(cli, args, env={"LIUM_WORKSPACE": None})
@@ -272,6 +279,7 @@ def test_a_move_without_an_answer_is_sent_once_and_goes_to_support(api, lost, su
 @pytest.mark.parametrize("reply, data", [
     (_Resp({"message": "Move in progress", "error": {"code": "rent_outcome_unknown"}}, 409), {"request_id": "req-1"}),
     (_Resp({"id": "pod-new", "executor_id": "node-a"}), {"request_id": "req-1", "id": "pod-new"}),
+    (_InterruptedResp(NEW), {"request_id": "req-1"}),
 ])
 def test_cli_an_unconfirmed_move_keeps_the_ids_from_the_api(api, reply, data):
     reply.headers = {"X-Request-Id": "req-1"}
@@ -701,36 +709,32 @@ def test_sdk_a_saved_key_of_another_workspace_moves_nothing(api, monkeypatch, tm
     assert refused.value.code == "workspace_mismatch" and not api.sent
     assert refused.value.hint.endswith(client_module.MOVE_APPROVAL_HINT)
 
-    api.workspace = {"id": "ws-1", "name": "research", "role": "owner"}
-    Lium(workspace=None if active else "research").move(pod)
-    assert len(api.sent) == 1
+    if saved_id:
+        api.workspace = {"id": "ws-1", "name": "research", "role": "owner"}
+        Lium(workspace=None if active else "research").move(pod)
+        assert len(api.sent) == 1
 
 
-def test_a_workspace_renamed_after_the_first_look_moves_nothing(api, monkeypatch, tmp_path):
+def test_a_saved_key_without_a_workspace_id_changes_nothing(api, tmp_path):
     (tmp_path / ".lium").mkdir()
-    (tmp_path / ".lium" / "config.ini").write_text("[workspace.research]\napi_key = workspace-owner\n")
-    monkeypatch.delenv("LIUM_API_KEY")
-    before, renamed = api.workspace, {**api.workspace, "name": "ops"}
+    config = tmp_path / ".lium" / "config.ini"
+    config.write_text("[workspace.research]\napi_key = workspace-owner\n")
+    api.workspace = {"id": "ws-2", "name": "research", "role": "owner"}
     lium = Lium(workspace="research")
     (pod,) = lium.ps()
-    assert lium.workspaces.current().name == "research"
-    # another thread puts the old answer back into the shared reader, whenever it is cleared
-    monkeypatch.setattr(lium.workspaces, "_me_payload", lambda: {"workspace": before})
-    api.workspace = renamed
     with pytest.raises(LiumError) as refused:
         lium.move(pod)
-    assert refused.value.code == "workspace_mismatch" and not api.sent
+    assert refused.value.code == "workspace_unverified" and not api.sent
+    assert "`id = ws-2` under [workspace.research]" in str(refused.value)
 
-    def yes(*_, **__):  # the rename comes while the question is open
-        api.workspace = renamed
-        return True
-
-    api.workspace = before
-    monkeypatch.setattr("lium.cli.ui.confirm", yes)
-    args = ["--workspace", "research", "move", "pod-old", "--json"]
+    args = ["--workspace", "research", "move", "pod-old", "--yes", "--json"]
     result = CliRunner().invoke(cli, args, env={"LIUM_WORKSPACE": None})
-    assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "workspace_mismatch"
-    assert result.exit_code == EXIT_CONFIGURATION_ERROR and not api.sent
+    error = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert result.exit_code == EXIT_CONFIGURATION_ERROR and error["code"] == "workspace_unverified" and not api.sent
+    assert error["hint"] == client_module.MOVE_APPROVAL_HINT
+
+    config.write_text("[workspace.research]\nid = ws-2\napi_key = workspace-owner\n")  # the line the message names
+    assert CliRunner().invoke(cli, args, env={"LIUM_WORKSPACE": None}).exit_code == 0 and len(api.sent) == 1
 
 
 @pytest.mark.parametrize("me", [requests.ReadTimeout("no answer"), _Resp({}), _Resp({"message": "Busy"}, 503)])

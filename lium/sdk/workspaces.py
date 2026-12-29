@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import requests
 
+from .config import workspace_section
 from .exceptions import LiumAuthError, LiumError, LiumSessionError, LiumTwoFactorRequired
 from .models import WorkspaceInfo, WorkspaceMember
 
@@ -70,6 +71,14 @@ def acts_elsewhere(workspace: WorkspaceInfo, requested: Optional[str], requested
     if requested_id:
         return workspace.id != requested_id
     return not workspace.matches(requested)
+
+
+def no_saved_id(workspace: WorkspaceInfo, requested: str) -> str:
+    """Why ``up`` / ``rm`` / ``move`` stop when the section of the saved key has no ``id``, and how to add it."""
+    return (
+        f"no workspace ID is saved for '{requested}'. Its key acts in {workspace.name} ({workspace.id}); if that is the "
+        f"workspace you mean, add `id = {workspace.id}` under [{workspace_section(requested)}] in ~/.lium/config.ini"
+    )
 
 
 def has_workspace_key(lium: "Lium") -> bool:

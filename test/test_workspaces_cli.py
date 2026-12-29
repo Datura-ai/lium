@@ -376,6 +376,23 @@ def test_a_saved_workspace_key_that_cannot_be_verified_stops_up_and_rm(home, fla
     assert [c.request.url.rsplit("/", 1)[-1] for c in responses.calls] == ["me", "me"]  # nothing rented or removed
 
 
+@pytest.mark.parametrize("flag, active", [(("--workspace", "research"), ""), ((), "[workspaces]\nactive = research\n")])
+@responses.activate
+def test_a_saved_workspace_key_without_an_id_stops_up_and_rm(home, flag, active):
+    write_config(
+        home,
+        f"[api]\napi_key = sk_test_default\n[ssh]\nkey_path = /dev/null\n{active}"
+        "[workspace.research]\napi_key = sk_test_research\n",
+    )
+    me()  # the same name, and no saved ID to compare
+    for command in (("rm", "--all", "-y"), ("up", "some-node-id", "-y", "--no-ssh")):
+        result = run(*flag, *command)
+        text = " ".join(result.output.split())
+        assert result.exit_code == EXIT_CONFIGURATION_ERROR, result.output
+        assert "no workspace ID is saved for 'research'" in text and RESEARCH in text
+    assert _endpoints(responses.calls) == ["me", "me"]  # nothing rented or removed
+
+
 @pytest.mark.parametrize("answer", [{"id": "u1"}, None])  # no workspace in it; the personal one
 @responses.activate
 def test_the_printed_key_command_keeps_a_name_with_a_space_in_one_argument(home, answer):

@@ -11,7 +11,7 @@ from lium.sdk import Lium
 from lium.sdk.client import _without_repeat_advice
 from lium.sdk.exceptions import LiumError
 from lium.sdk.models import WorkspaceInfo
-from lium.sdk.workspaces import acts_elsewhere, has_workspace_key
+from lium.sdk.workspaces import acts_elsewhere, has_workspace_key, no_saved_id
 
 
 def context_line(workspace: WorkspaceInfo) -> str:
@@ -40,9 +40,9 @@ def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) ->
     ``lium workspaces use`` / ``--workspace`` is not the one the key acts in, the line is a warning that
     says so. With ``acting=True`` (``up`` / ``rm`` / ``move``: a rental or a removal follows) and a key saved for
     a workspace (an explicit ``--workspace`` / LIUM_WORKSPACE, or the stored default), both cases are refusals
-    instead (exit 2): a key that acts elsewhere, and a key whose workspace could not be read or is missing from
-    the answer — nothing is rented or removed in a workspace the user did not name, and nothing is rented or
-    removed unverified.
+    instead (exit 2): a key that acts elsewhere, and a key whose workspace could not be read, is missing from
+    the answer or has no saved ID to compare with — nothing is rented or removed in a workspace the user did not
+    name, and nothing is rented or removed unverified.
     """
     error = None
     try:
@@ -71,6 +71,11 @@ def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) ->
         return
     requested, requested_id = lium.config.workspace, lium.config.workspace_id
     if not acts_elsewhere(workspace, requested, requested_id):
+        if acting and not requested_id and has_workspace_key(lium):
+            raise CliFailure(
+                "workspace_unverified", f"Not acting in '{requested}': {no_saved_id(workspace, requested)}",
+                EXIT_CONFIGURATION_ERROR,
+            )
         (ui.notice if on_stderr else ui.dim)(context_line(workspace))
         return
     which_key = f"the key saved for '{requested}'" if requested_id else "the key this command ran with"

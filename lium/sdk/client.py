@@ -104,7 +104,7 @@ from .utils import (
     with_retry,
 )
 from .api_keys import ApiKeysClient, UNSET
-from .workspaces import WorkspacesClient, acts_elsewhere, has_workspace_key
+from .workspaces import WorkspacesClient, acts_elsewhere, has_workspace_key, no_saved_id
 
 
 TRANSFER_OUTCOME_UNKNOWN_HINT = (
@@ -3070,10 +3070,8 @@ class Lium:
         if not has_workspace_key(self):
             return
         requested = self.config.workspace
-        # names can change, IDs cannot: without a saved ID, read the name again, apart from the answer other threads share
-        reader = self.workspaces if self.config.workspace_id else WorkspacesClient(self)
         try:
-            workspace, reason = reader.current(), "GET /users/me names no workspace for it"
+            workspace, reason = self.workspaces.current(), "GET /users/me names no workspace for it"
         except (LiumError, requests.RequestException) as e:
             workspace, reason = None, f"GET /users/me failed: {type(e).__name__}"
         if workspace is None:
@@ -3087,6 +3085,11 @@ class Lium:
                 code="workspace_mismatch",
                 hint=f"Save a key that acts there: lium keys create <name> --workspace {shlex.quote(requested)} --save. "
                      f"{MOVE_APPROVAL_HINT}",
+            )
+        if not self.config.workspace_id:
+            raise LiumError(
+                f"The pod was not changed: {no_saved_id(workspace, requested)}",
+                code="workspace_unverified", hint=MOVE_APPROVAL_HINT,
             )
 
     @staticmethod
