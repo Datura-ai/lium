@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from rich.console import Console
 
-from lium.cli.ps import display
+from lium.cli.ps import display, selection
 from lium.sdk import PodInfo
 
 
@@ -39,6 +39,11 @@ def test_ps_table_at_80_columns_keeps_each_huid_on_one_line():
         assert "noble-matrix-27" in text and "eager-wolf-aa" in text
         assert max(len(line) for line in text.splitlines()) <= 80
         assert ("22:20301 +10" in text) is not short
+
+
+@pytest.mark.parametrize("value, kept", [("170HX", True), ("170", True), ("cmp170hx", True), ("CMP", True), ("A100", False)])
+def test_a_cmp_pod_is_filtered_by_its_number_or_its_full_type(value, kept):
+    assert selection.matches(_pod("noble-matrix-27", gpu="CMP170HX"), selection.parse_filters([f"gpu={value}"])) is kept
 
 
 @pytest.mark.parametrize("status", ["RUNNING", "REBOOT_FAILED"])
@@ -90,6 +95,26 @@ def test_ps_render_at_80_columns_never_crops(monkeypatch, terminal, wide, term):
     if not narrow:
         for whole in ("REBOOT_FAILED", "203.0.113.7", "22:20301 +10"):
             assert whole in text, f"{whole!r} cut:\n{text}"
+
+
+def test_ps_says_why_a_pod_stopped_and_how_to_get_its_files_back(monkeypatch):
+    from lium.cli import ui
+    from lium.cli.ps import command
+    from lium.cli.themed_console import ThemedConsole
+
+    out = io.StringIO()
+    console = ThemedConsole(file=out, force_terminal=False, width=80)
+    monkeypatch.setattr(command, "console", console)
+    monkeypatch.setattr(ui, "console", console)
+    stopped = _pod("noble-matrix-27", removal="2026-12-29T23:40:26.158430")
+    stopped.status = "STOPPED"
+
+    command._render([stopped, _pod("eager-wolf-aa")], "table", wide=False, filtered=False, show_index=True)
+
+    text = out.getvalue()
+    assert "'noble-matrix-27' stopped because the balance ran out; its volume folder is kept until 2026-12-29 23:40 UTC" in text
+    assert "lium reboot noble-matrix-27" in text
+    assert "'eager-wolf-aa' stopped" not in text
 
 
 def test_ps_watch_follows_a_resize_after_the_wide_layout(monkeypatch):

@@ -7,6 +7,8 @@
 * a blank "Public SSH port" left the template's `SSH_PUBLIC_PORT=2200` beside `SSH_PORT=30311` (B-82) — the executor
   advertises `SSH_PUBLIC_PORT or SSH_PORT`, so validators were sent to a port nothing listens on.
 """
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -125,6 +127,16 @@ def test_prereqs_fail_without_a_sysbox_runc_runtime_and_print_the_official_insta
     assert mine._SYSBOX_SETUP_COMMAND in str(err.value)
 
 
+def test_prereqs_say_reboot_when_the_driver_was_updated_without_one(monkeypatch):
+    # nvidia-smi prints this on stdout and exits 18
+    script = "echo 'Failed to initialize NVML: Driver/library version mismatch'; exit 18; #"
+    run = mine._run
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: run(f"{script} {cmd}", **kw))
+    with pytest.raises(Exception, match="Restart this machine"):
+        mine._check_prereqs()
+
+
 def _sysbox_install_host(monkeypatch, tmp_path, *, install_ok: bool, registers_before_failing: bool = False,
                          toolkit_present: bool = True):
     script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
@@ -175,6 +187,24 @@ def test_a_late_sysbox_installer_failure_with_the_runtime_present_is_printed_as_
     mine._check_prereqs(tmp_path)
 
     assert len(warnings) == 1 and "kernel too old" in warnings[0]
+
+
+def test_the_setup_scripts_driver_and_disk_fixes_reach_the_provider(tmp_path):
+    script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        '[ -n "$SYSBOX_SETUP_LIB" ] || exit 9\nset -e\n'
+        "check_nvidia_driver() { echo -e '  \\033[31mFIX\\033[0m  driver 570 is below 580'; echo '         sudo apt-get install x'; return 1; }\n"
+        "check_total_disk_for_vram() { echo -e '  \\033[32mPASS\\033[0m disk'; }\n"
+    )
+
+    assert mine._setup_advice(tmp_path) == "  FIX  driver 570 is below 580\n         sudo apt-get install x"
+
+
+@pytest.mark.parametrize("value", ["[[41000,51000]]", "41000:51000", "[[1,2],[3,4],[5,70000]]", "[1,2,3]"])
+def test_renting_port_mappings_must_be_three_port_pairs(value):
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--renting-port-mappings", value])
+    assert result.exit_code == 2 and "at least 3 [host port, outside port] pairs" in " ".join(result.output.split())
 
 
 _DENIED = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
@@ -241,6 +271,20 @@ def test_a_config_file_permission_warning_does_not_stop_a_working_docker(monkeyp
     mine._check_prereqs()
 
 
+@pytest.mark.parametrize("said, told", [
+    ("Failed to initialize NVML: Driver/library version mismatch", "Restart this machine"),
+    ("No devices were found", "No devices were found"),
+])
+def test_prereqs_ask_for_a_restart_when_the_old_driver_is_still_loaded(monkeypatch, said, told):
+    def nvidia_smi(cmd, **kw):
+        raise RuntimeError(f"Command failed (18): {cmd}\n--- stdout ---\n{said}\n")
+
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_run", nvidia_smi)
+    with pytest.raises(Exception, match=told):
+        mine._check_prereqs()
+
+
 def test_prereqs_pass_with_sysbox(monkeypatch):
     _prereq_host(monkeypatch, '{"runc":{"path":"runc"},"sysbox-runc":{"path":"/usr/bin/sysbox-runc"}}')
     mine._check_prereqs()
@@ -282,6 +326,12 @@ def _storage_host(monkeypatch, *, root: bool = True, tty: bool = True, typed: st
         calls.append(("plan", "image-file" if force_image_file else device))
         if plan_error:
             raise plan_error
+        if spare_disk and not (device or force_image_file):
+            root = SimpleNamespace(source="/dev/nvme0n1p2")
+            target = st.auto_select_target(
+                lambda *a: pytest.fail("host command"), pf.block_devices, root, root
+            )
+            return SimpleNamespace(target=target)
         return "plan" if device else image_file_plan
 
     def execute(p):
@@ -289,6 +339,7 @@ def _storage_host(monkeypatch, *, root: bool = True, tty: bool = True, typed: st
         if execute_error:
             raise execute_error
 
+    monkeypatch.setattr("sys.argv", ["/home/u/.local/bin/lium"])
     monkeypatch.setattr(gs, "_container_kind", lambda: None)
     monkeypatch.setattr(gs, "_preflight", lambda: preflight)
     monkeypatch.setattr(st, "evaluate_candidates", lambda *a: candidates)
@@ -298,11 +349,11 @@ def _storage_host(monkeypatch, *, root: bool = True, tty: bool = True, typed: st
 
 
 def test_storage_setup_never_formats_without_a_terminal_whatever_the_flags(monkeypatch, capsys):
-    # --auto and --register run without a person at the keyboard: no prompt, no plan, no format
     calls = _storage_host(monkeypatch, tty=False)
-    mine._setup_docker_storage()
+    monkeypatch.setattr(mine, "_says_yes_in_time", lambda q: pytest.fail("asked"))
+    mine._setup_docker_storage(registering=True)
     assert calls == []
-    assert "lium gpu-splitting setup --device" in capsys.readouterr().out
+    assert "sudo /home/u/.local/bin/lium gpu-splitting setup --device" in capsys.readouterr().out
 
 
 def test_storage_setup_in_a_container_stops_and_says_vm_or_bare_metal(monkeypatch, capsys):
@@ -314,11 +365,91 @@ def test_storage_setup_in_a_container_stops_and_says_vm_or_bare_metal(monkeypatc
     assert "full VM or bare metal" in out and "gpu-splitting setup --device" not in out
 
 
-def test_storage_setup_without_root_prints_the_sudo_command(monkeypatch, capsys):
-    calls = _storage_host(monkeypatch, root=False)
+@pytest.mark.parametrize("answer", [True, False])
+def test_register_opens_the_disk_menu_only_after_a_yes(monkeypatch, capsys, answer):
+    calls = _storage_host(monkeypatch, typed="/dev/sdb")
+    monkeypatch.setattr(mine, "_says_yes_in_time", lambda q: answer)
+    mine._setup_docker_storage(registering=True)
+    assert calls == (["asked", ("plan", "/dev/sdb"), ("execute", "plan")] if answer else [])
+    assert ("Skipped" in capsys.readouterr().out) is not answer
+
+
+@pytest.mark.parametrize("typed,expected", [("y\n", True), ("\n", False), ("/dev/sdb\n", False), (None, False)])
+def test_the_storage_question_needs_a_yes_and_goes_on_without_an_answer(monkeypatch, capsys, typed, expected):
+    read_end, write_end = os.pipe()
+    if typed is not None:
+        os.write(write_end, typed.encode())
+    monkeypatch.setattr(mine, "_STORAGE_QUESTION_SECS", 0.1)
+    with os.fdopen(read_end) as stdin:
+        monkeypatch.setattr("sys.stdin", stdin)
+        assert mine._says_yes_in_time("Set it up now?") is expected
+    os.close(write_end)
+    assert "[y/N]" in capsys.readouterr().out
+
+
+def test_an_enter_typed_before_the_storage_question_does_not_answer_it(monkeypatch):
+    keyboard, terminal = os.openpty()
+    os.write(keyboard, b"\n")
+    monkeypatch.setattr(mine, "_STORAGE_QUESTION_SECS", 5)
+    monkeypatch.setattr(mine.console, "info", lambda text: os.write(keyboard, b"y\n"))
+    with os.fdopen(terminal) as stdin:
+        monkeypatch.setattr("sys.stdin", stdin)
+        assert mine._says_yes_in_time("Set it up now?") is True
+    os.close(keyboard)
+
+
+def test_the_storage_step_alone_installs_nothing_else(monkeypatch):
+    calls = _storage_host(monkeypatch)
+    monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: pytest.fail("installed"))
+    result = CliRunner().invoke(mine.mine_command, ["--storage-step", "--dir", "/srv/node", "--storage", "/dev/sdb"])
+    assert result.exit_code == 0 and calls == [("plan", "/dev/sdb"), ("execute", "plan")]
+
+
+@pytest.mark.parametrize("error,code", [
+    (OSError("No space left on device"), mine._STORAGE_STEP_FAILED),
+    (KeyboardInterrupt(), mine._STORAGE_STEP_STOPPED),
+])
+def test_a_storage_step_that_fails_or_is_stopped_has_its_own_exit_code(monkeypatch, error, code):
+    _storage_host(monkeypatch, execute_error=error)
+    result = CliRunner().invoke(mine.mine_command, ["--storage-step", "--storage", "/dev/sdb"])
+    assert result.exit_code == code
+    assert str(error) in result.output
+
+
+@pytest.mark.parametrize("code", [mine._STORAGE_STEP_STOPPED, -signal.SIGINT])
+def test_ctrl_c_in_the_sudo_storage_step_stops_the_install(monkeypatch, code):
+    _storage_host(monkeypatch, root=False)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr("subprocess.run", lambda argv, **kw: SimpleNamespace(returncode=code))
+    with pytest.raises(KeyboardInterrupt):
+        mine._setup_docker_storage()
+
+
+@pytest.mark.parametrize("code,said,unsaid", [
+    (0, "", "Docker storage"),
+    (1, "sudo did not start it", "did not finish"),
+    (mine._STORAGE_STEP_FAILED, "did not finish", "needs root"),
+])
+def test_only_a_refusing_sudo_is_reported_as_missing_root(monkeypatch, capsys, code, said, unsaid):
+    _storage_host(monkeypatch, root=False)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr("subprocess.run", lambda argv, **kw: SimpleNamespace(returncode=code))
     mine._setup_docker_storage()
-    assert calls == []
-    assert "sudo lium mine" in capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())
+    assert said in out and unsaid not in out
+
+
+@pytest.mark.parametrize("choice", [None, "file"])
+def test_storage_setup_without_root_runs_only_this_step_through_sudo(monkeypatch, capsys, choice):
+    calls = _storage_host(monkeypatch, root=False)
+    ran = []
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr("subprocess.run", lambda argv, **kw: ran.append(argv) or SimpleNamespace(returncode=1))
+    mine._setup_docker_storage(False, Path("/srv/node"), choice)
+    assert calls == [] and len(ran) == 1
+    step = ran[0][ran[0].index("mine"):]
+    assert ran[0][0] == "sudo" and step == ["mine", "--storage-step", "--dir", "/srv/node"] + (["--storage", choice] if choice else [])
+    assert "lium gpu-splitting setup --device" in capsys.readouterr().out
 
 
 def test_storage_setup_lists_every_disk_and_enter_skips(monkeypatch, capsys):
@@ -335,6 +466,43 @@ def test_storage_setup_formats_only_the_typed_listed_disk_with_no_second_prompt(
     calls = _storage_host(monkeypatch, typed="/dev/sdb")
     mine._setup_docker_storage()
     assert calls == ["asked", ("plan", "/dev/sdb"), ("execute", "plan")]
+
+
+@pytest.mark.parametrize("smaller_than_the_minimum", [False, True])
+def test_storage_menu_offers_to_join_only_disks_the_installer_takes(monkeypatch, capsys, smaller_than_the_minimum):
+    import lium.cli.mine.gpu_splitting as gs
+
+    calls = _storage_host(monkeypatch, typed="raid0")
+    first, second = gs._preflight().block_devices[:2]
+    second.serial = "S2"
+    if smaller_than_the_minimum:
+        first.size_bytes = second.size_bytes = 99 * 1024**3
+    mine._setup_docker_storage()
+    out = " ".join(capsys.readouterr().out.split())
+    if smaller_than_the_minimum:
+        assert calls == ["asked"] and "raid0: join" not in out
+        return
+    assert calls[:2] == ["asked", ("plan", None)] and calls[2][1].target.raid_disks == ["/dev/nvme1n1", "/dev/sdb"]
+    assert "raid0: join /dev/nvme1n1, /dev/sdb as one volume, 7152 GiB" in out
+
+
+@pytest.mark.parametrize("release, image_file", [
+    ("7.0.0-1028-nvidia", False), ("7.0.0-1021-aws", False), ("7.0.0-56-generic", True), ("6.8.0-1064-nvidia", True),
+])
+def test_register_names_the_image_file_only_where_a_kernel_can_allow_it(monkeypatch, capsys, release, image_file):
+    import lium.cli.mine.gpu_splitting as gs
+
+    _storage_host(monkeypatch, spare_disk=False)
+    monkeypatch.setattr(gs.platform, "release", lambda: release)
+    if not image_file:
+        monkeypatch.setattr(gs, "_build_setup_plan", lambda pf, device, **kw: gs._loop_file_target(pf, None, None))
+    asked = []
+    monkeypatch.setattr(mine, "_says_yes_in_time", lambda q: asked.append(q) or True)
+    mine._setup_docker_storage(registering=True)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "setup --device <spare disk>" in out
+    assert ("without --device" in out) is image_file
+    assert ("image file" in asked[0]) is image_file
 
 
 @pytest.mark.parametrize("typed", ["/dev/nvme0n1", "yes", "/dev/sdz"])
@@ -626,6 +794,8 @@ _MAP_LINE = f"RENTING_PORT_MAPPINGS={_MAP}"
      _MAP_LINE),                                                                            # SSH change keeps the forwards
     (["--renting-port-range", "41000-41100"], False, "", "41000-41100",
      "docker compose up -d --force-recreate", _MAP_LINE),                                   # a chosen range replaces them
+    (["--renting-port-mappings", "[[42000, 52000], [42001, 52001], [42002, 52002]]"], False,
+     "[[42000,52000],[42001,52001],[42002,52002]]", "", "docker compose up -d --force-recreate", _MAP_LINE),
     (["--ssh-port", "2202"], True, _MAP, "", "docker compose up -d --no-recreate",
      _MAP_LINE),                                                                            # restart deferred under rentals
     (["--ssh-port", "2202"], False, _MAP, "", "docker compose up -d --force-recreate",
@@ -1089,12 +1259,6 @@ def test_storage_flag_naming_no_listed_disk_changes_nothing(monkeypatch, capsys,
     mine._setup_docker_storage(True, None, choice)
     assert calls == []
     assert "nothing was changed" in capsys.readouterr().out
-
-
-def test_storage_flag_without_root_changes_nothing(monkeypatch):
-    calls = _storage_host(monkeypatch, root=False, tty=False)
-    mine._setup_docker_storage(True, None, "file")
-    assert calls == []
 
 
 def test_host_tuning_turns_on_ntp_and_holds_only_installed_packages(monkeypatch):

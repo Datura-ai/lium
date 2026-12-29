@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 import click
 
 from lium.sdk import Lium
-from lium.sdk.exceptions import LiumAuthError, LiumNotFoundError, LiumPermissionError
+from lium.sdk.exceptions import LiumNotFoundError, LiumPermissionError
 from lium.cli import ui
 from lium.cli.utils import (
     CliFailure,
@@ -256,18 +256,7 @@ def audit_command(
     if account:
         _account_log(lium, since_at, pod_id, api_key_id, limit, json_output, action, source, cursor)
         return
-    try:
-        events = lium.events(since=since_at, pod_id=pod_id, api_key_id=api_key_id, limit=limit)
-    except LiumAuthError as exc:
-        # same exit code as every other command's 401 (handle_errors → EXIT_API_ERROR); only the hint is added,
-        # and the server's code, hint and request_id ride along like on a bare LiumError (DAH-3057)
-        raise CliFailure(
-            exc.code or "auth_error",
-            f"{exc}. If the key works for 'lium ps', this backend does not yet open /users/me/events to API keys.",
-            EXIT_API_ERROR,
-            data=_api_error_data(exc),
-            hint=exc.hint,
-        )
+    events = lium.events(since=since_at, pod_id=pod_id, api_key_id=api_key_id, limit=limit)
 
     if json_output:
         click.echo(json.dumps(events, indent=2, ensure_ascii=False))
@@ -311,7 +300,7 @@ def _account_log(
     except LiumPermissionError as exc:
         # the server answers 403 for a key without `read` (and for a team key outside its workspace); the same exit
         # code every other command uses for a 403 (handle_errors → EXIT_PERMISSION_DENIED), only the hint is added,
-        # and the server's code, hint and request_id ride along like on the 401 above (DAH-3057)
+        # and the server's code, hint and request_id ride along like on a bare LiumError (DAH-3057)
         raise CliFailure(
             exc.code or "permission_denied",
             f"{exc}. The account log needs the key's `read` scope.",

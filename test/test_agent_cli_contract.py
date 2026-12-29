@@ -434,6 +434,19 @@ def test_up_fails_when_ssh_is_unavailable(monkeypatch):
     assert "brave-orbit-b9" in raised.value.message
 
 
+def test_ssh_to_a_pod_stopped_at_zero_balance_does_not_say_wait(monkeypatch):
+    """The generic hint says to wait for RUNNING: a pod stopped for its balance never gets there, and loses its files."""
+    from lium.cli.ssh import parsing
+
+    pod = _pod()
+    pod.status, pod.removal_scheduled_at = "STOPPED", "2026-12-29T23:40:26.158430"
+
+    _, failure = parsing.parse(pod.huid, [pod])
+
+    assert "the balance ran out; its volume folder is kept until 2026-12-29 23:40 UTC" in failure.message
+    assert f"lium reboot {pod.huid}" in failure.hint and "Wait" not in failure.hint
+
+
 @pytest.mark.parametrize(
     "returncode, connected", [(0, True), (3, True), (255, False)]
 )

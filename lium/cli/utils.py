@@ -89,6 +89,15 @@ def mid_ellipsize(s: str, width: int = 28) -> str:
     return f"{s[:left]}…{s[-right:]}"
 
 
+def stopped_pod_notice(pod: PodInfo) -> Tuple[str, str]:
+    """Why a STOPPED pod stopped, and the next step: only an empty balance stops a pod, so waiting never brings it back."""
+    until = f" until {pod.removal_scheduled_at[:16].replace('T', ' ')} UTC" if pod.removal_scheduled_at else ""
+    return (
+        f"Pod '{pod.huid}' stopped because the balance ran out; its volume folder is kept{until}",
+        f"Top up if the balance is empty, then run 'lium reboot {pod.huid}'",
+    )
+
+
 def pod_gpu_count(pod: PodInfo) -> Optional[int]:
     """GPUs to show for a pod: ``PodInfo.gpu_count`` when the API sent one, else the host's.
 
@@ -310,8 +319,9 @@ _OTHER_NODE = "pick a node in 'lium ls' other than the one this pod is on and re
 # the node's words for a container left down: "did not start again", "is not running; it did not start",
 # "was not started again: its delete waits for the pod"; a reset that still runs has its own hint in reset_gpu/command.py
 _NOT_STARTED = ("If it says the container is not running, did not start or was not started, contact support with "
-                "the pod name if 'lium reboot <pod>' does not start it either (a reboot loses files outside the "
-                "pod's volume). ")
+                "the pod name if 'lium reboot <pod>' does not start it either (a reboot deletes any anonymous "
+                "volume at /var/lib/docker and, if the node no longer has the old container, keeps only the "
+                "pod's volume and /mnt). ")
 _RESET_UNFINISHED = ("The reset did not finish, for the reason above; a retry helps only if that reason was "
                      "temporary. " + _NOT_STARTED + "If a GPU stays stuck, " + _OTHER_NODE + _KEEPS_BILLING)
 _HINTS_BY_CODE: Dict[str, str] = {

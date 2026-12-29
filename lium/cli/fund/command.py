@@ -153,11 +153,11 @@ def _alpha_fund(
 ) -> None:
     """Fund the Lium account with free alpha via ``transfer_stake``.
 
-    The amount is denominated in USD: ``GET /balance/convert/alpha`` quotes both the
+    The amount is denominated in USD: ``GET /tao/pay/balance/convert/alpha`` quotes both the
     alpha amount to move and the subnet ``netuid`` to move it on (``requested_netuid``,
-    checked against ``GET /balance/alpha/subnets``, or the pay API's
+    checked against ``GET /tao/pay/balance/alpha/subnets``, or the pay API's
     primary subnet when none is given). Before wallet unlock, the coldkey returned by
-    ``GET /wallet/company/`` must match ``LIUM_FUNDING_ADDRESS``.
+    ``GET /tao/pay/wallet/company/`` must match ``LIUM_FUNDING_ADDRESS``.
     """
     try:
         import bittensor as bt

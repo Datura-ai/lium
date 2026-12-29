@@ -5,6 +5,7 @@ Before, the schedule was set after the wait for RUNNING. A rent whose wait ran o
 rent returns is enough: the backend's removal task takes a pod in any status but DELETING.
 """
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -15,7 +16,7 @@ from lium.cli.actions import ActionResult
 from lium.cli.up import command as up_command
 from lium.cli.up import parsing
 from lium.cli.utils import EXIT_API_ERROR, EXIT_GENERAL_ERROR
-from lium.sdk import LiumError, LiumServerError, PodInfo, PodStartError
+from lium.sdk import LiumError, LiumServerError, PodInfo, PodStartError, pod_ssh_command
 
 
 def _ready_pod() -> PodInfo:
@@ -112,6 +113,18 @@ def _kinds(calls):
 
 def _flat(result):
     return " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("ssh_cmd", ["ssh user@pod.example -p 20299", None])
+def test_no_ssh_prints_the_ssh_command_on_one_line(monkeypatch, ssh_cmd):
+    """A renter's script found no address in the output and deleted the running pod."""
+    pod = replace(_ready_pod(), ssh_cmd=ssh_cmd)
+    monkeypatch.setitem(globals(), "_ready_pod", lambda: pod)
+    result, _ = _run_up(monkeypatch)
+
+    assert result.exit_code == 0, result.output
+    printed = [line for line in result.stdout.splitlines() if line.startswith("ssh ")]
+    assert printed == ([pod_ssh_command(pod)] if ssh_cmd else [])
 
 
 def test_ttl_is_scheduled_with_the_rented_id_before_the_wait(monkeypatch):

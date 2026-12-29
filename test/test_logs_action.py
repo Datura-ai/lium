@@ -51,6 +51,6 @@ def test_lium_up_image_names_the_billing_pod_when_the_stream_errors(monkeypatch)
     result = CliRunner().invoke(up_command.up_command, ["brave-fox-3a", "--yes", "--image", "nginx"])
     out = " ".join(result.output.split())
     assert result.exit_code == EXIT_API_ERROR, result.output
-    assert "Pod train (id: pod-1) is rented and billing" in out
+    assert "Pod train (id: pod-1) is rented and may be billing" in out
     assert "Node is not reachable right now" in out
     assert "Do not run 'lium up' again" in out

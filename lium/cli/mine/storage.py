@@ -26,6 +26,8 @@ XFS_OVERHEAD_FIXED_BYTES = 1024**3
 XFS_OVERHEAD_FRACTION = 0.01
 # Docker storage must outlive a cable pull or a network blip
 NON_LOCAL_TRANSPORTS = {"usb", "iscsi", "fc", "mmc"}
+# fstab names the filesystem's UUID, so the volume may come back under another name after a reboot
+RAID_DEVICE = "/dev/md/lium-docker"
 # filesystems that may hold the XFS image file: local ones on a block device, never network or overlay;
 # never btrfs or zfs, where copy-on-write makes posix_fallocate reserve no blocks
 LOOP_FILE_HOST_FSTYPES = {"ext2", "ext3", "ext4", "xfs", "f2fs"}
@@ -132,6 +134,8 @@ def load_block_devices(runner: Runner) -> list[BlockDevice]:
         mounted = any(d.mountpoints for d in family)
         for d in family:
             d.family_paths, d.family_mounted = paths, mounted
+            if d.type == "part":  # lsblk names the transport on the disk only
+                d.is_removable, d.transport = d.is_removable or disk.is_removable, d.transport or disk.transport
     return devices
 
 
@@ -381,6 +385,19 @@ def classify_target(
     return "unsupported_or_ambiguous", False, {"start": None, "end": None}
 
 
+def _setup_refuses(device: BlockDevice, region: dict[str, Optional[int]]) -> Optional[str]:
+    """Why setup would refuse a safe disk: offering it (a VM's floppy, a USB stick) would hide the image file."""
+    if device.is_removable:
+        return "removable disk"
+    if (device.transport or "").lower() in NON_LOCAL_TRANSPORTS:  # most USB disks report RM=0
+        return f"attached over {device.transport}, not a local disk"
+    start, end = region["start"], region["end"]
+    size = end - start if start is not None and end is not None else device.size_bytes
+    if size < MIN_TARGET_BYTES:
+        return f"smaller than {MIN_TARGET_BYTES // 1024**3} GiB"
+    return None
+
+
 def explain_classification(
     runner: Runner,
     device: BlockDevice,
@@ -394,7 +411,7 @@ def explain_classification(
     the `check` command can explain why a candidate was rejected instead of just
     printing a generic classification label.
     """
-    classification, allowed, _ = classify_target(runner, device, root_mount, docker_mount)
+    classification, allowed, region = classify_target(runner, device, root_mount, docker_mount)
     details = classification
     if device.type == "part" and device.fstype == "xfs" and not device.mountpoints:
         contains_data, data_reason = _partition_appears_to_contain_live_data(runner, device.path)
@@ -416,6 +433,8 @@ def explain_classification(
         details = "removable or ambiguous device"
     elif classification == "unsupported_or_ambiguous" and device.type == "disk" and device.family_mounted:
         details = "a partition on it is mounted"
+    if allowed and (refusal := _setup_refuses(device, region)):
+        allowed, details = False, refusal
     return CandidateEvaluation(
         path=device.path,
         device_type=device.type,
@@ -508,6 +527,24 @@ def _parent_disk_path(devices: list[BlockDevice], device: BlockDevice) -> str:
     return device.path
 
 
+def joinable_disks(blank_disks: list[BlockDevice]) -> list[str]:
+    """The disks of one size to join into one volume (RAID0): the size with the most space in all, two disks or more."""
+    by_size: dict[int, dict[str, str]] = {}
+    # path order: the menu and the planner list the disks differently and must break a tie alike
+    for disk in sorted(blank_disks, key=lambda d: d.path):
+        if (
+            disk.size_bytes < MIN_TARGET_BYTES
+            or disk.is_removable
+            or (disk.transport or "").lower() in NON_LOCAL_TRANSPORTS
+        ):
+            continue
+        # a drive seen twice (two paths, two namespaces) shows one serial and must not be joined with itself
+        by_size.setdefault(disk.size_bytes, {}).setdefault(disk.serial or disk.path, disk.path)
+    sizes = (size for size, disks in by_size.items() if len(disks) >= 2)
+    size = max(sizes, key=lambda s: s * len(by_size[s]), default=None)
+    return sorted(by_size[size].values()) if size is not None else []
+
+
 def auto_select_target(
     runner: Runner,
     devices: list[BlockDevice],
@@ -527,7 +564,7 @@ def auto_select_target(
 
     Auto-selection is intentionally conservative:
 
-    - prefer blank whole disks
+    - prefer blank whole disks, joined when there are several of one size
     - then disks with exactly one free region
     - then empty partitions
     - then empty compliant XFS partitions
@@ -547,7 +584,7 @@ def auto_select_target(
         if device.type == "loop":
             continue
         classification, allowed, extra = classify_target(runner, device, root_mount, docker_mount)
-        if not allowed or classification not in priorities:
+        if not allowed or classification not in priorities or _setup_refuses(device, extra):
             continue
         target = TargetPlan(
             selection_mode="auto",
@@ -566,16 +603,26 @@ def auto_select_target(
         candidates[priorities[classification]].append(target)
 
     for priority in sorted(candidates):
-        items = sorted(
-            [item for item in candidates[priority] if not get_device_by_path(devices, item.resolved_target).is_removable],
-            key=lambda item: item.resolved_target,
-        )
-        if not items:
-            items = sorted(candidates[priority], key=lambda item: item.resolved_target)
+        items = candidates[priority]
         if not items:
             continue
         if len(items) > 1:
-            raise RuntimeError("Multiple equally safe storage targets were found; rerun with --device")
+            disks = [get_device_by_path(devices, item.resolved_target) for item in items]
+            joined = joinable_disks(disks) if priority == priorities["blank_whole_disk"] else []
+            if not joined:
+                raise RuntimeError("Multiple equally safe storage targets were found; rerun with --device")
+            return TargetPlan(
+                selection_mode="auto",
+                requested_device=None,
+                resolved_target=RAID_DEVICE,
+                parent_disk=RAID_DEVICE,
+                classification="raid0",
+                needs_partition_creation=False,
+                needs_format=True,
+                existing_fs_type=None,
+                selection_reason=f"{len(joined)} blank disks of one size",
+                raid_disks=joined,
+            )
         return items[0]
 
     raise NoSafeTargetError("No safe storage target found; rerun with --device or attach additional storage")

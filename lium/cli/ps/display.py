@@ -109,12 +109,14 @@ def _format_cost(spent: Optional[float], estimated: bool) -> str:
     return f"{'~' if estimated else ''}${spent:.2f}"
 
 
-def _spend_cap_usd(created_at: str, removal_scheduled_at: Optional[str], price_per_hour: Optional[float]) -> Optional[float]:
-    """What the pod will have cost when its scheduled removal fires; None without a schedule."""
-    if not created_at or not removal_scheduled_at or price_per_hour is None:
+def _spend_cap_usd(pod: PodInfo) -> Optional[float]:
+    """What the pod will have cost when its scheduled removal fires; None without a schedule and for a stopped pod,
+    which is not billed."""
+    price_per_hour = pod.executor.price_per_hour if pod.executor else None
+    if pod.status == "STOPPED" or not pod.created_at or not pod.removal_scheduled_at or price_per_hour is None:
         return None
-    dt_created = _parse_timestamp(created_at)
-    dt_removal = _parse_timestamp(removal_scheduled_at)
+    dt_created = _parse_timestamp(pod.created_at)
+    dt_removal = _parse_timestamp(pod.removal_scheduled_at)
     if not dt_created or not dt_removal or dt_removal <= dt_created:
         return None
     return round((dt_removal - dt_created).total_seconds() / 3600 * price_per_hour, 2)
@@ -123,7 +125,7 @@ def _spend_cap_usd(created_at: str, removal_scheduled_at: Optional[str], price_p
 def _format_spent(pod: PodInfo, billed: Optional[Dict[str, float]]) -> str:
     """'$3.20' — or '$3.20/$12.50' when a removal is scheduled, spent against the cap; '~' marks an estimate."""
     spent = _format_cost(*pod_spent(pod, billed))
-    cap = _spend_cap_usd(pod.created_at, pod.removal_scheduled_at, pod.executor.price_per_hour if pod.executor else None)
+    cap = _spend_cap_usd(pod)
     return f"{spent}/${cap:.2f}" if cap is not None and spent != "—" else spent
 
 
@@ -197,9 +199,7 @@ def compact_pod(pod: PodInfo, index: Optional[int] = None, billed: Optional[Dict
         "spent_usd": spent,
         "spent_estimated": estimated,  # true: uptime x price, not the billed total
         "spent_estimate_reason": estimate_reason(pod, billed),  # not_billed_yet | statement_unavailable | null
-        "spend_cap_usd": _spend_cap_usd(
-            pod.created_at, pod.removal_scheduled_at, executor.price_per_hour if executor else None
-        ),
+        "spend_cap_usd": _spend_cap_usd(pod),
         "uptime": _format_uptime(pod.created_at),
         "created_at": pod.created_at,
         "ip": executor.ip if executor else None,

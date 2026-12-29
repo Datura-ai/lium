@@ -34,7 +34,12 @@ def matches(pod: PodInfo, filters: List[Tuple[str, str]]) -> bool:
     view: Dict[str, object] = display.compact_pod(pod)
     for key, wanted in filters:
         actual = view.get(key)
-        if actual is None or not str(actual).lower().startswith(wanted.lower()):
+        if actual is None:
+            return False
+        actual = str(actual).lower()
+        # a CMP card is also found by its number alone: `gpu=170HX` keeps CMP170HX
+        names = (actual, actual.removeprefix("cmp")) if key == "gpu_type" else (actual,)
+        if not any(name.startswith(wanted.lower()) for name in names):
             return False
     return True
 

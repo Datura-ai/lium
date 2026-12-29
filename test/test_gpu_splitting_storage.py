@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -109,38 +111,51 @@ def test_resolve_explicit_xfs_partition_with_data_rejected(monkeypatch):
         resolve_explicit_target(runner, devices, _root_mount(), _docker_mount(), "/dev/nvme1n1p1")
 
 
-def test_auto_select_rejects_multiple_blank_disks():
-    devices = [
-        BlockDevice(
-            path="/dev/nvme1n1",
-            name="nvme1n1",
-            kernel_name="nvme1n1",
-            type="disk",
-            size_bytes=2_000_000,
-            fstype=None,
-            mountpoints=[],
-            parent_kernel_name=None,
-            model=None,
-            serial=None,
-            children=[],
-        ),
-        BlockDevice(
-            path="/dev/nvme2n1",
-            name="nvme2n1",
-            kernel_name="nvme2n1",
-            type="disk",
-            size_bytes=2_000_000,
-            fstype=None,
-            mountpoints=[],
-            parent_kernel_name=None,
-            model=None,
-            serial=None,
-            children=[],
-        ),
-    ]
+def _nvme(number, tib=2):
+    name = f"nvme{number}n1"
+    return BlockDevice(
+        path=f"/dev/{name}",
+        name=name,
+        kernel_name=name,
+        size_bytes=tib * 1024**4,
+        mountpoints=[],
+        parent_kernel_name=None,
+        model="PM9A3",
+        serial=f"S{number}",
+        type="disk",
+        fstype=None,
+    )
 
+
+def test_only_fixed_disks_of_one_size_and_the_minimum_are_joined():
+    def disk(number, gib=100, **fields):
+        return replace(_nvme(number), size_bytes=gib * GIB, **fields)
+
+    pair = ["/dev/nvme1n1", "/dev/nvme2n1"]
+    assert storage.joinable_disks([disk(1), disk(2)]) == pair
+    assert storage.joinable_disks([disk(1, 99), disk(2, 99)]) == []  # the installer refuses each of them
+    assert storage.joinable_disks([disk(1), disk(2), disk(3, transport="usb"), disk(4, is_removable=True)]) == pair
+    assert storage.joinable_disks([disk(1), disk(2, serial="S1")]) == []  # one drive seen twice
+    assert storage.joinable_disks([disk(1), disk(2), disk(3, 150)]) == pair
+    # 300 GiB either way: the group must not depend on the order the disks are listed in
+    assert storage.joinable_disks([disk(4, 150), disk(5, 150), disk(1), disk(2), disk(3)]) == [*pair, "/dev/nvme3n1"]
+
+
+def test_auto_select_rejects_multiple_blank_disks():
     with pytest.raises(RuntimeError, match="Multiple equally safe storage targets"):
-        auto_select_target(_runner_factory({}), devices, _root_mount(), _docker_mount())
+        auto_select_target(_runner_factory({}), [_nvme(1), _nvme(2, tib=4)], _root_mount(), _docker_mount())
+
+
+@pytest.mark.parametrize("size_bytes,removable,why", [(4096, False, "smaller than 100 GiB"), (1024**4, True, "removable disk")])
+def test_a_floppy_or_usb_stick_is_no_spare_disk(size_bytes, removable, why):
+    # offered, it hid the image file from hosts with one real disk
+    device = BlockDevice(path="/dev/fd0", name="fd0", kernel_name="fd0", type="disk", size_bytes=size_bytes, fstype=None,
+                         mountpoints=[], parent_kernel_name=None, model=None, serial=None, is_removable=removable)
+
+    with pytest.raises(storage.NoSafeTargetError):
+        auto_select_target(_runner_factory({}), [device], _root_mount(), _docker_mount())
+    (row,) = storage.evaluate_candidates(_runner_factory({}), [device], _root_mount(), _docker_mount())
+    assert (row.allowed, row.details) == (False, why)
 
 
 # A failed _execute_setup must leave the host as it found it: Docker restarted, daemon.json/fstab and the original
@@ -398,6 +413,80 @@ def test_execute_setup_reports_rollback_failures(monkeypatch, tmp_path):
     assert f"Backup remains at {plan.backup_dir}" in message
 
 
+def _raid_plan(tmp_path) -> SetupPlan:
+    plan = _execution_plan(tmp_path)
+    plan.preflight.block_devices = [_nvme(1), _nvme(2)]
+    plan.target = auto_select_target(_runner_factory({}), plan.preflight.block_devices, _root_mount(), _docker_mount())
+    return plan
+
+
+@pytest.mark.parametrize("signature", ["", "gpt"])
+def test_every_disk_to_join_is_checked_for_a_hidden_signature(monkeypatch, tmp_path, signature):
+    checked = []
+
+    def run_command(args, check=True, capture=True):
+        checked.append(args[-1])
+        return CommandResult(args=args, stdout=signature if args[-1] == "/dev/nvme2n1" else "", stderr="", returncode=0)
+
+    monkeypatch.setattr(gpu_splitting.shutil, "which", lambda name: f"/usr/sbin/{name}")
+    monkeypatch.setattr(gpu_splitting, "run_command", run_command)
+    plan = _raid_plan(tmp_path)
+    if signature:
+        with pytest.raises(RuntimeError, match="Refusing /dev/nvme2n1: it carries a signature .*gpt"):
+            gpu_splitting._check_target_device(plan.preflight, plan.target)
+    else:
+        gpu_splitting._check_target_device(plan.preflight, plan.target)
+    assert checked == ["/dev/nvme1n1", "/dev/nvme2n1"]
+
+
+@pytest.mark.parametrize("typed,one_disk", [("raid0", None), ("/dev/nvme2n1", "/dev/nvme2n1")])
+def test_one_question_joins_the_disks_or_takes_one(monkeypatch, tmp_path, typed, one_disk):
+    prompts = []
+    monkeypatch.setattr(gpu_splitting.console, "print", lambda *a, **k: None)
+    monkeypatch.setattr(gpu_splitting.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(gpu_splitting.Prompt, "ask", lambda prompt, **k: prompts.append(prompt) or typed)
+
+    assert gpu_splitting._confirm_plan(_raid_plan(tmp_path), yes=False) == one_disk
+    assert len(prompts) == 1
+
+
+@pytest.mark.parametrize("typed", ["", "no", "yes", "/dev/nvme0n1"])
+def test_any_other_answer_to_the_join_question_changes_nothing(monkeypatch, tmp_path, typed):
+    monkeypatch.setattr(gpu_splitting.console, "print", lambda *a, **k: None)
+    monkeypatch.setattr(gpu_splitting.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(gpu_splitting.Prompt, "ask", lambda *a, **k: typed)
+    with pytest.raises(gpu_splitting.click.Abort):
+        gpu_splitting._confirm_plan(_raid_plan(tmp_path), yes=False)
+
+
+def _run_raid_setup(monkeypatch, tmp_path):
+    commands = []
+    plan = _raid_plan(tmp_path)
+
+    def run_command(args, check=True, capture=True):
+        commands.append(args)
+        return CommandResult(args=args, stdout="", stderr="", returncode=0)
+
+    def load_mount_info(runner, target):
+        if ["mount", "/var/lib/docker"] in commands:
+            return MountInfo(target="/var/lib/docker", source="/dev/md127", fstype="xfs", options=["rw", "prjquota"])
+        return _docker_mount()
+
+    _patch_execute_setup_dependencies(monkeypatch, run_command, load_mount_info)
+    gpu_splitting._execute_setup(plan)
+    return commands, plan
+
+
+def test_setup_joins_the_disks_formats_the_volume_and_mounts_it_by_uuid(monkeypatch, tmp_path):
+    commands, plan = _run_raid_setup(monkeypatch, tmp_path)
+
+    create = ["mdadm", "--create", "/dev/md/lium-docker", "--run", "--level=0", "--raid-devices=2", "/dev/nvme1n1", "/dev/nvme2n1"]
+    assert commands.index(["systemctl", "mask", "docker"]) < commands.index(create)
+    assert commands.index(create) < commands.index(["mkfs.xfs", "-f", "/dev/md/lium-docker"])
+    assert not [c for c in commands if c[0] == "parted"]
+    assert Path(plan.fstab_path).read_text() == "UUID=uuid-test /var/lib/docker xfs defaults,pquota 0 0\n"
+
+
 def _lsblk(blockdevices):
     import json
 
@@ -447,6 +536,24 @@ def test_every_disk_under_an_mdraid_root_is_protected():
     verdicts = _verdicts(runner, "/dev/md0")
     assert verdicts["/dev/sda"] == verdicts["/dev/sdb"] == "protected_root_or_docker"
     assert verdicts["/dev/sdc"] == "blank_whole_disk"
+
+
+def test_a_usb_disk_that_reports_itself_as_fixed_is_no_spare_disk(monkeypatch):
+    monkeypatch.setattr(storage, "_device_node_exists", lambda device: True)
+    usb = {"rm": False, "tran": "usb"}
+    runner = _lsblk([
+        _dev("nvme1n1", "disk"),
+        {**_dev("sda", "disk"), **usb},
+        {**_dev("sdb", "disk", [_dev("sdb1", "part", pkname="sdb")]), **usb},
+    ])
+    devices = storage.load_block_devices(runner)
+    root = MountInfo(target="/", source="/dev/vda1", fstype="ext4", options=["rw"])
+
+    rows = {row.path: row for row in storage.evaluate_candidates(runner, devices, root, root)}
+
+    assert [path for path, row in rows.items() if row.allowed] == ["/dev/nvme1n1"]
+    assert rows["/dev/sda"].details == rows["/dev/sdb1"].details == "attached over usb, not a local disk"
+    assert auto_select_target(runner, devices, root, root).resolved_target == "/dev/nvme1n1"
 
 
 def test_a_disk_with_a_mounted_partition_is_never_offered_for_a_new_partition():

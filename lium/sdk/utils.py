@@ -68,6 +68,7 @@ GPU_TYPE_ALIASES = {
     "RTX6000PRO": "RTXPRO6000",
     "6000PRO": "RTXPRO6000",
     "PRO6000D": "RTXPRO6000D",
+    "170HX": "CMP170HX",
 }
 
 
@@ -85,6 +86,7 @@ def extract_gpu_type(machine_name: str) -> str:
         "NVIDIA A100-SXM4-80GB"                            -> "A100"
         "NVIDIA Tesla V100 Tensor Core GPU"                -> "V100"
         "NVIDIA GB10"                                      -> "GB10"
+        "NVIDIA CMP 170HX 80GB"                            -> "CMP170HX"
     """
     patterns = [
         # "RTX PRO 6000 Blackwell ..." must be tried before the plain RTX pattern, otherwise the
@@ -98,6 +100,8 @@ def extract_gpu_type(machine_name: str) -> str:
         (r"\b(G[BH])(\d{2,3})\b", lambda m: f"{m.group(1)}{m.group(2)}"),
         (r"([HBL])(\d{2,3}S?)", lambda m: f"{m.group(1)}{m.group(2)}"),
         (r"A(\d{2,4})", lambda m: f"A{m.group(1)}"),
+        # with the memory in the name the last-word fallback said "80GB"
+        (r"\bCMP\s*170HX\b", lambda m: "CMP170HX"),
         # Tesla-era names end in "GPU" ("NVIDIA Tesla V100 Tensor Core GPU"), so the last-word fallback said "GPU"
         (r"\b([VPTKM])(\d{1,3})\b", lambda m: f"{m.group(1)}{m.group(2)}"),
     ]
@@ -118,7 +122,7 @@ def normalize_gpu_short(gpu_short: str) -> str:
     return GPU_TYPE_ALIASES.get(key, key)
 
 
-def gpu_short_matches(gpu_short: str, gpu_type: str) -> bool:
+def gpu_short_matches(gpu_short: str, gpu_type: str, machine_name: str = "") -> bool:
     """Whether a user-typed short name names the GPU type extracted from a machine name.
 
     Exact after normalisation (``"rtx 4090"`` → ``RTX4090``), or a bare model number
@@ -126,6 +130,7 @@ def gpu_short_matches(gpu_short: str, gpu_type: str) -> bool:
     ``RTX6000``, ``RTXPRO6000`` and ``A6000`` alike (the caller gets every match).
     The number has to match whole: ``"100"`` matches ``H100`` and ``A100`` (both are
     "the 100s"), while ``"90"`` matches nothing.
+    Pass ``machine_name`` to keep the old CMP 170HX selector (``80GB`` or ``80``) tied to its capacity suffix.
     """
     wanted = normalize_gpu_short(gpu_short)
     # both sides normalised (DAH-2903): a fall-through name keeps its casing ("Ti", "Xp") and `--gpu ti` must still match
@@ -134,9 +139,25 @@ def gpu_short_matches(gpu_short: str, gpu_type: str) -> bool:
         return False
     if wanted == have:
         return True
+    if have == "CMP170HX" and machine_name:
+        capacity = re.search(r"\s(\d+)GB\s*$", machine_name, re.I)
+        if capacity and wanted in (capacity[1], f"{capacity[1]}GB"):
+            return True
     if wanted.isdigit():
         return _trailing_model_number(have) == wanted
     return False
+
+
+def gpu_name_matches(gpu: str, machine_name: str) -> bool:
+    """Whether ``gpu`` names this machine: by its short type (:func:`gpu_short_matches`), or by whole words of its
+    name as the rent API reads them, so the names the public feed and MCP print (``B300 SXM6 AC``) work too."""
+    if gpu_short_matches(gpu, extract_gpu_type(machine_name), machine_name):
+        return True
+    wanted = normalize_gpu_short(gpu)
+    words = re.split(r"[\s\-]+", machine_name.upper())
+    return bool(wanted) and any(
+        "".join(words[i:j]) == wanted for i in range(len(words)) for j in range(i + 1, len(words) + 1)
+    )
 
 
 def _trailing_model_number(gpu_type: str) -> str:

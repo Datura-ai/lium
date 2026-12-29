@@ -30,11 +30,12 @@ def _lium(monkeypatch, sent):
     monkeypatch.setattr(Lium, "_request", request)
 
 
-def test_request_machine_resolves_a_short_type_to_its_catalog_name(monkeypatch):
+@pytest.mark.parametrize("gpu", ["B300", "B300 SXM6 AC"])
+def test_request_machine_resolves_a_type_to_its_catalog_name(monkeypatch, gpu):
     sent = []
     _lium(monkeypatch, sent)
 
-    answer = Lium().request_machine("B300", 8)
+    answer = Lium().request_machine(gpu, 8)
 
     assert sent == [("POST", "/machine-requests", {"machine_name": "NVIDIA B300 SXM6 AC", "gpu_count": 8})]
     assert answer["provider_notified_count"] == 4
@@ -98,6 +99,20 @@ def test_request_command_auto_rent_names_the_missing_flags(monkeypatch):
     assert result.exit_code == 2
     assert "--auto-rent needs --max-price" in result.output
     assert sent == []
+
+
+def test_request_command_auto_rent_without_hours_runs_until_deleted(monkeypatch):
+    from types import SimpleNamespace
+
+    sent = []
+    _lium(monkeypatch, sent)
+    monkeypatch.setattr(Lium, "config", SimpleNamespace(ssh_public_keys=["ssh-ed25519 AAAA me"]), raising=False)
+
+    result = CliRunner().invoke(cli, ["request", "B300", "-n", "8", "--auto-rent", "--max-price", "6.5"])
+
+    assert result.exit_code == 0, result.output
+    assert "bills until you delete it" in " ".join(result.output.split())
+    assert sent[0][2]["hours"] is None and sent[0][2]["auto_rent"] is True
 
 
 def test_request_machine_auto_rent_without_a_template_leaves_the_choice_to_the_server(monkeypatch):
