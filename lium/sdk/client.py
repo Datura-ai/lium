@@ -156,6 +156,12 @@ MOVE_CHANGED_HINTS = {
     "rate_limited": "The pod was not changed. Wait a minute, look at its current price and backup, then decide again",
     "BACKUP_STORAGE_BUSY": "The pod was not changed. When that backup or restore has ended, look at the pod's current "
                            "price and backup, then decide again",
+    "own_rent_in_progress": "Wait for your earlier request's result and check 'lium ps'. Then look at the target, "
+                            "price and backup, and decide again",
+    "node_rent_in_progress": "Another rental is starting on that machine. Wait and check 'lium ps', then look at the "
+                             "target, price and backup, and decide again",
+    "node_unavailable": "That machine is not available. Check 'lium ps', then look at the target, price and backup, "
+                        "and decide again",
 }
 # "retry", "rent again": the API words most refusals of a move for a rent
 _REPEAT = r"(?:retry(?:ing)?|(?:rent|try|move)(?: it)? again)\b"

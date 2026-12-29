@@ -218,17 +218,24 @@ def test_a_rate_limited_move_is_a_refusal_and_is_not_sent_again(api):
     assert len(api.sent) == 1 and "decide again" in refused.value.hint
 
 
-@pytest.mark.parametrize("message, shown", [
-    ("The node's price changed. Please retry the rental.", "The node's price changed."),
-    ("This pod is already being deleted.", "This pod is already being deleted."),
+@pytest.mark.parametrize("status, code, message, shown", [
+    (409, "conflict", "The node's price changed. Please retry the rental.", "The node's price changed."),
+    (409, "conflict", "This pod is already being deleted.", "This pod is already being deleted."),
+    (400, "own_rent_in_progress", "Your earlier request to rent this node is still being processed. Wait for its "
+     "result and check your pods before retrying.",
+     "Your earlier request to rent this node is still being processed. Wait for its result and check your pods."),
+    (400, "node_rent_in_progress", "Another rental is already in progress on this node. Try again later.",
+     "Another rental is already in progress on this node."),
+    (400, "node_unavailable", "The validator that manages this node is not connected right now. Try again in a minute "
+     "or pick another node.", "The validator that manages this node is not connected right now."),
 ])
-def test_a_refused_move_never_says_retry(api, message, shown):
-    api.answers = [_Resp({"message": message, "error": {"code": "conflict", "hint": "Re-read it and retry."}}, 409)]
+def test_a_refused_move_never_says_retry(api, status, code, message, shown):
+    api.answers = [_Resp({"message": message, "error": {"code": code, "hint": "Re-read it and retry."}}, status)]
     lium = Lium(Config(api_key="test"))
     (pod,) = lium.ps()
     with pytest.raises(LiumError) as refused:
         lium.move(pod)
-    assert str(refused.value) == f"API error 409: {shown}"
+    assert str(refused.value) == f"API error {status}: {shown}"
     assert "retry" not in refused.value.hint and "decide again" in refused.value.hint
     assert "lium ps" in refused.value.hint and "not changed" not in refused.value.hint
 

@@ -421,7 +421,7 @@ print(r.status, r.exit_code, r.cleanup, r.cost_usd, r.missing_outputs)
 
 `status` is `succeeded`, `failed`, `timed_out`, `budget_exhausted`, `rent_failed`, `boot_failed` or `error`. When `cleanup` is `unknown`, a pod may still bill: check `ps()`. Further arguments go to `rent()`.
 
-**A longer job that you follow yourself.** `rental()` removes the pod however the block ends.
+**A longer job that you follow yourself.** `rental()` removes the pod however the block ends, unless a `move()` of it failed.
 
 ```python
 import time, uuid
