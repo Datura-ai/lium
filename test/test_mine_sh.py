@@ -64,6 +64,44 @@ def test_mine_sh_installs_git_and_curl_with_sudo_before_lium_runs(stock_ubuntu):
     assert calls[-1] == "lium mine --register tok" and install < len(calls) - 1
 
 
+def test_mine_sh_installs_python3_where_it_is_missing(stock_ubuntu):
+    env, log = stock_ubuntu
+    (Path(env["PATH"]) / "python3").unlink()
+
+    result = subprocess.run(["bash", str(MINE_SH), "--register", "tok"], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(c.endswith(" git curl python3") for c in log.read_text().splitlines())
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root needs no sudo")
+def test_mine_sh_without_sudo_says_to_log_in_as_root(stock_ubuntu):
+    env, log = stock_ubuntu
+    (Path(env["PATH"]) / "sudo").unlink()
+
+    result = subprocess.run(["bash", str(MINE_SH), "--register", "tok"], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1 and not log.exists()
+    assert "Log in as root (su -) and run the same command there." in result.stdout
+
+
+@pytest.mark.skipif(os.access("/usr/local/bin/lium", os.X_OK), reason="mine.sh would find lium outside PATH")
+def test_mine_sh_does_not_call_uv_installed_when_its_download_failed(stock_ubuntu):
+    env, _ = stock_ubuntu
+    _no_wait(env)
+    bin_dir = Path(env["PATH"])
+    (bin_dir / "lium").unlink()
+    (bin_dir / "sh").symlink_to(shutil.which("sh"))
+    _stub(bin_dir / "git", "exit 0\n")
+    _stub(bin_dir / "curl", "echo 'curl: (28) Failed to connect to astral.sh port 443' >&2\nexit 28\n")
+
+    result = subprocess.run(["bash", str(MINE_SH), "--register", "tok"], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 28, result.stdout + result.stderr
+    assert "Failed to connect to astral.sh" in result.stdout
+    assert "✓\x1b[0m Installing uv" not in result.stdout and "Installing lium-cli" not in result.stdout
+
+
 LISTS_LOCK_HELD = "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 4242 (apt-get)"
 
 
@@ -111,3 +149,94 @@ def test_mine_sh_without_apt_names_the_missing_tools_and_stops(stock_ubuntu):
     assert result.returncode == 1
     assert "Missing: git curl" in result.stdout
     assert not log.exists()
+
+
+STUCK = "Open a ticket at discord.gg/lium → #tickets → Provider / node problem (no Discord: support@lium.io)"
+
+
+def test_mine_sh_says_where_to_write_and_hands_over_to_lium_mine(stock_ubuntu):
+    env, _ = stock_ubuntu
+    # exit 7 and the installer's own PID: lium replaced it, so signals and the exit code are lium's
+    _stub(Path(env["PATH"]) / "lium", '[ "$2" = --help ] && echo "  --register TOKEN" && exit 0\necho "lium $$"\nexit 7\n')
+    for tool in ("git", "curl"):
+        _stub(Path(env["PATH"]) / tool, "exit 0\n")
+
+    installer = subprocess.Popen(
+        ["bash", str(MINE_SH), "--register", "tok"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    lines = installer.communicate(timeout=30)[0].splitlines()
+
+    assert installer.returncode == 7, lines
+    assert lines[-2].startswith("Stuck? " + STUCK)
+    assert "without your command and any token, API key, private key, seed phrase or password" in lines[-2]
+    assert lines[-1] == f"lium {installer.pid}"
+
+
+@pytest.mark.parametrize("bootstrap, expected", [(False, 7), (True, 1)])
+def test_mine_sh_keeps_exit_code_when_stdout_closes_before_the_hint(stock_ubuntu, bootstrap, expected):
+    env, _ = stock_ubuntu
+    bin_dir = Path(env["PATH"])
+    if bootstrap:
+        del env["LIUM_INSTALLER_REEXEC"]
+        (bin_dir / "mktemp").unlink()
+        ready = "Failed to create temp file"
+        setup = 'echo() { unset -f echo; builtin echo "$@"; read -r -t 10 || exit 99; }'
+    else:
+        ready = "checking --help"
+        setup = "exec 3>&1"
+        _stub(
+            bin_dir / "lium",
+            'if [ "$2" = --help ]; then\n'
+            '  echo "checking --help" >&3\n  read -r -t 10 || exit 99\n  echo "  --register TOKEN"\n  exit 0\nfi\nexit 7\n',
+        )
+
+    with subprocess.Popen(
+        ["bash", "-c", setup + '\nsource "$@"', "bash", str(MINE_SH), "--register", "tok"],
+        env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    ) as installer:
+        assert any(line.strip() == ready for line in installer.stdout)
+        installer.stdout.close()
+        installer.stdin.write("\n")
+        installer.stdin.close()
+        assert installer.wait(timeout=30) == expected
+
+
+def test_mine_sh_says_where_to_write_when_it_stops_before_lium(stock_ubuntu):
+    env, log = stock_ubuntu
+    (Path(env["PATH"]) / "apt-get").unlink()
+
+    result = subprocess.run(["bash", str(MINE_SH), "--register", "tok"], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1 and not log.exists()
+    assert result.stdout.rstrip().splitlines()[-1].startswith("Stuck? " + STUCK)
+
+
+@pytest.mark.skipif(os.access("/usr/local/bin/lium", os.X_OK), reason="mine.sh would find lium outside PATH")
+@pytest.mark.parametrize("error", ["Cannot reach the package index", "Failed to initialize cache"])
+def test_mine_sh_says_where_to_write_when_uv_install_exits_2(stock_ubuntu, error):
+    env, _ = stock_ubuntu
+    del env["LIUM_INSTALLER_REEXEC"]
+    _no_wait(env)
+    bin_dir = Path(env["PATH"])
+    (bin_dir / "lium").unlink()
+    _stub(bin_dir / "uv", f'[ "$*" = "tool install lium.io" ] || exit 1\necho "{error}" >&2\nexit 2\n')
+
+    result = subprocess.run(
+        ["bash", "-s", "--", "--register", "tok"], input=MINE_SH.read_text(), env=env, capture_output=True, text=True
+    )
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"{error}\nStuck? {STUCK}" in result.stdout
+    assert result.stdout.count(STUCK) == 1
+
+
+@pytest.mark.parametrize("tool", ["mktemp", "cat", "chmod"])
+def test_mine_sh_says_where_to_write_when_pipe_setup_fails(stock_ubuntu, tool):
+    env, _ = stock_ubuntu
+    del env["LIUM_INSTALLER_REEXEC"]
+    (Path(env["PATH"]) / tool).unlink()
+
+    result = subprocess.run(["bash", "-s"], input=MINE_SH.read_text(), env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    assert result.stdout.rstrip().splitlines()[-1].startswith("Stuck? " + STUCK)

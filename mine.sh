@@ -3,14 +3,18 @@
 # curl -fsSL https://raw.githubusercontent.com/Datura-ai/lium-cli/main/mine.sh | bash -s -- -k <HOTKEY>
 #   or, from the portal's Add Node page: ... | bash -s -- --register <TOKEN>   (adds the node to your account and waits until it is listed)
 
+LIUM_INSTALL_HINT="Stuck? Open a ticket at discord.gg/lium → #tickets → Provider / node problem (no Discord: support@lium.io) with the error message, without your command and any token, API key, private key, seed phrase or password: we help until your node is listed."
+
 # If running from pipe, save to temp file and re-execute
 # (Preserves interactive capabilities if needed)
 if [[ ! -t 0 ]] && [[ -z "$LIUM_INSTALLER_REEXEC" ]]; then
-    TEMP_SCRIPT=$(mktemp) || { echo "Failed to create temp file"; exit 1; }
+    bootstrap_error() { echo "$1"; (echo "$LIUM_INSTALL_HINT") || :; exit 1; }
+    TEMP_SCRIPT=$(mktemp) || bootstrap_error "Failed to create temp file"
     trap 'rm -f "$TEMP_SCRIPT"' EXIT INT TERM
-    cat > "$TEMP_SCRIPT" || { echo "Failed to write installer script"; exit 1; }
-    chmod 700 "$TEMP_SCRIPT" || { echo "Failed to make script executable"; exit 1; }
-    export LIUM_INSTALLER_REEXEC=1
+    cat > "$TEMP_SCRIPT" || bootstrap_error "Failed to write installer script"
+    chmod 700 "$TEMP_SCRIPT" || bootstrap_error "Failed to make script executable"
+    # The saved script starts after this block, so pass the hint to the child.
+    export LIUM_INSTALLER_REEXEC=1 LIUM_INSTALL_HINT
 
     if { true < /dev/tty; } 2>/dev/null; then
         bash "$TEMP_SCRIPT" "$@" < /dev/tty
@@ -30,6 +34,9 @@ NC='\033[0m'
 
 log_ok() { echo -e "${GREEN}✓${NC} $1"; }
 log_err() { echo -e "${RED}✗${NC} $1"; }
+
+# In a subshell: a reader that has gone away must not change the exit code
+trap '(( $? == 0 )) || (echo "$LIUM_INSTALL_HINT") || :' EXIT
 
 LIUM_ARGS=("$@")
 
@@ -83,9 +90,9 @@ run_with_timer() {
     rm -f "$log_file"
 }
 
-# A stock Ubuntu desktop has neither: uv's installer is fetched with curl, and `lium mine` step 1 clones with git.
-# Installed here, as root, before anything uses them.
-OS_TOOLS=(git curl)
+# A stock Ubuntu desktop has no git and no curl: uv's installer is fetched with curl, and `lium mine` step 1 clones with
+# git. The Sysbox setup needs python3. Installed here, as root, before anything uses them.
+OS_TOOLS=(git curl python3)
 # A fresh machine often runs its own apt (unattended-upgrades) at boot: wait for it rather than fail
 APT_LOCK_WAIT_S=600
 
@@ -125,7 +132,9 @@ ensure_os_tools() {
 
 install_uv() {
     # Install uv package manager (fast, better dependency resolution)
-    curl -LsSf https://astral.sh/uv/install.sh | sh
+    # pipefail: without it a curl that got nothing still reads as installed
+    set -o pipefail
+    curl -LsSf --connect-timeout 20 https://astral.sh/uv/install.sh | sh
 }
 
 install_lium() {
@@ -158,9 +167,9 @@ main() {
     echo -e "${BLUE}══════════════════════════════════════${NC}"
     echo ""
 
-    # Basic Pre-flight check
-    if ! command_exists python3; then
-        log_err "Python3 is not installed. Please install Python3 and try again."
+    # Debian installs no sudo when it is set up with a root password
+    if [[ $EUID -ne 0 ]] && ! command_exists sudo; then
+        log_err "This install needs root, and this machine has no sudo. Log in as root (su -) and run the same command there."
         exit 1
     fi
 
@@ -205,6 +214,9 @@ main() {
             exit 1
         fi
     fi
+
+    # Before the start: `exec` hands signals and the exit code to lium, so nothing of this script runs after it
+    (echo "$LIUM_INSTALL_HINT") || :
 
     # Execute lium mine
     if [[ ${#LIUM_ARGS[@]} -gt 0 ]]; then
