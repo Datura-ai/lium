@@ -3070,8 +3070,10 @@ class Lium:
         if not has_workspace_key(self):
             return
         requested = self.config.workspace
+        # without a saved ID the error names the workspace: read it now, apart from the answer this client shares
+        reader = self.workspaces if self.config.workspace_id else WorkspacesClient(self)
         try:
-            workspace, reason = self.workspaces.current(), "GET /users/me names no workspace for it"
+            workspace, reason = reader.current(), "GET /users/me names no workspace for it"
         except (LiumError, requests.RequestException) as e:
             workspace, reason = None, f"GET /users/me failed: {type(e).__name__}"
         if workspace is None:

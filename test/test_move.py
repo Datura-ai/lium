@@ -737,6 +737,21 @@ def test_a_saved_key_without_a_workspace_id_changes_nothing(api, tmp_path):
     assert CliRunner().invoke(cli, args, env={"LIUM_WORKSPACE": None}).exit_code == 0 and len(api.sent) == 1
 
 
+def test_sdk_without_a_saved_id_the_error_has_the_current_workspace_name(api, monkeypatch, tmp_path):
+    (tmp_path / ".lium").mkdir()
+    (tmp_path / ".lium" / "config.ini").write_text("[workspace.research]\napi_key = workspace-owner\n")
+    lium = Lium(workspace="research")
+    (pod,) = lium.ps()
+    before = {"workspace": {"id": "ws-2", "name": "Research", "role": "owner"}}
+    monkeypatch.setattr(lium.workspaces, "_me_payload", lambda: before)  # read before the rename, kept by this client
+    api.workspace = {"id": "ws-2", "name": "Ops", "role": "owner"}
+    assert lium.workspaces.current().name == "Research"
+    with pytest.raises(LiumError) as refused:
+        lium.move(pod)
+    assert refused.value.code == "workspace_mismatch" and not api.sent
+    assert "acts in Ops" in str(refused.value) and "ws-2" not in f"{refused.value} {refused.value.hint}"
+
+
 @pytest.mark.parametrize("me", [requests.ReadTimeout("no answer"), _Resp({}), _Resp({"message": "Busy"}, 503)])
 def test_sdk_a_saved_key_without_a_known_workspace_moves_nothing(api, monkeypatch, tmp_path, me):
     (tmp_path / ".lium").mkdir()
