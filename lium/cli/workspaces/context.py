@@ -57,24 +57,32 @@ def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) ->
     ``lium workspaces use`` / ``--workspace`` is not the one the key acts in, the line is a warning that
     says so. With ``acting=True`` (``up`` / ``rm`` / ``move``: a rental or a removal follows) and a key saved for
     a workspace (an explicit ``--workspace`` / LIUM_WORKSPACE, or the stored default), both cases are refusals
-    instead (exit 2): a key that acts elsewhere, and a key whose workspace could not be read — nothing is rented
-    or removed in a workspace the user did not name, and nothing is rented or removed unverified.
+    instead (exit 2): a key that acts elsewhere, and a key whose workspace could not be read or is missing from
+    the answer — nothing is rented or removed in a workspace the user did not name, and nothing is rented or
+    removed unverified.
     """
+    error = None
     try:
         workspace = lium.workspaces.current()
     except (LiumError, requests.RequestException) as e:
+        workspace, error = None, e
+    if workspace is None:
         if acting and has_workspace_key(lium):
+            requested = lium.config.workspace
             raise CliFailure(
                 "workspace_unverified",
-                f"Not acting in '{lium.config.workspace}': GET /users/me failed ({e}), so the saved key's workspace "
-                "could not be checked; retry, or run `lium workspaces` to see the full error",
+                f"Not acting in '{requested}': GET /users/me failed ({error}), so the saved key's workspace "
+                "could not be checked; retry, or run `lium workspaces` to see the full error"
+                if error
+                else f"Not acting in '{requested}': GET /users/me names no workspace for the saved key, so it could not "
+                f"be checked; run `lium keys create <name> --workspace {requested} --save` to get a key that acts there",
                 EXIT_CONFIGURATION_ERROR,
             )
-        (ui.notice_warning if on_stderr else ui.warning)(
-            f"Workspace not shown — GET /users/me failed: {escape(str(e))}. Run `lium workspaces` to see the full error."
-        )
-        return
-    if workspace is None:
+        if error:
+            (ui.notice_warning if on_stderr else ui.warning)(
+                f"Workspace not shown — GET /users/me failed: {escape(str(error))}. "
+                "Run `lium workspaces` to see the full error."
+            )
         return
     requested, requested_id = lium.config.workspace, lium.config.workspace_id
     if not acts_elsewhere(workspace, requested, requested_id):
