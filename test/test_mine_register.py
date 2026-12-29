@@ -447,8 +447,11 @@ def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, 
 
 @pytest.mark.parametrize("seconds_left, answers, list_limit, waits", [
     (3600, [False, "7", True], None, [15, 7]),
-    (5, ["15"], None, []),   # the token ends before the retry: the add goes out while it is valid
-    (19, [False, True], "15", [14]),   # closed, only the node list is rate limited, open at second 10: no add at second 0
+    # the add goes out 4 s before the token ends at the latest, also without another check
+    (5, ["15"], None, [1]),
+    (19, [False], "15", [15]),   # only the node list is rate limited, open at second 10
+    (20, [False, "1"], None, [15, 1]),   # still closed at second 15, open at second 16
+    (8, [False], None, [4]),   # nothing rate limited, open at second 4
 ])
 def test_a_rate_limited_port_check_is_retried_after_retry_after(
         monkeypatch, tmp_path, seconds_left, answers, list_limit, waits):
@@ -556,7 +559,7 @@ def test_mine_register_continues_when_setup_advice_times_out(monkeypatch, tmp_pa
     args = ["--register", token, "--dir", str(target), "--wait", "0"]
     result = CliRunner().invoke(mine.mine_command, args)
     assert result.exit_code == 0, result.output
-    assert "Skipped." in result.output and "timed out after 60s" in result.output
+    assert "Skipped." in result.output and "Driver and disk checks timed out after 60s" in result.output
     assert portal.calls[0]["method"] == "POST"
 
 

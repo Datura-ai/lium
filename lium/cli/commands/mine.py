@@ -154,24 +154,33 @@ def _exists(cmd: str) -> bool:
 
 _DOWNLOAD_HOSTS = ("github.com", "release-assets.githubusercontent.com", "download.docker.com", "nvidia.github.io",
                    "registry-1.docker.io", "auth.docker.io")
+_DOWNLOAD_ANSWER_SECS = 10
 
 
 def _blocked_downloads() -> str:
     """Names the hosts a failed install could not download from; empty when all of them answer."""
-    from concurrent.futures import ThreadPoolExecutor
+    import threading
 
     import requests
 
-    def blocked(host: str) -> bool:
-        try:
-            requests.head(f"https://{host}", timeout=10)
-        except requests.RequestException:
-            return True
-        return False
+    answered = set()
 
-    with ThreadPoolExecutor() as pool:
-        hosts = [host for host, no in zip(_DOWNLOAD_HOSTS, pool.map(blocked, _DOWNLOAD_HOSTS)) if no]
-    return (f"\nThis machine cannot reach {', '.join(hosts)}. The install downloads from there: open outgoing port "
+    def ask(host: str) -> None:
+        try:
+            requests.head(f"https://{host}", timeout=_DOWNLOAD_ANSWER_SECS)
+        except requests.RequestException:
+            return
+        answered.add(host)
+
+    # daemon threads: requests' timeout leaves out the name lookup, and a stuck one must not hold up the exit
+    threads = [threading.Thread(target=ask, args=(host,), daemon=True) for host in _DOWNLOAD_HOSTS]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + _DOWNLOAD_ANSWER_SECS
+    for thread in threads:
+        thread.join(max(0, deadline - time.monotonic()))
+    hosts = [host for host in _DOWNLOAD_HOSTS if host not in answered]
+    return (f"This machine cannot reach {', '.join(hosts)}. The install downloads from there: open outgoing port "
             "443 to these addresses, or use a network that lets them through, then run the same command again.") if hosts else ""
 
 
@@ -346,7 +355,7 @@ def _setup_advice(compute_dir: Path, *names: str) -> str:
     try:
         out, _ = _run(cmd, check=False, timeout=_QUICK_CHECK_SECS)
     except RuntimeError:
-        console.warning(f"{' and '.join(names)} timed out after {_QUICK_CHECK_SECS}s.")
+        console.warning(f"{'Driver and disk checks' if len(names) > 1 else 'Driver check'} timed out after {_QUICK_CHECK_SECS}s.")
         return ""
     results = re.split(r"\n(?=  (?:PASS|FIX|SKIP) )", "\n" + re.sub(r"\x1b\[[0-9;]*m", "", out))
     return "\n".join(r for r in results if r.startswith("  FIX ")).rstrip()
@@ -715,6 +724,9 @@ def _check_free_disk(executor_dir: Path):
         content = _image_store_root("type==io.containerd.content.v1,id==content")
         if content and free_on(content) < NODE_IMAGES_GIB * GIB:
             raise Exception(f"Not enough free disk on {content}: {NODE_IMAGES_GIB} GiB needed to download the images.")
+    # the containers' settings and named volumes stay in Docker's own directory, wherever the images go
+    if free_on(docker_root) < GIB:
+        raise Exception(f"Not enough free disk on {docker_root}: 1 GiB needed for Docker's own files and the node's volumes.")
 
 
 def _settle_sudo():
@@ -1912,7 +1924,10 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         from rich.markup import escape
 
         # soft_wrap: a hard wrap cuts the command the owner copies
-        console.error(f"❌ {escape(str(e))}{_blocked_downloads()}", soft_wrap=True)
+        console.error(f"❌ {escape(str(e))}", soft_wrap=True)
+        blocked = _blocked_downloads()
+        if blocked:
+            console.error(blocked, soft_wrap=True)
         raise SystemExit(1)   # a failed step is a failed command: mine.sh and scripts read the exit code
 
     if token:
@@ -1996,20 +2011,21 @@ def _register_and_wait(
             port = reg.executor_port(executor_dir)
             ip = ip_override or reg.public_ipv4_or_fail(_get_public_ip())
             price_per_gpu = reg.resolve_price(gpu_type, price)
-            # a closed port gets the node refused: wait for the owner's port forward instead of ending the install there
-            deadline = time.monotonic() + wait_minutes * 60
-            checked_address = False
+            # a closed port gets the node refused: wait for the owner's port forward instead of ending the install there.
+            # At most until 4 s before the token ends: the add needs it too (0 or less left = this machine's clock is ahead)
+            wait_s, left = wait_minutes * 60, token.seconds_left()
+            if left is not None and left > 0:
+                wait_s = min(wait_s, left - 4)
+            deadline = time.monotonic() + wait_s
+            checked_address = closed = False
             while time.monotonic() < deadline:
-                detail = f"port {port} is closed from outside: open it, and this goes on by itself"
-                delay = 15
                 retry_delays = []
-                closed = False
                 try:
                     closed = reg.port_reachable(http, ip, port) is False
                     if not closed:
                         break
-                except reg.ProviderError as exc:
-                    retry_delays.append(exc.context.get("retry_after") or delay)
+                except reg.ProviderError as exc:   # says nothing about the port: one seen closed stays closed
+                    retry_delays.append(exc.context.get("retry_after") or 15)
                 if not checked_address:
                     try:
                         if reg.find_node(http, miner_hotkey=token.miner_hotkey, ip_address=ip, port=port) is not None:
@@ -2017,19 +2033,10 @@ def _register_and_wait(
                         checked_address = True
                     except reg.ProviderError as exc:
                         if exc.code == reg.PORTAL_RATE_LIMIT:
-                            retry_delays.append(exc.context.get("retry_after") or delay)
-                if retry_delays:
-                    detail = "portal rate limit: retrying the port check"
-                    delay = max(1, *retry_delays)
-                    left = token.seconds_left()
-                    # the add needs the token too: send it now if the token ends before the next check (5 s) has answered.
-                    # Not for a port just seen closed, which gets it refused: check that one again while the token is valid
-                    if left is not None and left <= delay + 5:
-                        if not closed:
-                            break
-                        delay = max(1, left - 5)
-                show(detail)
-                time.sleep(min(delay, max(0, deadline - time.monotonic())))
+                            retry_delays.append(exc.context.get("retry_after") or 15)
+                show(f"port {port} is closed from outside: open it, and this goes on by itself" if closed
+                     else "portal rate limit: retrying the port check")
+                time.sleep(min(max(1, *(retry_delays or [15])), max(0, deadline - time.monotonic())))
             show("")
             record = reg.register_node(
                 http,

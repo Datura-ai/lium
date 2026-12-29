@@ -101,6 +101,30 @@ def test_a_failed_step_names_the_download_hosts_the_machine_cannot_reach(monkeyp
     assert mine._blocked_downloads() == ""
 
 
+def test_a_failed_step_shows_its_error_before_a_name_lookup_that_hangs(monkeypatch, tmp_path):
+    import threading
+
+    import requests
+
+    errors, printed_first, lookup = [], [], threading.Event()
+
+    def head(url, timeout):   # requests' timeout does not cover the name lookup
+        printed_first.append(list(errors))
+        lookup.wait(30)
+
+    monkeypatch.setattr(requests, "head", head)
+    monkeypatch.setattr(mine, "_DOWNLOAD_ANSWER_SECS", 0.2)
+    monkeypatch.setattr(mine.console, "error", lambda text, **k: errors.append(text))
+    monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: (_ for _ in ()).throw(Exception("git stopped")))
+    started = time.monotonic()
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(tmp_path)])
+    took = time.monotonic() - started
+    lookup.set()
+    assert result.exit_code == 1 and took < 10
+    assert printed_first == [["❌ git stopped"]] * len(mine._DOWNLOAD_HOSTS)
+    assert errors[1].startswith("This machine cannot reach github.com, ")
+
+
 def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
     """The failure text carries tool output verbatim (compose `ps -a`, log tails): a `[type=…]` token from a
     pydantic error or a `[/x]` is Rich markup and used to be eaten — or to raise MarkupError in place of the diagnosis."""
@@ -129,7 +153,8 @@ SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker
     ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False, False),  # 46 GiB at the plugin's root, 190 on its snapshots disk
     ("overlay2", 46, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
     ("io.containerd.snapshotter.v1", 46, 190, False, OWN_SOCKET, True, True),        # Docker's own containerd: a folder only root may open
-    ("io.containerd.snapshotter.v1", 190, 0, False, OWN_SOCKET, True, False),
+    ("io.containerd.snapshotter.v1", 190, 20, False, OWN_SOCKET, True, False),       # no room for the downloaded layers
+    ("io.containerd.snapshotter.v1", 190, 0, False, SERVICE_SOCKET, True, False),    # 40 GiB for them, Docker's own directory is full
 ])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
         monkeypatch, tmp_path, store, images_gib, docker_gib, cached, socket, stops, names_docker):
@@ -154,7 +179,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     def disk_usage(path):
         if path == "/images/snapshots" and socket == OWN_SOCKET:
             raise PermissionError(path)
-        free_gib = {"/images": 46, "/images/snapshots": images_gib, "/docker": docker_gib, "/docker/content": docker_gib}
+        free_gib = {"/images": 46, "/images/snapshots": images_gib, "/docker": docker_gib, "/docker/content": docker_gib or 40}
         return SimpleNamespace(free=free_gib[path] * 1024**3)
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
@@ -163,7 +188,8 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     if stops:
         needed_gib = 100 if cached else 130
         expected = (f"46.0 GiB free on /images/snapshots, {needed_gib} GiB needed" if images_gib < needed_gib else
-                    "Not enough free disk on /docker/content: 30 GiB needed")
+                    "Not enough free disk on /docker/content: 30 GiB needed" if docker_gib else
+                    "Not enough free disk on /docker: 1 GiB needed")
         with pytest.raises(Exception, match=expected) as err:
             mine._check_free_disk(tmp_path)
         if images_gib < needed_gib:
