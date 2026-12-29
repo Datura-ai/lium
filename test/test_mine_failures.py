@@ -8,12 +8,10 @@
   advertises `SSH_PUBLIC_PORT or SSH_PORT`, so validators were sent to a port nothing listens on.
 """
 import os
-import shlex
 import signal
 import subprocess
 import sys
 import time
-from fnmatch import fnmatch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -122,54 +120,43 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
     assert "[type=int_parsing, input_value='', input_type=str]" in flat and "[/x]" in flat, result.output
 
 
-SERVICE_SOCKET = "/run/containerd/containerd.sock"
-OWN_SOCKET = "/var/run/docker/containerd/containerd.sock"
+SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker/containerd/containerd.sock"
 
 
-@pytest.mark.parametrize("store, system_gib, containers, stops, recipe, socket", [
-    ("io.containerd.snapshotter.v1", 46, 0, True, True, SERVICE_SOCKET),    # the images fill the system disk, the big disk stays empty
-    ("io.containerd.snapshotter.v1", 46, 1, True, False, SERVICE_SOCKET),   # the switch would hide it, stopped or restarting too
-    ("io.containerd.snapshotter.v1", 300, 0, False, False, SERVICE_SOCKET),
-    ("overlay2", 46, 0, False, False, SERVICE_SOCKET),                      # the images go to Docker's own directory
-    # Docker on another containerd than the service: that one's disk counts, not the service's
-    ("io.containerd.snapshotter.v1", 46, 0, True, True, "/run/own/containerd.sock"),
-    ("io.containerd.snapshotter.v1", 46, 0, True, True, OWN_SOCKET),        # Docker's own containerd: a folder only root may open
+@pytest.mark.parametrize("store, images_gib, docker_gib, cached, socket, stops, names_docs", [
+    ("io.containerd.snapshotter.v1", 46, 190, False, SERVICE_SOCKET, True, True),    # the images fill the system disk, the big disk stays empty
+    ("io.containerd.snapshotter.v1", 46, 105, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
+    ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False, False),
+    ("overlay2", 46, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
+    ("io.containerd.snapshotter.v1", 46, 190, False, OWN_SOCKET, True, True),        # Docker's own containerd: a folder only root may open
 ])
-def test_the_disk_check_measures_where_docker_keeps_its_images(monkeypatch, tmp_path, store, system_gib, containers, stops, recipe, socket):
+def test_the_disk_check_measures_where_docker_keeps_its_images(
+        monkeypatch, tmp_path, store, images_gib, docker_gib, cached, socket, stops, names_docs):
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
-    docker_root, containerd = tmp_path / "docker", tmp_path / "containerd"
-    docker_root.mkdir()
-    containerd.mkdir()
-    listeners = {SERVICE_SOCKET: (11, tmp_path / "service"), socket: (22, containerd)}
-
     def run(cmd, **k):
-        if "ss -xlp" in cmd:
-            return "".join(f'u_str LISTEN 0 4096 {path} 1 * 0 users:(("containerd",pid={pid},fd=9))\n'
-                           for path, (pid, _) in listeners.items() if fnmatch(path, shlex.split(cmd)[-1])), ""
-        if "/proc/" in cmd:
-            return next(f"{root}/io.containerd.metadata.v1.bolt/meta.db"
-                        for pid, root in listeners.values() if f"/proc/{pid}/fd" in cmd), ""
+        if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
+            assert f"--address {socket} " in cmd and "type==io.containerd.snapshotter.v1,id==overlayfs" in cmd
+            return "Type:  io.containerd.snapshotter.v1\nExports:\n               root      /images\nCapabilities: rebase\n", ""
         if "stat -f" in cmd:
-            return f"{system_gib * 1024**2} 1024\n", ""
-        if "{{.Containers}}" in cmd:
-            return f"{containers}\n", ""
-        if "Containerd.Address" in cmd:
-            return f"{socket}\n", ""
-        return f'[["driver-type","{store}"]]' if "DriverStatus" in cmd else str(docker_root), ""
+            return f"{images_gib * 1024**2} 1024\n", ""
+        for field, value in {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}": "overlayfs\n",
+                             ".Containerd.Address": f"{socket}\n", ".DockerRootDir": "/docker\n"}.items():
+            if field in cmd:
+                return value, ""
+        raise AssertionError(cmd)
 
     def disk_usage(path):
-        if path == str(containerd) and socket == OWN_SOCKET:
+        if path == "/images" and socket == OWN_SOCKET:
             raise PermissionError(path)
-        return SimpleNamespace(free=(system_gib if path == str(containerd) else 190) * 1024**3)
+        return SimpleNamespace(free={"/images": images_gib, "/docker": docker_gib}[path] * 1024**3)
 
-    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
     monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine.shutil, "disk_usage", disk_usage)
     if stops:
-        with pytest.raises(Exception, match=f"46.0 GiB free on {containerd}, 130 GiB needed") as err:
+        with pytest.raises(Exception, match=f"46.0 GiB free on /images, {100 if cached else 130} GiB needed") as err:
             mine._check_free_disk(tmp_path)
-        assert ('"containerd-snapshotter": false' in str(err.value)) is recipe
-        assert ("(190 GiB free)" in str(err.value)) is recipe
+        assert ("(190 GiB free)" in str(err.value)) is ("docker-storage#" in str(err.value)) is names_docs
     else:
         mine._check_free_disk(tmp_path)
 

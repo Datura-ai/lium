@@ -376,6 +376,16 @@ def _stub_host(
     return target, executor_dir
 
 
+@pytest.mark.parametrize("policy, lookups", [("DROP", 0), ("ACCEPT", 1)])
+def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(monkeypatch, policy, lookups) -> None:
+    asked = []
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (f"-P INPUT {policy}\n", ""))
+    monkeypatch.setattr(mine, "_get_public_ip", lambda: asked.append(1) or "Unable to determine")
+    monkeypatch.setattr(reg, "port_reachable", lambda *a: pytest.fail("no address to check"))
+    mine._warn_closed_ports(None, None, {8080: 8080})
+    assert len(asked) == lookups
+
+
 def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_is_open(monkeypatch, tmp_path) -> None:
     """Owners read "port 8080 can't be reached" only after the whole install, as the portal's refusal of the node."""
     target, _ = _stub_host(monkeypatch, tmp_path)

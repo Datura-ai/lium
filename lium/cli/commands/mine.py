@@ -59,7 +59,7 @@ def _get_public_ip() -> str:
 
     for service in services:
         # check=False: a service that is down (curl exit 6/7/28) is skipped, the next one is asked
-        out, _ = _run(f"curl -4 -s {service}", check=False)
+        out, _ = _run(f"curl -4 -s --max-time 5 {service}", check=False)
         ip = out.strip()
         # Validate IPv4 format (strict check for valid octets)
         if re.match(r"^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$", ip):
@@ -640,24 +640,20 @@ def _node_images_present(executor_dir: Path) -> bool:
     return True
 
 
-def _containerd_root() -> str:
-    """The containerd that serves Docker's socket holds its metadata DB open under its live root, however that was set."""
+def _image_store_root() -> str:
+    """Where the containerd that Docker uses unpacks the images and keeps the containers' files; "" when it doesn't say."""
+    driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
     address = _run("docker info --format '{{.Containerd.Address}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
-    # the leading * also finds a socket that was opened through /var/run
-    socket = "*" + os.path.realpath(address or "/run/containerd/containerd.sock")
     sudo = "" if os.geteuid() == 0 else "sudo -n "
-    listener = re.search(r"pid=(\d+)", _run(f"{sudo}ss -xlp src {shlex.quote(socket)}", check=False,
-                                            timeout=_QUICK_CHECK_SECS)[0])
-    if not listener:
-        return ""
-    database = "/io.containerd.metadata.v1.bolt/meta.db"
-    path = _run(f"{sudo}find /proc/{listener[1]}/fd -lname '*{database}' -printf '%l' -quit", check=False,
-                timeout=_QUICK_CHECK_SECS)[0]
-    return path.removesuffix(database)
+    plugin = _run(f"{sudo}ctr --address {shlex.quote(address or '/run/containerd/containerd.sock')} plugins ls -d "
+                  + shlex.quote(f"type==io.containerd.snapshotter.v1,id=={driver}"),
+                  check=False, timeout=_QUICK_CHECK_SECS)[0]
+    root = re.search(r"^\s*root\s+(/.*\S)", plugin, re.MULTILINE)
+    return root[1] if root else ""
 
 
 def _check_free_disk(executor_dir: Path):
-    from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
+    from ..mine.storage import IMAGE_STORE_DOC_URL, NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
     def free_on(path: str) -> int:
         try:
@@ -669,20 +665,17 @@ def _check_free_disk(executor_dir: Path):
             return int(blocks) * int(size)
 
     docker_root = _run("docker info --format '{{.DockerRootDir}}'", check=False)[0].strip() or "/var/lib/docker"
-    root, fix = docker_root, "Use a host with a disk of at least 160 GB, or free space and run the same command again."
+    root = docker_root
     # Docker 29's image store keeps the images and the containers' files there, whatever Docker's own directory is
     if "io.containerd.snapshotter" in _run("docker info --format '{{json .DriverStatus}}'", check=False)[0]:
-        root = _containerd_root() or docker_root
+        root = _image_store_root() or docker_root
     needed_gib = NODE_FREE_DISK_GIB + (0 if _node_images_present(executor_dir) else NODE_IMAGES_GIB)
     if free_on(root) < needed_gib * GIB:
-        # the switch below hides every container Docker has now, a renter's among them
-        if (free_on(docker_root) >= needed_gib * GIB
-                and _run("docker info --format '{{.Containers}}'", check=False)[0].strip() == "0"):
-            fix = (f"Docker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free). To "
-                   "use that disk (not with ZFS on Ubuntu 22.04), add this to /etc/docker/daemon.json:\n"
-                   '  "features": { "containerd-snapshotter": false }\n'
-                   "then run `sudo systemctl restart docker` and the same command again. Docker no longer shows the images "
-                   "it has now.")
+        fix = f"Free space on {root} and run the same command again, or use a host with a disk of at least 160 GB."
+        # moved there, the images have to be pulled again
+        if free_on(docker_root) >= (NODE_FREE_DISK_GIB + NODE_IMAGES_GIB) * GIB:
+            fix += (f"\nDocker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free). "
+                    f"How to move them: {IMAGE_STORE_DOC_URL}")
         raise Exception(
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
@@ -912,7 +905,7 @@ def _host_ports_from_answers(answers: dict) -> dict[str, int]:
     return ports
 
 
-def _warn_closed_ports(http, ip: str, ports: dict[int, int]) -> None:
+def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
     """Before any download: listen on the node's ports ({port on this host: port outside}) and have the portal dial
     them, so a missing port forward shows in the first minute, not when the node is added. The install goes on."""
     from . import mine_register as reg
@@ -920,6 +913,9 @@ def _warn_closed_ports(http, ip: str, ports: dict[int, int]) -> None:
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     # firewall rules on this host stop this listener, but not the ports Docker publishes: a "closed" would say nothing
     if _run(f"{sudo}iptables -S INPUT", check=False, timeout=_QUICK_CHECK_SECS)[0].strip() != "-P INPUT ACCEPT":
+        return
+    ip = ip or _get_public_ip()
+    if ip == "Unable to determine":   # step 7 asks again
         return
     closed = []
     for inside, outside in ports.items():
@@ -936,8 +932,8 @@ def _warn_closed_ports(http, ip: str, ports: dict[int, int]) -> None:
     if not closed:
         return
     names = " and ".join(map(str, closed))
-    text = (f"The internet can't reach TCP port {names} of this machine at {ip}. Without that the portal can't add the "
-            f"node.\nWhile the install runs, open {names} and the renting ports in your router or cloud firewall and "
+    text = (f"The internet can't reach TCP port {names} of this machine at {ip}. That can keep the node from being "
+            f"validated and listed.\nWhile the install runs, open {names} and the renting ports in your router or cloud firewall and "
             "forward them to this machine.")
     if "exceeded" in _run(f"ping -c 1 -W 2 -t 1 {ip}", check=False, timeout=_QUICK_CHECK_SECS)[0].lower():
         text += (f"\nOn a home line: your router does not hold the address {ip} (CGNAT or a second router), so a rule "
@@ -1781,7 +1777,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     try:
         _settle_sudo()
         if token and not os.environ.get("LIUM_MINE_DOCKER_GROUP_RERUN"):
-            _warn_closed_ports(reg.build_http(portal_url, token.token), ip or reg.public_ipv4_or_fail(_get_public_ip()),
+            _warn_closed_ports(reg.build_http(portal_url, token.token), ip,
                                {int(answers["external_port"]): int(answers["external_port"]),
                                 int(answers["ssh_port"]): int(public_ssh)})
         with timed_step_status(1, TOTAL_STEPS, "Ensuring repository"):
