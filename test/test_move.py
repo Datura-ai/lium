@@ -369,7 +369,7 @@ def test_cli_a_changed_target_needs_a_fresh_preview_and_approval(api):
     machine = {**TARGETS[0], "tier": "secure", "price_per_gpu": 2.0, "hourly_price": 2.0}
     api.preview = _Resp({"targets": [machine], "backup_completed_at": api.backup, "backup_id": api.backup_id})
     code = "node_rented_in_other_mode"
-    api.answers = [_Resp({"message": "The node is rented in another mode.", "error": {"code": code}}, 400)]
+    api.answers = [_Resp({"message": "The node is rented in another mode.", "error": {"code": code}}, 409)]
     args = ["move", "pod-old", "--json"]
     refused = CliRunner().invoke(cli, [*args, "--yes"])
     error = json.loads(refused.stderr.splitlines()[-1])["error"]
@@ -581,9 +581,23 @@ def test_cli_without_a_backup_needs_empty(api):
     refused = CliRunner().invoke(cli, ["move", "pod-old", "--yes"])
     assert refused.exit_code == EXIT_CONFIGURATION_ERROR and "--empty" in refused.output and not api.sent
 
+
+def test_cli_empty_move_prints_the_new_pod_id_for_cleanup(api, monkeypatch):
+    api.backup = None
+    replacement = {**NEW, "id": RECOVERY_ID}
+    api.answers = [_Resp(replacement)]
     moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--empty"])
     assert moved.exit_code == 0, moved.output
     assert api.sent[0]["allow_empty"] is True
+    huid = generate_huid(RECOVERY_ID)
+    assert f"{RECOVERY_ID} ({huid})" in moved.stdout
+    assert "bk restore-logs" not in moved.stdout
+
+    api.pods = [{**POD, "id": "pod-other", "pod_name": huid}, replacement]
+    removed = []
+    monkeypatch.setattr(Lium, "rm", lambda self, pod: removed.append(pod.id))
+    cleanup = CliRunner().invoke(cli, ["rm", RECOVERY_ID, "--yes"])
+    assert cleanup.exit_code == 0 and removed == [RECOVERY_ID], cleanup.output
 
 
 def test_cli_an_empty_move_needs_a_fresh_preview_and_approval(api):

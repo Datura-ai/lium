@@ -170,7 +170,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         if json_output:
             result = json.dumps(new, sort_keys=True)
         else:
-            result = f"Moved {pod.huid}: the new pod is {new['huid']}. '{run} ps' shows when it runs"
+            result = f"Moved {pod.huid}: the new pod is {new['id']} ({new['huid']}). '{run} ps' shows when it runs"
             if backup:
                 # Lium._request uses the workspace key (billing owner), not the member's session, for both calls.
                 result += f"\nFor the restore path and progress on the new pod, run\n{run} bk restore-logs {new['id']}"
