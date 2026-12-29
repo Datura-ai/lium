@@ -26,7 +26,7 @@ FUND_BEFORE_RENTING = "Check the balance with 'lium balance' and fund the accoun
 @click.option("--password", default=None, envvar="LIUM_SIGNUP_PASSWORD",
               help="Account password (generated when omitted). Falls back to LIUM_SIGNUP_PASSWORD.")
 @click.option("--billing-key", "billing_key", is_flag=True,
-              help="Also mint a key holding only the 'billing' scope (top-ups, no pods), kept as [api] billing_api_key.")
+              help="Also mint a key holding only the 'billing' scope (top-ups and credit transfers, no pods), kept as [api] billing_api_key.")
 @totp_code_stdin_option
 @click.option("--json", "json_output", is_flag=True, help="Print machine-readable JSON")
 @handle_errors
@@ -129,7 +129,7 @@ def signup_command(email: str | None, no_email: bool, display_name: str | None, 
         ui.warning(f"SSH key not configured: {escape(str(ssh_result.error))}")
     if billing_result is not None:
         if billing_result.ok:
-            ui.info("Billing key (top-ups only) stored in ~/.lium/config.ini as billing_api_key")
+            ui.info("Billing key (top-ups and credit transfers) stored in ~/.lium/config.ini as billing_api_key")
         else:
             ui.warning(f"Billing key not minted: {escape(str(billing_result.error))}")
 
@@ -197,7 +197,7 @@ def _signup_without_email(billing_key: bool, json_output: bool) -> None:
         ui.warning(f"SSH key not configured: {escape(str(ssh_result.error))}")
     if billing_result is not None:
         if billing_result.ok:
-            ui.info("Billing key (top-ups only) stored in ~/.lium/config.ini as billing_api_key")
+            ui.info("Billing key (top-ups and credit transfers) stored in ~/.lium/config.ini as billing_api_key")
         else:
             ui.warning(f"Billing key not minted: {escape(str(billing_result.error))}")
     ui.print("")

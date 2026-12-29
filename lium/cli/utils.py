@@ -311,8 +311,9 @@ _OTHER_NODE = "pick a node in 'lium ls' other than the one this pod is on and re
 # the node's words for a container left down: "did not start again", "is not running; it did not start",
 # "was not started again: its delete waits for the pod"; a reset that still runs has its own hint in reset_gpu/command.py
 _NOT_STARTED = ("If it says the container is not running, did not start or was not started, contact support with "
-                "the pod name if 'lium reboot <pod>' does not start it either (a reboot loses files outside the "
-                "pod's volume). ")
+                "the pod name if 'lium reboot <pod>' does not start it either (a reboot deletes any anonymous "
+                "volume at /var/lib/docker and, if the node no longer has the old container, keeps only the "
+                "pod's volume and /mnt). ")
 _RESET_UNFINISHED = ("The reset did not finish, for the reason above; a retry helps only if that reason was "
                      "temporary. " + _NOT_STARTED + "If a GPU stays stuck, " + _OTHER_NODE + _KEEPS_BILLING)
 _HINTS_BY_CODE: Dict[str, str] = {

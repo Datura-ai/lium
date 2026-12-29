@@ -13,12 +13,13 @@ from .actions import SyncSSHKeysAction
 @click.command("sync")
 @handle_errors
 def ssh_keys_sync_command():
-    """Register every local SSH pubkey that isn't already on Lium.
+    """Register your SSH public key if it isn't already on Lium.
 
-    Reads ``~/.ssh/*.pub`` (via the SDK's discovery), registers anything missing
-    from ``GET /ssh-keys`` under ``cli-<user>@<hostname>``, and surfaces any
-    legacy ``sdk-<pod_id>`` keys (auto-created by the backend before this CLI
-    started owning registration) that you may want to delete from the dashboard.
+    Reads the ``.pub`` file of the one SSH key the CLI uses (``LIUM_SSH_KEY_PATH``,
+    ``[ssh] key_path``, else the default in ``~/.ssh``), registers it when missing from
+    ``GET /ssh-keys`` under ``cli-<user>@<hostname>``, and surfaces any legacy
+    ``sdk-<pod_id>`` keys (auto-created by the backend before this CLI started
+    owning registration) that you may want to delete from the dashboard.
     """
     ensure_config()
 

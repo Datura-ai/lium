@@ -17,7 +17,7 @@ from lium.sdk import (
     PodStartError,
 )
 from lium.sdk import build_context
-from lium.sdk.client import BUILD_CONTEXT
+from lium.sdk.client import BUILD_CONTEXT, pod_ssh_command
 from lium.sdk.models import SPOT_OFFER_SUFFIX
 from lium.cli import ui
 from lium.cli.workspaces.context import show_workspace
@@ -128,7 +128,7 @@ def _post_rent_failure(exc: Exception, billing_pod: dict, doing: str, note: str 
     pod_name, pod_id = billing_pod["pod_name"], billing_pod["pod_id"]
     return CliFailure(
         "api_timeout",
-        f"Pod {pod_name} (id: {pod_id}) is rented and billing, but the API stopped answering while "
+        f"Pod {pod_name} (id: {pod_id}) is rented and may be billing, but the API stopped answering while "
         f"{doing} ({exc.__class__.__name__}).{note}",
         EXIT_API_ERROR,
         data=billing_pod,
@@ -143,11 +143,12 @@ def _is_image_refusal(exc: LiumError) -> bool:
 
 def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None = None) -> CliFailure:
     """The rent pre-flight checks the image against its registry before any node is used, so no pod
-    exists and every other node refuses the same image: name the image, not the node or GPU supply."""
+    exists. Every other node refuses the same image too, except one with a newer driver: name the image,
+    not the node or GPU supply."""
+    other_nodes = "." if exc.code == "image_needs_newer_driver" else ", and renting another node will not help."
     return CliFailure(
         exc.code,
-        f"The image was refused before any node was used: {exc}. No pod was created, "
-        f"and renting another node will not help.{kept}",
+        f"The image was refused before any node was used: {exc}. No pod was created{other_nodes}{kept}",
         EXIT_API_ERROR,
         data={**(_api_error_data(exc) or {}), **(created_volume or {})} or None,
         hint=exc.hint,
@@ -183,7 +184,7 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
     help="Auto-terminate once the pod has spent this much (price/h × uptime), scheduled client-side through the same removal mechanism as --ttl. Set once the pod is ready: a pod that never becomes ready is not capped by --budget (add --ttl for that). Combined with --ttl/--until the earlier deadline wins.",
 )
 @click.option("--jupyter", is_flag=True, help="Install Jupyter Notebook (automatically selects available port)")
-@click.option("--no-ssh", "no_ssh", is_flag=True, help="Create the pod and return instead of opening an SSH session")
+@click.option("--no-ssh", "no_ssh", is_flag=True, help="Wait for the pod, print its ssh command and return instead of opening an SSH session")
 @click.option(
     "--timeout",
     "timeout",
@@ -191,7 +192,7 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
     default=DEFAULT_TIMEOUT_SECONDS,
     show_default=True,
     metavar="SECONDS",
-    help="Time budget for the whole command: finding the node, renting it and waiting for the pod. If it runs out before the rent, exit 1 with no pod created; if it runs out while the pod is still starting, exit 1 with the pod named (it keeps running and billing).",
+    help="Time budget for the whole command: finding the node, renting it and waiting for the pod. If it runs out before the rent, exit 1 with no pod created; if it runs out while the pod is still starting, exit 1 with the pod named (it stays rented and may be billing).",
 )
 @click.option(
     "--ready-timeout",
@@ -230,8 +231,8 @@ def _image_refused(exc: LiumError, kept: str = "", created_volume: dict | None =
 )
 @click.option(
     "--json", "json_output", is_flag=True,
-    help="Print the ready pod as machine-readable JSON on stdout (implies --no-ssh); progress goes to stderr, "
-         "a failure is the JSON error envelope on stderr",
+    help="Print the ready pod as machine-readable JSON on stdout (implies --no-ssh), its id in .pod.id; progress goes to stderr, "
+         "a failure is the JSON error envelope, the last line of stderr (2>err; tail -n 1 err | jq .error.code)",
 )
 @handle_errors
 @narrate_on_stderr_under_json
@@ -936,11 +937,13 @@ def up_command(
         )
         raise CliFailure(
             "pod_not_ready",
-            f"Pod {pod_name} (id: {pod_id}) is still starting after {wait_timeout}s and is billing{backend}."
-            f"{_termination_note(termination_time, termination_scheduled, pod_name)}{budget_not_scheduled} "
-            f"Wait with 'lium ps', or remove it with 'lium rm {pod_name}'.",
+            f"Pod {pod_name} (id: {pod_id}) is still starting after {wait_timeout}s{backend}. "
+            "The node's default image bills from RUNNING, any other image from the rent."
+            f"{_termination_note(termination_time, termination_scheduled, pod_name)}{budget_not_scheduled}",
             EXIT_GENERAL_ERROR,
             data=billing_pod,
+            hint=f"Do not run 'lium up' again: the pod exists. 'lium ps {pod_name}' shows when it is RUNNING; "
+                 f"'lium rm {pod_name}' removes it.",
         )
 
     pod = result.data["pod"]
@@ -1111,6 +1114,9 @@ def up_command(
         return
 
     if no_ssh:
+        # plain echo: Rich would wrap the command at the terminal width, and scripts read this line
+        if command := pod_ssh_command(pod):
+            click.echo(command)
         return
 
     # Docker-run mode: stream logs instead of SSH
@@ -1131,7 +1137,7 @@ def up_command(
             # the server ended the log stream with an error frame; the pod still bills
             raise CliFailure(
                 exc.code,
-                f"Pod {pod_name} (id: {pod_id}) is rented and billing, but its log stream ended: {exc.message}",
+                f"Pod {pod_name} (id: {pod_id}) is rented and may be billing, but its log stream ended: {exc.message}",
                 exc.exit_code,
                 data=billing_pod,
                 hint=f"Do not run 'lium up' again: the pod exists. Follow it with 'lium logs {pod_name} -f'; "
