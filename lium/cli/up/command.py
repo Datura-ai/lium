@@ -691,7 +691,8 @@ def up_command(
 
     if not no_backup:
         ui.dim(
-            "Backups on: Lium backs up the pod's volume automatically (/root on most templates). "
+            "Backups on: Lium backs up the pod's volume automatically "
+            f"({'/workspace' if docker_run_mode else '/root on most templates'}). "
             "Files outside it are not backed up. Turn off with --no-backup."
         )
 

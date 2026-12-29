@@ -76,6 +76,8 @@ def bk_show_command(pod_id: str):
     last_backup = result.data.get("last_backup")
     if last_backup:
         ui.print(f"Last Backup: {last_backup['status']} at {last_backup['timestamp']} (id={last_backup['id']})")
+        if last_backup["message"]:  # a COMPLETED backup can be empty: the API says so only here
+            ui.warning(last_backup["message"])
 
     next_due = result.data.get("next_due")
     if next_due:

@@ -28,7 +28,8 @@ class ShowBackupAction:
             last_backup_info = {
                 "status": status,
                 "timestamp": timestamp,
-                "id": backup_id
+                "id": backup_id,
+                "message": getattr(last_log, 'status_message', None),
             }
 
         next_due = None

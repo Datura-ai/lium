@@ -184,3 +184,55 @@ def test_bk_show_names_the_default_path_when_the_api_returns_none(monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert "path=/root," in result.output
+
+
+def test_bk_show_says_that_a_completed_backup_is_empty(monkeypatch):
+    from lium.cli.bk.show import command as show_command
+
+    message = "The folder being backed up is empty. Check the backup path."
+
+    class FakeLium:
+        def __init__(self, source="sdk"):
+            pass
+
+        def ps(self):
+            return [_pod()]
+
+        def backup_config(self, pod):
+            return SimpleNamespace(id="config-123", backup_path="", backup_frequency_hours=1,
+                                   retention_days=2, next_backup_at=None)
+
+        def backup_logs(self, pod):
+            return [SimpleNamespace(id="backup-1", status="COMPLETED", created_at="2026-05-14T00:00:00Z",
+                                    status_message=message)]
+
+    _patch_backup_command(monkeypatch, show_command, FakeLium)
+
+    result = CliRunner().invoke(cli, ["bk", "show", "backup-test"])
+
+    assert result.exit_code == 0, result.output
+    assert message in " ".join(result.output.split())
+
+
+def test_bk_now_names_the_volume_it_backs_up(monkeypatch):
+    from lium.cli.bk.now import command as now_command
+
+    class FakeLium:
+        def __init__(self, source="sdk"):
+            pass
+
+        def ps(self):
+            return [_pod()]
+
+        def backup_config(self, pod):
+            return SimpleNamespace(id="config-123", backup_path="")
+
+        def backup_now(self, pod, *, name, description):
+            return {"backup_log_id": "backup-1"}
+
+    _patch_backup_command(monkeypatch, now_command, FakeLium)
+
+    result = CliRunner().invoke(cli, ["bk", "now", "backup-test"])
+
+    assert result.exit_code == 0, result.output
+    assert "volume, /root. Files outside it are not backed up." in " ".join(result.output.split())
