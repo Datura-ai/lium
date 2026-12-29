@@ -232,6 +232,30 @@ def _has_blackwell_gpu() -> bool:
                for card in _PCI_DEVICES.glob("*"))
 
 
+_MIN_OPEN_DRIVER = "580.178.04"   # the validators' minimum
+
+
+def _check_open_driver_version(closed: str) -> None:
+    """The setup script compared the closed package with the minimum; apt can offer the open one older, or not at all."""
+    def offered(package: str) -> str:
+        out, _ = _run(f"LC_ALL=C apt-cache policy {package}", check=False, timeout=_QUICK_CHECK_SECS)
+        found = re.search(r"Candidate: (\d+(?:\.\d+)+)", out)
+        return found[1] if found else ""
+
+    found = offered(f"{closed}-open")
+    if found:
+        too_old = [int(n) for n in found.split(".")] < [int(n) for n in _MIN_OPEN_DRIVER.split(".")]
+    else:
+        too_old = bool(offered(closed))   # neither: apt has no package lists yet, so it can't tell
+    if too_old:
+        raise Exception(
+            f"This GPU needs the driver package {closed}-open in version {_MIN_OPEN_DRIVER} or newer, "
+            f"and apt offers {found or 'none'} on this machine.\n"
+            f"Run `sudo apt-get update && apt-cache policy {closed}-open`. "
+            f"When its Candidate is {_MIN_OPEN_DRIVER} or newer, run the same command again."
+        )
+
+
 def _check_gpu_driver(compute_dir: Path) -> None:
     """Right after the clone, before Docker is installed: without a working NVIDIA driver no later step can pass.
     Stops with the setup script's own fix, which picks the driver package for this GPU and this Ubuntu."""
@@ -255,6 +279,9 @@ def _check_gpu_driver(compute_dir: Path) -> None:
     # its last line sends the owner to the script's own --check; here the same command goes on
     fix = re.sub(r"\n +After the reboot:.*", "", _setup_advice(compute_dir, "check_nvidia_driver"))
     if _has_blackwell_gpu():   # runs only the open module; the script names the closed one when lspci can't tell it the card
+        closed = re.search(r"nvidia-driver-\d+-server(?!-open)", fix)
+        if closed:
+            _check_open_driver_version(closed[0])
         fix = re.sub(r"(nvidia-driver-\d+-server)(?!-open)", r"\1-open", fix)
     if fix:
         fix = f"If a rental is running, wait until it ends.\n{fix}"

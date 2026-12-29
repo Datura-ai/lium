@@ -296,22 +296,32 @@ def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(mon
                               "After the reboot run the same command again.")
 
 
-@pytest.mark.parametrize("pci_id, named, told", [
-    ("0x2901", "nvidia-driver-580-server", "nvidia-driver-580-server-open"),   # B200
-    ("0x2901", "nvidia-driver-580-server-open", "nvidia-driver-580-server-open"),
-    ("0x2330", "nvidia-driver-580-server", "nvidia-driver-580-server"),   # H100
+@pytest.mark.parametrize("pci_id, named, open_version, told", [
+    ("0x2901", "nvidia-driver-580-server", "580.190.01", "install -y nvidia-driver-580-server-open && sudo reboot"),   # B200
+    ("0x2901", "nvidia-driver-580-server-open", "580.190.01", "install -y nvidia-driver-580-server-open && sudo reboot"),
+    ("0x2330", "nvidia-driver-580-server", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # H100
+    # the validators want 580.178.04: the script saw 580.190.01 of the closed package, not what apt has of the open one
+    ("0x2901", "nvidia-driver-580-server", "580.126.09", "580.178.04 or newer, and apt offers 580.126.09"),
+    ("0x2901", "nvidia-driver-580-server", "", "580.178.04 or newer, and apt offers none"),
+    ("0x2901", "nvidia-driver-580-server", "580.178.04", "install -y nvidia-driver-580-server-open && sudo reboot"),
 ])
-def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(monkeypatch, tmp_path, pci_id, named, told):
+def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(monkeypatch, tmp_path, pci_id, named, open_version, told):
+    def policy(cmd, **kw):
+        version = open_version if cmd.endswith("-open") else "580.190.01"
+        return (f"  Candidate: {version}-0ubuntu0.24.04.1\n" if version else ""), ""
+
     card = tmp_path / "pci" / "0000:01:00.0"
     card.mkdir(parents=True)
     (card / "vendor").write_text("0x10de\n")
     (card / "device").write_text(f"{pci_id}\n")
     monkeypatch.setattr(mine, "_PCI_DEVICES", card.parent)
     monkeypatch.setattr(mine, "_exists", lambda cmd: False)
+    monkeypatch.setattr(mine, "_run", policy)
     monkeypatch.setattr(mine, "_setup_advice", lambda *a: f"  FIX  no driver\n         sudo apt-get install -y {named} && sudo reboot")
     with pytest.raises(Exception) as err:
         mine._check_gpu_driver(tmp_path)
-    assert f"install -y {told} && sudo reboot" in str(err.value)
+    assert told in str(err.value)
+    assert ("sudo reboot" in str(err.value)) is ("sudo reboot" in told)
 
 
 @pytest.mark.parametrize("kernel, sign", [
