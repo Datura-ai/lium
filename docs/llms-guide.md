@@ -50,6 +50,7 @@ lium whoami --json
 - Without the CLI: `curl -fsS -X POST https://lium.io/api/auth/signup -H 'Content-Type: application/json' -d '{}'` returns `fingerprint` and `api_key`. When `api_key` is `null`, sign in with the fingerprint and make a key at https://lium.io/api-keys.
 - `signup` refuses to run while a key is already saved. Email confirmation is not needed to rent.
 - A key the user approves for `lium init` has at most the scopes `read`, `rent` and `manage`, never `billing`: it cannot charge a saved card, send credit to another account or change Auto Top Up. An Auto Top Up the user has on still charges their card when the balance runs low.
+- A read-only approval (`read` without `rent`) cannot rent: `up` fails with `missing_scope`, exit 6. A key sees either every pod of the account (`account`) or only the pods it created (`own`), so an empty `lium ps` does not prove that no pod is running.
 - A new account starts at zero. Add funds before the first rent.
 - The CLI makes and registers an SSH key by itself. It uses `LIUM_SSH_KEY_PATH`, else `ssh.key_path` in the config, else the first of `~/.ssh/id_ed25519`, `id_rsa`, `id_ecdsa`.
 - The curl examples below need the key in `LIUM_API_KEY`. To load the saved key without printing it:
@@ -142,7 +143,7 @@ lium templates pytorch --format json | jq -r '.[] | "\(.id) \(.docker_image):\(.
 lium up --gpu H100 -t TEMPLATE_ID --ttl 2h -y --json
 ```
 
-- Do not expose vLLM's port 8000: `--api-key` protects only `/v1`, `/v2`, `/inference` and `/cohere`, and `POST /invocations` runs the model without a key. Reach it with `lium port-forward POD 8000`, or put a proxy in front that checks a key on every path.
+- Do not expose vLLM's port 8000: its `--api-key` does not protect every path. Reach it with `lium port-forward POD 8000`, or put a proxy in front that checks a key on every path.
 - Without `-t` or `--image` you get the PyTorch template that fits the node's driver. It starts fastest.
 - Base images (`pytorch/pytorch`, `nvidia/cuda`, `ubuntu`) exit at once without `--cmd "sleep infinity"`. Keep port 22 in `--internal-ports`. Debian or Ubuntu based images are the safe choice.
 - The image's CUDA version must not be above the node's `max_cuda_version`. GB10 nodes are ARM: the image needs a `linux/arm64` build.

@@ -22,6 +22,16 @@ def test_the_file_has_every_option_of_up_and_the_version():
     assert "{version}" not in text
 
 
+def test_the_file_says_what_an_approved_key_may_do_and_leaves_provider_commands_to_help():
+    text = runpy.run_path(str(ROOT / "scripts" / "build_llms_full.py"))["build"]()
+    account = text.split("## Account and key\n")[1].split("\n## ")[0]
+    assert "read-only approval" in account and "`missing_scope`" in account
+    assert "(`account`)" in account and "(`own`)" in account
+    assert "notify-added" not in text
+    node = cli.get_command(click.Context(cli), "provider").commands["node"]  # loaded on first use
+    assert node.commands["notify-added"].short_help == "Mail the renter that this node fits their request."
+
+
 def test_reboot_explains_which_files_survive_in_the_guide_help_and_sdk():
     text = runpy.run_path(str(ROOT / "scripts" / "build_llms_full.py"))["build"]()
     guide = text.split("## Lifetime and restart\n")[1].split("\n## ")[0]
