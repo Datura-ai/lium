@@ -2,7 +2,9 @@
 
 import os
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -240,3 +242,42 @@ def test_mine_sh_says_where_to_write_when_pipe_setup_fails(stock_ubuntu, tool):
 
     assert result.returncode == 1
     assert result.stdout.rstrip().splitlines()[-1].startswith("Stuck? " + STUCK)
+
+
+@pytest.mark.skipif(os.access("/usr/local/bin/lium", os.X_OK), reason="mine.sh would find lium outside PATH")
+@pytest.mark.parametrize("piped", [False, True])
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("step", ["apt-get", "uv"])
+def test_mine_sh_says_where_to_write_once_when_it_is_interrupted(stock_ubuntu, step, sent, piped):
+    env, log = stock_ubuntu
+    bin_dir, hangs = Path(env["PATH"]), Path(env["HOME"]) / "hangs"
+    if step == "uv":   # behind the timer; apt-get runs in the foreground
+        (bin_dir / "lium").unlink()
+        for tool in ("git", "curl"):
+            _stub(bin_dir / tool, "exit 0\n")
+    _stub(bin_dir / step, f'[ "$1" = update ] && exit 0\n: > {hangs}\nexec sleep 60\n')
+    if piped:
+        del env["LIUM_INSTALLER_REEXEC"]
+
+    with MINE_SH.open() as script:
+        installer = subprocess.Popen(
+            ["bash", "-s", "--", "--register", "tok"] if piped else ["bash", str(MINE_SH), "--register", "tok"],
+            env=env, stdin=script if piped else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, start_new_session=True,
+        )
+    try:
+        deadline = time.monotonic() + 20
+        while not hangs.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert hangs.exists()
+        os.killpg(installer.pid, sent)   # the whole group, as a terminal does
+        out = installer.communicate(timeout=20)[0]
+    finally:
+        try:
+            os.killpg(installer.pid, signal.SIGKILL)   # a background job of bash ignores Ctrl-C
+        except ProcessLookupError:
+            pass
+
+    assert installer.returncode != 0
+    assert out.count(STUCK) == 1, out
+    assert not log.exists() or "lium mine" not in log.read_text()

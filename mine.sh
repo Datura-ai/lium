@@ -35,8 +35,9 @@ NC='\033[0m'
 log_ok() { echo -e "${GREEN}✓${NC} $1"; }
 log_err() { echo -e "${RED}✗${NC} $1"; }
 
+# A run that works ends in `exec` and never gets here; after Ctrl-C or a dropped session $? is 0, so it is not asked.
 # In a subshell: a reader that has gone away must not change the exit code
-trap '(( $? == 0 )) || (echo "$LIUM_INSTALL_HINT") || :' EXIT
+trap '(echo "$LIUM_INSTALL_HINT") || :' EXIT
 
 LIUM_ARGS=("$@")
 
