@@ -108,6 +108,8 @@ class TargetPlan:
     needs_format: bool
     existing_fs_type: Optional[str]
     selection_reason: str
+    # raid0 targets only: the blank disks to join
+    raid_disks: list[str] = field(default_factory=list)
     created_partition_path: Optional[str] = None
     needs_new_gpt: bool = False
     free_region_start_bytes: Optional[int] = None

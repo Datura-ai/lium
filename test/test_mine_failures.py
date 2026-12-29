@@ -127,6 +127,16 @@ def test_prereqs_fail_without_a_sysbox_runc_runtime_and_print_the_official_insta
     assert mine._SYSBOX_SETUP_COMMAND in str(err.value)
 
 
+def test_prereqs_say_reboot_when_the_driver_was_updated_without_one(monkeypatch):
+    # nvidia-smi prints this on stdout and exits 18
+    script = "echo 'Failed to initialize NVML: Driver/library version mismatch'; exit 18; #"
+    run = mine._run
+    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: run(f"{script} {cmd}", **kw))
+    with pytest.raises(Exception, match="Restart this machine"):
+        mine._check_prereqs()
+
+
 def _sysbox_install_host(monkeypatch, tmp_path, *, install_ok: bool, registers_before_failing: bool = False,
                          toolkit_present: bool = True):
     script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
@@ -316,6 +326,12 @@ def _storage_host(monkeypatch, *, root: bool = True, tty: bool = True, typed: st
         calls.append(("plan", "image-file" if force_image_file else device))
         if plan_error:
             raise plan_error
+        if spare_disk and not (device or force_image_file):
+            root = SimpleNamespace(source="/dev/nvme0n1p2")
+            target = st.auto_select_target(
+                lambda *a: pytest.fail("host command"), pf.block_devices, root, root
+            )
+            return SimpleNamespace(target=target)
         return "plan" if device else image_file_plan
 
     def execute(p):
@@ -450,6 +466,24 @@ def test_storage_setup_formats_only_the_typed_listed_disk_with_no_second_prompt(
     calls = _storage_host(monkeypatch, typed="/dev/sdb")
     mine._setup_docker_storage()
     assert calls == ["asked", ("plan", "/dev/sdb"), ("execute", "plan")]
+
+
+@pytest.mark.parametrize("smaller_than_the_minimum", [False, True])
+def test_storage_menu_offers_to_join_only_disks_the_installer_takes(monkeypatch, capsys, smaller_than_the_minimum):
+    import lium.cli.mine.gpu_splitting as gs
+
+    calls = _storage_host(monkeypatch, typed="raid0")
+    first, second = gs._preflight().block_devices[:2]
+    second.serial = "S2"
+    if smaller_than_the_minimum:
+        first.size_bytes = second.size_bytes = 99 * 1024**3
+    mine._setup_docker_storage()
+    out = " ".join(capsys.readouterr().out.split())
+    if smaller_than_the_minimum:
+        assert calls == ["asked"] and "raid0: join" not in out
+        return
+    assert calls[:2] == ["asked", ("plan", None)] and calls[2][1].target.raid_disks == ["/dev/nvme1n1", "/dev/sdb"]
+    assert "raid0: join /dev/nvme1n1, /dev/sdb as one volume, 7152 GiB" in out
 
 
 @pytest.mark.parametrize("release, image_file", [

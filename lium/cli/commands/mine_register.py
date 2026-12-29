@@ -474,7 +474,7 @@ _GPU_ALIASES = {
 }
 # lium-io gpu_spec_table.V100_BOARD_NAME_RE / TESLA_BOARD_NAME_RE: the driver names a Tesla by its board, without the
 # "NVIDIA " prefix ("Tesla V100-SXM2-32GB", "Tesla P100-PCIE-16GB"), while the portal prices and lists the family.
-_V100_BOARD_NAME_RE = re.compile(r"Tesla V100-[A-Z0-9]+-(16|32)GB(-LS)?")
+_V100_BOARD_NAME_RE = re.compile(r"Tesla V100S?-[A-Z0-9]+-(16|32)GB(-LS)?")
 _TESLA_BOARD_NAME_RE = re.compile(r"Tesla ([A-Z]\d+)(?:-[A-Z0-9]+)?(?:[- ]\d+GB)?")
 
 
