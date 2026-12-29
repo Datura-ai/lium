@@ -3,7 +3,7 @@
 # curl -fsSL https://raw.githubusercontent.com/Datura-ai/lium-cli/main/mine.sh | bash -s -- -k <HOTKEY>
 #   or, from the portal's Add Node page: ... | bash -s -- --register <TOKEN>   (adds the node to your account and waits until it is listed)
 
-LIUM_INSTALL_HINT="Stuck? Open a ticket at discord.gg/lium → #tickets → Provider / node problem (no Discord: support@lium.io) with the error message, without your command and token: we help until your node is listed."
+LIUM_INSTALL_HINT="Stuck? Open a ticket at discord.gg/lium → #tickets → Provider / node problem (no Discord: support@lium.io) with the error message, without your command and token (cut any seed phrase, private key or password out of the message): we help until your node is listed."
 
 # If running from pipe, save to temp file and re-execute
 # (Preserves interactive capabilities if needed)

@@ -131,6 +131,8 @@ def test_mine_sh_says_where_to_write_and_hands_over_to_lium_mine(stock_ubuntu):
     assert installer.returncode == 7, lines
     assert lines[-2].startswith("Stuck? " + STUCK)
     assert "without your command and token" in lines[-2]
+    # the CLI's "Invalid hotkey format" error repeats what -k got, a seed phrase too
+    assert "cut any seed phrase, private key or password out of the message" in lines[-2]
     assert lines[-1] == f"lium {installer.pid}"
 
 
