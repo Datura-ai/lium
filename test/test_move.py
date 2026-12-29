@@ -373,14 +373,21 @@ def test_cli_moves_nothing_when_the_backup_changes_during_confirmation(
     assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "backup_gone" and not api.sent
 
 
-def test_cli_offline_cluster_member_points_to_replace_node(api):
-    api.pods = [{**POD, "cluster_id": "cluster-1"}]
+@pytest.mark.parametrize("status, offline, action", [
+    ("RUNNING", True, "Replace node if available"),
+    ("REBOOT_FAILED", False, "reboot the pod again"),
+])
+def test_cli_cluster_member_points_to_portal_recovery(api, status, offline, action):
+    api.pods = [{
+        **POD, "cluster_id": "cluster-1", "status": status, "node_offline": offline, "node_runtime_down": False,
+    }]
     api.preview = _Resp({"message": "Cannot move a cluster member.", "error": {"code": "conflict"}}, 409)
-    assert "Replace node" in CliRunner().invoke(cli, ["move", "--help"]).output
+    help_text = CliRunner().invoke(cli, ["move", "--help"]).output
+    assert "Replace node if available" in help_text and "Reboot" in help_text
     result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert result.exit_code == EXIT_API_ERROR and error["code"] == "conflict" and not api.sent
-    assert "Replace node" in error["hint"] and "cluster bar" in error["hint"]
+    assert action in error["hint"] and "cluster bar" in error["hint"]
 
 
 @pytest.mark.parametrize("missing_route", [False, True])

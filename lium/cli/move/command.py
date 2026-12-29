@@ -49,7 +49,8 @@ from lium.sdk.utils import generate_huid
 def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_output: bool):
     """Move a standalone pod to another machine.
 
-    For cluster members, use Replace node on the portal's cluster bar instead.
+    For cluster members, use Replace node if available on the portal's cluster bar.
+    If a reboot failed but the node and its container runtime are up, use Reboot for the pod instead.
 
     Use this command when the machine or its container runtime is down, or after a failed reboot.
     If the pod stopped for low balance, top up first. During the disk grace period you

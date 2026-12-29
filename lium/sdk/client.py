@@ -3035,7 +3035,8 @@ class Lium:
     def move_targets(self, pod: PodInfo) -> Dict[str, Any]:
         """Where :meth:`move` can put a pod (``GET /pods/{id}/move-targets``).
 
-        The API refuses cluster members before listing targets. Use Replace node on the portal's cluster bar instead.
+        The API refuses cluster members before listing targets. On lium.io, use Replace node if available on the
+        cluster bar. If a reboot failed but the node and its container runtime are up, use Reboot for the pod instead.
 
         Returns:
             The API's answer: ``targets``, up to 10 free machines with the pod's GPUs, cheapest first (``executor_id``,
@@ -3050,7 +3051,10 @@ class Lium:
         except LiumError as e:
             _reword_move_refusal(e)
             if e.code == "conflict" and pod.cluster_id:
-                e.hint = "For cluster members, use Replace node on the lium.io portal's cluster bar"
+                e.hint = (
+                    "Open the cluster on lium.io and use Replace node if available on the cluster bar. "
+                    "For a failed reboot on a healthy node, reboot the pod again from the portal"
+                )
             raise
         if "backup_id" not in options:  # the API cannot honor the choice of backup
             raise self._move_unavailable()
@@ -3108,7 +3112,8 @@ class Lium:
     ) -> Dict[str, Any]:
         """Move a standalone pod to another machine with the same GPUs.
 
-        For cluster members, use Replace node on the portal's cluster bar instead.
+        For cluster members, use Replace node if available on the portal's cluster bar.
+        If a reboot failed but the node and its container runtime are up, use Reboot for the pod instead.
 
         Rents the machine with the pod's template, name, SSH keys and scheduled termination, restores the latest backup
         into ``restored`` under the pod's volume, and requests deletion of the old pod as soon as the new one is rented,
