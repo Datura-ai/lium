@@ -87,6 +87,20 @@ def test_a_failed_step_exits_non_zero(monkeypatch):
     assert "apt update failed" in result.output
 
 
+def test_a_failed_step_names_the_download_hosts_the_machine_cannot_reach(monkeypatch):
+    import requests
+
+    def head(url, timeout):
+        if "docker.io" in url:
+            raise requests.ConnectTimeout()
+
+    monkeypatch.setattr(requests, "head", head)
+    said = mine._blocked_downloads()
+    assert "cannot reach registry-1.docker.io, auth.docker.io. " in said and "run the same command again" in said
+    monkeypatch.setattr(requests, "head", lambda url, timeout: None)
+    assert mine._blocked_downloads() == ""
+
+
 def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
     """The failure text carries tool output verbatim (compose `ps -a`, log tails): a `[type=…]` token from a
     pydantic error or a `[/x]` is Rich markup and used to be eaten — or to raise MarkupError in place of the diagnosis."""

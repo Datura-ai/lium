@@ -150,6 +150,29 @@ def _exists(cmd: str) -> bool:
     return shutil.which(cmd) is not None
 
 
+_DOWNLOAD_HOSTS = ("github.com", "release-assets.githubusercontent.com", "download.docker.com", "nvidia.github.io",
+                   "registry-1.docker.io", "auth.docker.io")
+
+
+def _blocked_downloads() -> str:
+    """Names the hosts a failed install could not download from; empty when all of them answer."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import requests
+
+    def blocked(host: str) -> bool:
+        try:
+            requests.head(f"https://{host}", timeout=10)
+        except requests.RequestException:
+            return True
+        return False
+
+    with ThreadPoolExecutor() as pool:
+        hosts = [host for host, no in zip(_DOWNLOAD_HOSTS, pool.map(blocked, _DOWNLOAD_HOSTS)) if no]
+    return (f"\nThis machine cannot reach {', '.join(hosts)}. The install downloads from there: open outgoing port "
+            "443 to these addresses, or use a network that lets them through, then run the same command again.") if hosts else ""
+
+
 def _show_setup_summary(register: bool = False):
     table = Table(title="Node Setup Plan", show_header=False, box=box.SIMPLE_HEAVY)
     table.add_column("Step", style="cyan", no_wrap=True)
@@ -1770,7 +1793,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         # `[type=…]` / `[/x]` token in it is Rich markup — eaten, or a MarkupError in place of the diagnosis
         from rich.markup import escape
 
-        console.error(f"❌ {escape(str(e))}")
+        console.error(f"❌ {escape(str(e))}{_blocked_downloads()}")
         raise SystemExit(1)   # a failed step is a failed command: mine.sh and scripts read the exit code
 
     if token:
