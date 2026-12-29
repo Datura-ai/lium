@@ -660,7 +660,13 @@ def _check_free_disk(executor_dir: Path):
     from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
     def free_on(path: str) -> int:
-        return shutil.disk_usage(path if Path(path).exists() else "/").free
+        try:
+            return shutil.disk_usage(path).free
+        except FileNotFoundError:
+            return shutil.disk_usage("/").free
+        except PermissionError:  # only root may look below /var/lib/docker, where Docker's own containerd keeps its data
+            blocks, size = _run(f"sudo -n stat -f -c '%a %S' {shlex.quote(path)}", timeout=_QUICK_CHECK_SECS)[0].split()
+            return int(blocks) * int(size)
 
     docker_root = _run("docker info --format '{{.DockerRootDir}}'", check=False)[0].strip() or "/var/lib/docker"
     root, fix = docker_root, "Use a host with a disk of at least 160 GB, or free space and run the same command again."

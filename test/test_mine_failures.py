@@ -123,6 +123,7 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
 
 
 SERVICE_SOCKET = "/run/containerd/containerd.sock"
+OWN_SOCKET = "/var/run/docker/containerd/containerd.sock"
 
 
 @pytest.mark.parametrize("store, system_gib, containers, stops, recipe, socket", [
@@ -132,6 +133,7 @@ SERVICE_SOCKET = "/run/containerd/containerd.sock"
     ("overlay2", 46, 0, False, False, SERVICE_SOCKET),                      # the images go to Docker's own directory
     # Docker on another containerd than the service: that one's disk counts, not the service's
     ("io.containerd.snapshotter.v1", 46, 0, True, True, "/run/own/containerd.sock"),
+    ("io.containerd.snapshotter.v1", 46, 0, True, True, OWN_SOCKET),        # Docker's own containerd: a folder only root may open
 ])
 def test_the_disk_check_measures_where_docker_keeps_its_images(monkeypatch, tmp_path, store, system_gib, containers, stops, recipe, socket):
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
@@ -147,16 +149,22 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(monkeypatch, tmp_
         if "/proc/" in cmd:
             return next(f"{root}/io.containerd.metadata.v1.bolt/meta.db"
                         for pid, root in listeners.values() if f"/proc/{pid}/fd" in cmd), ""
+        if "stat -f" in cmd:
+            return f"{system_gib * 1024**2} 1024\n", ""
         if "{{.Containers}}" in cmd:
             return f"{containers}\n", ""
         if "Containerd.Address" in cmd:
             return f"{socket}\n", ""
         return f'[["driver-type","{store}"]]' if "DriverStatus" in cmd else str(docker_root), ""
 
+    def disk_usage(path):
+        if path == str(containerd) and socket == OWN_SOCKET:
+            raise PermissionError(path)
+        return SimpleNamespace(free=(system_gib if path == str(containerd) else 190) * 1024**3)
+
     monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
     monkeypatch.setattr(mine, "_run", run)
-    monkeypatch.setattr(mine.shutil, "disk_usage",
-                        lambda path: SimpleNamespace(free=(system_gib if path == str(containerd) else 190) * 1024**3))
+    monkeypatch.setattr(mine.shutil, "disk_usage", disk_usage)
     if stops:
         with pytest.raises(Exception, match=f"46.0 GiB free on {containerd}, 130 GiB needed") as err:
             mine._check_free_disk(tmp_path)
