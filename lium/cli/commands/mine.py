@@ -641,15 +641,18 @@ def _node_images_present(executor_dir: Path) -> bool:
 
 
 def _containerd_root() -> str:
-    """The service holds its metadata DB open under the live root, including --root, --config and imports."""
-    # Docker on another containerd than the service: the service's root says nothing about Docker's images
+    """The containerd that serves Docker's socket holds its metadata DB open under its live root, however that was set."""
     address = _run("docker info --format '{{.Containerd.Address}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
-    if address and not address.endswith("/run/containerd/containerd.sock"):
-        return ""
+    # the leading * also finds a socket that was opened through /var/run
+    socket = "*" + os.path.realpath(address or "/run/containerd/containerd.sock")
     sudo = "" if os.geteuid() == 0 else "sudo -n "
+    listener = re.search(r"pid=(\d+)", _run(f"{sudo}ss -xlp src {shlex.quote(socket)}", check=False,
+                                            timeout=_QUICK_CHECK_SECS)[0])
+    if not listener:
+        return ""
     database = "/io.containerd.metadata.v1.bolt/meta.db"
-    path = _run(f'{sudo}find /proc/"$(systemctl show -p MainPID --value containerd.service)"/fd '
-                f"-lname '*{database}' -printf '%l' -quit", check=False, timeout=_QUICK_CHECK_SECS)[0]
+    path = _run(f"{sudo}find /proc/{listener[1]}/fd -lname '*{database}' -printf '%l' -quit", check=False,
+                timeout=_QUICK_CHECK_SECS)[0]
     return path.removesuffix(database)
 
 
@@ -666,14 +669,14 @@ def _check_free_disk(executor_dir: Path):
         root = _containerd_root() or docker_root
     needed_gib = NODE_FREE_DISK_GIB + (0 if _node_images_present(executor_dir) else NODE_IMAGES_GIB)
     if free_on(root) < needed_gib * GIB:
-        # the restart below stops running and paused containers, a renter's among them
+        # the switch below hides every container Docker has now, a renter's among them
         if (free_on(docker_root) >= needed_gib * GIB
-                and _run("docker info --format '{{.ContainersRunning}} {{.ContainersPaused}}'", check=False)[0].strip() == "0 0"):
+                and _run("docker info --format '{{.Containers}}'", check=False)[0].strip() == "0"):
             fix = (f"Docker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free). To "
                    "use that disk (not with ZFS on Ubuntu 22.04), add this to /etc/docker/daemon.json:\n"
                    '  "features": { "containerd-snapshotter": false }\n'
                    "then run `sudo systemctl restart docker` and the same command again. Docker no longer shows the images "
-                   "and containers it has now.")
+                   "it has now.")
         raise Exception(
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
