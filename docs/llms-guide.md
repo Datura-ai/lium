@@ -136,12 +136,13 @@ A `data.pod_id` in the error means the pod exists and can bill: remove it, do no
 
 ```bash
 lium up --gpu A4000 --image pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime --cmd "sleep infinity" --internal-ports 22,8000 --ttl 2h -y --json
-lium up --gpu H100 --image vllm/vllm-openai:latest -e HF_TOKEN="$HF_TOKEN" --internal-ports 22,8000 --ttl 2h -y --json
+lium up --gpu H100 --image vllm/vllm-openai:latest -e HF_TOKEN="$HF_TOKEN" --internal-ports 22 --ttl 2h -y --json
 lium up --gpu A4000 --dockerfile ./Dockerfile --ttl 2h -y --json       # built remotely
 lium templates pytorch --format json | jq -r '.[] | "\(.id) \(.docker_image):\(.docker_image_tag)"'
 lium up --gpu H100 -t TEMPLATE_ID --ttl 2h -y --json
 ```
 
+- Do not expose vLLM's port 8000: `--api-key` protects only `/v1`, `/v2`, `/inference` and `/cohere`, and `POST /invocations` runs the model without a key. Reach it with `lium port-forward POD 8000`, or put a proxy in front that checks a key on every path.
 - Without `-t` or `--image` you get the PyTorch template that fits the node's driver. It starts fastest.
 - Base images (`pytorch/pytorch`, `nvidia/cuda`, `ubuntu`) exit at once without `--cmd "sleep infinity"`. Keep port 22 in `--internal-ports`. Debian or Ubuntu based images are the safe choice.
 - The image's CUDA version must not be above the node's `max_cuda_version`. GB10 nodes are ARM: the image needs a `linux/arm64` build.
@@ -227,7 +228,7 @@ curl -fsS -X POST $API/pods/$POD_ID/multiple-ssh-keys -H "X-API-Key: $LIUM_API_K
   -d '{"user_public_keys": ["ssh-ed25519 AAAA... colleague"]}'     # works at once, no restart
 ```
 
-- Only ports in the `ports` map are reachable: `http://<ip>:<external port>`. Bind the server to `0.0.0.0` on the internal port. The port is public, so give the service a password or key.
+- Only ports in the `ports` map are reachable: `http://<ip>:<external port>`. Bind the server to `0.0.0.0` on the internal port. The port is public, so give the service a password or key that covers every path.
 - Ask for ports when you rent: `--ports 3`, or `--internal-ports 22,8000` with `--image`. `up --jupyter` installs Jupyter at the start. To open a port later, see "Change a running pod".
 - `lium port-forward` runs until you stop it. It also reaches ports that are not exposed and servers on `127.0.0.1` in the pod; those go over SSH.
 - `lium ssh-keys sync` registers keys for new pods only.
