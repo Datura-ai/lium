@@ -123,7 +123,7 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
 SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker/containerd/containerd.sock"
 
 
-@pytest.mark.parametrize("store, images_gib, docker_gib, cached, socket, stops, names_docs", [
+@pytest.mark.parametrize("store, images_gib, docker_gib, cached, socket, stops, names_docker", [
     ("io.containerd.snapshotter.v1", 46, 190, False, SERVICE_SOCKET, True, True),    # the images fill the system disk, the big disk stays empty
     ("io.containerd.snapshotter.v1", 46, 105, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
     ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False, False),
@@ -131,7 +131,7 @@ SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker
     ("io.containerd.snapshotter.v1", 46, 190, False, OWN_SOCKET, True, True),        # Docker's own containerd: a folder only root may open
 ])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
-        monkeypatch, tmp_path, store, images_gib, docker_gib, cached, socket, stops, names_docs):
+        monkeypatch, tmp_path, store, images_gib, docker_gib, cached, socket, stops, names_docker):
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
     def run(cmd, **k):
         if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
@@ -156,7 +156,8 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     if stops:
         with pytest.raises(Exception, match=f"46.0 GiB free on /images, {100 if cached else 130} GiB needed") as err:
             mine._check_free_disk(tmp_path)
-        assert ("(190 GiB free)" in str(err.value)) is ("docker-storage#" in str(err.value)) is names_docs
+        assert ("(190 GiB free)" in str(err.value)) is names_docker
+        assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
     else:
         mine._check_free_disk(tmp_path)
 

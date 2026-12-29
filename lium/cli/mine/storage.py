@@ -212,7 +212,6 @@ def _mount_device(source: str) -> str:
 
 
 SINGLE_DISK_DOC_URL = "https://docs.lium.io/providers/nodes/docker-storage#single-disk-hosts"
-IMAGE_STORE_DOC_URL = "https://docs.lium.io/providers/nodes/docker-storage#turn-off-the-containerd-image-store"
 SINGLE_DISK_HINT = (
     "On a single-disk host, reinstall the OS with one root partition over the whole disk "
     f"(no separate Docker partition, no unallocated space): {SINGLE_DISK_DOC_URL}"

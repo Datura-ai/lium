@@ -653,7 +653,7 @@ def _image_store_root() -> str:
 
 
 def _check_free_disk(executor_dir: Path):
-    from ..mine.storage import IMAGE_STORE_DOC_URL, NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
+    from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
     def free_on(path: str) -> int:
         try:
@@ -674,8 +674,7 @@ def _check_free_disk(executor_dir: Path):
         fix = f"Free space on {root} and run the same command again, or use a host with a disk of at least 160 GB."
         # moved there, the images have to be pulled again
         if free_on(docker_root) >= (NODE_FREE_DISK_GIB + NODE_IMAGES_GIB) * GIB:
-            fix += (f"\nDocker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free). "
-                    f"How to move them: {IMAGE_STORE_DOC_URL}")
+            fix += f"\nDocker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free)."
         raise Exception(
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
