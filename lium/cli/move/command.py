@@ -49,8 +49,9 @@ from lium.sdk.utils import generate_huid
 def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_output: bool):
     """Move a standalone pod to another machine.
 
-    For cluster members, use Replace node if available on the portal's cluster bar.
-    If a reboot failed but the node and its container runtime are up, use Reboot for the pod instead.
+    Cluster members: If the pod stopped for low balance, top up and reboot it to keep its files.
+    If a reboot failed but the node and its container runtime are up, use Reboot for the pod.
+    Otherwise, use Replace node if available on the portal's cluster bar.
 
     Use this command when the machine or its container runtime is down, or after a failed reboot.
     If the pod stopped for low balance, top up first. During the disk grace period you
@@ -97,6 +98,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         f"Price: ${machine['hourly_price']:.2f}/h{old_price}. "
         "The move accepts a price increase of up to $0.01 per GPU-hour."
     )
+    approval_hint = "Preview the current target, price and backup without --yes. Get fresh approval"
     if backup:
         ui.info(
             f"Backup {options['backup_id']}, completed {format_date(backup)}. Local files outside the backup and later changes are lost."
@@ -114,10 +116,14 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         )
     else:
         ui.warning("Backup: none; the files of this pod are lost, except on an attached volume")
+        approval_hint += (
+            " for the target, price and a move without a backup before using --empty. "
+            "Files outside attached volumes will be lost"
+        )
         if yes and not empty:
             raise CliFailure(
                 "confirmation_required", f"{pod.huid} has no backup. Nothing was moved.",
-                EXIT_CONFIGURATION_ERROR, hint="Re-run with --empty to accept losing files outside attached volumes",
+                EXIT_CONFIGURATION_ERROR, hint=approval_hint,
             )
 
     ui.warning(
@@ -136,10 +142,13 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     if not yes:
         question = f"Move {pod.huid} and delete the old pod?"
         hint = (
-            f"to move without a prompt, pass the full pod ID ({pod.id}) and --yes" + ("" if backup else " --empty")
+            f"after approval, scripts need the full pod ID ({pod.id}) and --yes" + ("" if backup else " --empty")
         )
         try:
             confirmed = ui.confirm(question, hint=hint, stderr=json_output)
+        except CliFailure as exc:
+            exc.hint = approval_hint
+            raise
         finally:
             if json_output:
                 click.echo(err=True)  # keep the next JSON error on its own line
@@ -172,8 +181,11 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             sys.stdout = sys.stderr  # or Python flushes the old one at exit: another error and exit code after ours
         if isinstance(exc, LiumMoveInterruptedError):
             error = exc
-        elif new is not None:  # while stopping the spinner or printing the result
-            error = LiumMoveInterruptedError.after_confirmation(pod.id, new["id"], executor_id=machine["executor_id"])
+        elif confirmed_move := lium._moves.get(pod.id):
+            new_id, request_id = confirmed_move
+            error = LiumMoveInterruptedError.after_confirmation(
+                pod.id, new_id, executor_id=machine["executor_id"], request_id=request_id,
+            )
         elif isinstance(exc, requests.RequestException):
             # move()'s look before it sends the move got no answer; the default hint, "retry", would skip a new preview
             raise CliFailure("api_timeout", f"The API did not answer ({type(exc).__name__}). Nothing was moved",

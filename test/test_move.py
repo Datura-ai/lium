@@ -376,18 +376,21 @@ def test_cli_moves_nothing_when_the_backup_changes_during_confirmation(
 @pytest.mark.parametrize("status, offline, action", [
     ("RUNNING", True, "Replace node if available"),
     ("REBOOT_FAILED", False, "reboot the pod again"),
+    ("STOPPED", False, "If the pod stopped for low balance, top up and reboot it to keep its files."),
 ])
 def test_cli_cluster_member_points_to_portal_recovery(api, status, offline, action):
     api.pods = [{
         **POD, "cluster_id": "cluster-1", "status": status, "node_offline": offline, "node_runtime_down": False,
     }]
     api.preview = _Resp({"message": "Cannot move a cluster member.", "error": {"code": "conflict"}}, 409)
-    help_text = CliRunner().invoke(cli, ["move", "--help"]).output
+    help_text = " ".join(CliRunner().invoke(cli, ["move", "--help"]).output.split())
     assert "Replace node if available" in help_text and "Reboot" in help_text
     result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
     error = json.loads(result.stderr.splitlines()[-1])["error"]
     assert result.exit_code == EXIT_API_ERROR and error["code"] == "conflict" and not api.sent
     assert action in error["hint"] and "cluster bar" in error["hint"]
+    if status == "STOPPED":
+        assert error["hint"].startswith(action) and action in help_text
 
 
 @pytest.mark.parametrize("missing_route", [False, True])
@@ -437,14 +440,17 @@ def test_cli_only_a_missing_move_route_gives_the_portal_hint(api, body, code):
     assert ("bare metal" in failure["error"]["hint"]) == (code == "move_unavailable")
 
 
-@pytest.mark.parametrize("when", ["unchecked", "handoff", "ssh"])
+@pytest.mark.parametrize("when", ["unchecked", "handoff", "ssh", "return"])
 def test_ctrl_c_after_the_answer_names_the_new_pod(api, monkeypatch, when):
     def interrupted(self, pod):
         raise KeyboardInterrupt
 
     def interrupt_after_validation(frame, event, arg):
         if frame.f_code is Lium.move.__code__:
-            if event == "line" and frame.f_locals.get("candidate_id" if when == "unchecked" else "confirmed_id"):
+            if when == "return":
+                if event == "return" and arg is not None:
+                    raise KeyboardInterrupt
+            elif event == "line" and frame.f_locals.get("candidate_id" if when == "unchecked" else "confirmed_id"):
                 raise KeyboardInterrupt
             return interrupt_after_validation
 
@@ -515,6 +521,20 @@ def test_cli_without_a_backup_needs_empty(api):
     moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--empty"])
     assert moved.exit_code == 0, moved.output
     assert api.sent[0]["allow_empty"] is True
+
+
+def test_cli_an_empty_move_needs_a_fresh_preview_and_approval(api):
+    api.pods = [{**POD, "gpu_count": "8"}]
+    for hourly_price, flags in [(16.0, ["--yes"]), (20.0, [])]:
+        machine = {**TARGETS[0], "gpu_count": 8, "price_per_gpu": hourly_price / 8, "hourly_price": hourly_price}
+        api.preview = _Resp({"targets": [machine], "backup_completed_at": None, "backup_id": None})
+        result = CliRunner().invoke(cli, ["move", "pod-old", "--json", *flags], env={"LIUM_NONINTERACTIVE": "1"})
+        error = json.loads(result.stderr.splitlines()[-1])["error"]
+        assert result.exit_code == EXIT_CONFIGURATION_ERROR and error["code"] == "confirmation_required"
+        assert f"Price: ${hourly_price:.2f}/h" in result.stderr and not api.sent
+        assert "target, price and backup without --yes" in error["hint"]
+        assert "fresh approval" in error["hint"] and "--empty" in error["hint"]
+        assert "Files outside attached volumes will be lost" in error["hint"]
 
 
 def test_cli_a_name_of_two_pods_is_refused_and_a_full_id_wins_over_a_name(api):

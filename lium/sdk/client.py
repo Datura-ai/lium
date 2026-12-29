@@ -1049,9 +1049,9 @@ class Lium:
             "X-Lium-Client-Version": _get_client_version(),
         }
         self._features: Optional[set] = None
-        # pod id -> whether its move was confirmed; rental() removes neither: a pod whose move failed can hold the
-        # only copy of its files, and Lium already deletes a moved one
-        self._moves: Dict[str, bool] = {}
+        # pod id -> (new pod id, request id) if confirmed, None otherwise. rental() keeps both: a failed move can
+        # leave the only copy of the files on the old pod, and Lium already deletes a moved one
+        self._moves: Dict[str, Optional[Tuple[str, Optional[str]]]] = {}
         self.workspaces = WorkspacesClient(self)
         self.api_keys = ApiKeysClient(self)
         self._ssh_sessions: Dict[str, paramiko.SSHClient] = {}  # pod id -> connection held by ssh_session()
@@ -2169,10 +2169,10 @@ class Lium:
             yield ready
         finally:
             if created is not None:
-                moved = self._moves.get(created["id"])
-                if moved is None:
+                moved = self._moves.get(created["id"], UNSET)
+                if moved is UNSET:
                     self._remove_quietly(created)
-                elif not moved:
+                elif moved is None:
                     logger.warning(
                         "lium: pod %s was not removed: its move failed, and it may hold the only copy of its files",
                         created["id"],
@@ -3035,8 +3035,9 @@ class Lium:
     def move_targets(self, pod: PodInfo) -> Dict[str, Any]:
         """Where :meth:`move` can put a pod (``GET /pods/{id}/move-targets``).
 
-        The API refuses cluster members before listing targets. On lium.io, use Replace node if available on the
-        cluster bar. If a reboot failed but the node and its container runtime are up, use Reboot for the pod instead.
+        The API refuses cluster members before listing targets. If the pod stopped for low balance, top up and reboot
+        it to keep its files. If a reboot failed but the node and its container runtime are up, use Reboot for the pod.
+        Otherwise, use Replace node if available on the cluster bar on lium.io.
 
         Returns:
             The API's answer: ``targets``, up to 10 free machines with the pod's GPUs, cheapest first (``executor_id``,
@@ -3052,8 +3053,9 @@ class Lium:
             _reword_move_refusal(e)
             if e.code == "conflict" and pod.cluster_id:
                 e.hint = (
-                    "Open the cluster on lium.io and use Replace node if available on the cluster bar. "
-                    "For a failed reboot on a healthy node, reboot the pod again from the portal"
+                    "If the pod stopped for low balance, top up and reboot it to keep its files. "
+                    "For a failed reboot on a healthy node, reboot the pod again from the portal. "
+                    "Otherwise, open the cluster on lium.io and use Replace node if available on the cluster bar"
                 )
             raise
         if "backup_id" not in options:  # the API cannot honor the choice of backup
@@ -3112,8 +3114,9 @@ class Lium:
     ) -> Dict[str, Any]:
         """Move a standalone pod to another machine with the same GPUs.
 
-        For cluster members, use Replace node if available on the portal's cluster bar.
-        If a reboot failed but the node and its container runtime are up, use Reboot for the pod instead.
+        Cluster members: If the pod stopped for low balance, top up and reboot it to keep its files.
+        If a reboot failed but the node and its container runtime are up, use Reboot for the pod.
+        Otherwise, use Replace node if available on the portal's cluster bar.
 
         Rents the machine with the pod's template, name, SSH keys and scheduled termination, restores the latest backup
         into ``restored`` under the pod's volume, and requests deletion of the old pod as soon as the new one is rented,
@@ -3155,7 +3158,7 @@ class Lium:
                 After confirmation, ``pod_id`` identifies the new pod. Wait for it to start and, if the move used
                 a backup, for the restore to finish before using those files.
         """
-        self._moves.setdefault(pod.id, False)
+        self._moves.setdefault(pod.id, None)
         options = self.move_targets(pod)
         target = self.pick_move_target(options["targets"], executor_id)
         backup_id = options["backup_id"]
@@ -3212,7 +3215,7 @@ class Lium:
                     request_id=request_id,
                 )
             confirmed_id = candidate_id
-            self._moves[pod.id] = True
+            self._moves[pod.id] = (confirmed_id, request_id)
             self._release_ssh(pod)  # waits up to 10 s for ssh; the old pod can still answer, so its host key stays pinned
             return {
                 "id": confirmed_id,
