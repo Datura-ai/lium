@@ -657,8 +657,8 @@ def _check_free_disk(executor_dir: Path):
     needed_gib = NODE_FREE_DISK_GIB + (0 if _node_images_present(executor_dir) else NODE_IMAGES_GIB)
     if free_on(root) < needed_gib * GIB:
         if free_on(docker_root) >= needed_gib * GIB:
-            fix = (f"Docker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free). If "
-                   f"that disk is ext4 or xfs, add this to /etc/docker/daemon.json:\n"
+            fix = (f"Docker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free). To "
+                   "use that disk (not with ZFS on Ubuntu 22.04), add this to /etc/docker/daemon.json:\n"
                    '  "features": { "containerd-snapshotter": false }\n'
                    "then run `sudo systemctl restart docker` and the same command again. Docker no longer shows the images "
                    "and containers it has now.")
