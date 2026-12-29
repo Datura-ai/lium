@@ -223,6 +223,7 @@ def _run_up(monkeypatch, args, *, price=PRICE, pod=None, removed=None, executor=
     class _Lium:
         # a server without workspaces: `up` reads it for its workspace line (lium#183)
         workspaces = SimpleNamespace(current=lambda: None)
+        config = SimpleNamespace(workspace_explicit=False, api_key_source="")
 
         def get_deployment_estimate(self, *a, **k):
             return {}

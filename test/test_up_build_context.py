@@ -305,7 +305,7 @@ def test_up_command_uploads_the_dockerfiles_directory_when_the_backend_takes_it(
     lium = SimpleNamespace(
         supports=lambda feature: feature == BUILD_CONTEXT,
         upload_build_context=lambda archive, timeout: _upload(archive, timeout),
-        workspaces=SimpleNamespace(current=lambda: None),
+        workspaces=SimpleNamespace(current=lambda: None), config=SimpleNamespace(workspace_explicit=False, api_key_source=""),
     )
 
     def _upload(archive, timeout):
@@ -385,7 +385,7 @@ def test_up_command_uploads_nothing_for_a_dockerfile_without_local_files(monkeyp
     lium = SimpleNamespace(
         supports=lambda feature: True,
         upload_build_context=lambda archive, timeout: pytest.fail("uploaded"),
-        workspaces=SimpleNamespace(current=lambda: None),
+        workspaces=SimpleNamespace(current=lambda: None), config=SimpleNamespace(workspace_explicit=False, api_key_source=""),
     )
     executor = SimpleNamespace(
         id="exec-1", huid="brave-fox-3a", gpu_count=1, gpu_type="A6000", price_per_hour=0.24,

@@ -76,6 +76,7 @@ class _FakeLium:
     exec_commands: list[str] = []
     # a server without workspaces: `up` reads it for its workspace line
     workspaces = SimpleNamespace(current=lambda: None)
+    config = SimpleNamespace(workspace_explicit=False, api_key_source="")
     up_kwargs: dict = {}   # what the CLI asked the SDK to rent
 
     def __init__(self, *args, **kwargs):

@@ -59,6 +59,7 @@ def api(monkeypatch, tmp_path):
     class Api:
         backup, backup_id, answers, pods = "2026-01-02T00:00:00", "backup-1", [_Resp(NEW)], [POD]
         preview = None
+        workspace = {"id": "ws-1", "name": "research", "role": "owner"}
 
     state = Api()
     state.sent = []
@@ -86,7 +87,8 @@ def api(monkeypatch, tmp_path):
             state.log_headers = kwargs["headers"]
             return _Resp([])
         if url.endswith("/users/me"):
-            return _Resp({})  # a server without workspaces
+            # like the server: a workspace's key names its workspace; without one, a server without workspaces
+            return _Resp({"workspace": state.workspace} if kwargs["headers"]["X-API-KEY"] == "workspace-owner" else {})
         assert method == "GET" and url.endswith("/pods"), (method, url)
         return _Resp(state.pods)
 
@@ -171,6 +173,7 @@ def test_cli_printed_commands_keep_the_named_workspace(api, monkeypatch, tmp_pat
             raise KeyboardInterrupt
 
     name = "research team with a name longer than one terminal line of 80 characters"
+    api.workspace = {**api.workspace, "name": name}
     monkeypatch.delenv("LIUM_API_KEY")
     monkeypatch.setenv("LIUM_SESSION_TOKEN", "member-session")
     (tmp_path / ".lium").mkdir()

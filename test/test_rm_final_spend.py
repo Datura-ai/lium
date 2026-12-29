@@ -33,7 +33,7 @@ def _run_rm(monkeypatch, pod, *args, workspace=None):
         # a server without workspaces by default: `rm` reads it for its workspace line (lium#183);
         # `workspace=` makes it a workspace server whose key acts in that workspace
         workspaces = SimpleNamespace(current=lambda: workspace)
-        config = SimpleNamespace(workspace=None, workspace_id=None, workspace_explicit=False)
+        config = SimpleNamespace(workspace=None, workspace_id=None, workspace_explicit=False, api_key_source="")
 
         def __init__(self, *a, **k):
             pass
@@ -167,6 +167,7 @@ def test_rm_json_with_a_failure_stays_parseable_and_exits_non_zero(monkeypatch):
     class _FakeLium:
         # a server without workspaces: `rm` reads it for its workspace line (lium#183)
         workspaces = SimpleNamespace(current=lambda: None)
+        config = SimpleNamespace(workspace_explicit=False, api_key_source="")
 
         def __init__(self, *a, **k):
             pass
@@ -200,6 +201,7 @@ def test_rm_by_row_number_with_json_keeps_stdout_one_document(monkeypatch, tmp_p
     class _FakeLium:
         # a server without workspaces: `rm` reads it for its workspace line (lium#183)
         workspaces = SimpleNamespace(current=lambda: None)
+        config = SimpleNamespace(workspace_explicit=False, api_key_source="")
 
         def __init__(self, *a, **k):
             pass
@@ -228,6 +230,7 @@ def test_rm_all_on_an_empty_account_with_json_prints_an_empty_payload(monkeypatc
     class _FakeLium:
         # a server without workspaces: `rm` reads it for its workspace line (lium#183)
         workspaces = SimpleNamespace(current=lambda: None)
+        config = SimpleNamespace(workspace_explicit=False, api_key_source="")
 
         def __init__(self, *a, **k):
             pass

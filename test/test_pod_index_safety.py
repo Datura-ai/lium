@@ -267,6 +267,7 @@ class _FakeLium:
     pods: list = []
     # a server without workspaces: `rm` reads it for its workspace line
     workspaces = SimpleNamespace(current=lambda: None)
+    config = SimpleNamespace(workspace_explicit=False, api_key_source="", api_key_description="test")
 
     def __init__(self, *args, **kwargs):
         pass

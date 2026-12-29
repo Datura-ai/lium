@@ -71,6 +71,7 @@ def _run_up(monkeypatch, args=(), *, wait="ready", rent_error=None, gpus="match"
 
     class _Lium:
         workspaces = SimpleNamespace(current=lambda: None)
+        config = SimpleNamespace(workspace_explicit=False, api_key_source="")
 
         def get_deployment_estimate(self, *a, **k):
             return {}
@@ -539,7 +540,8 @@ def test_up_json_without_yes_behind_a_pipe_is_the_confirmation_envelope(monkeypa
 
     monkeypatch.setattr(up_module, "ensure_config", lambda: None)
     monkeypatch.setattr(up_module, "Lium", lambda **kwargs: SimpleNamespace(
-        workspaces=SimpleNamespace(current=lambda: None), get_deployment_estimate=lambda *a, **k: {},
+        workspaces=SimpleNamespace(current=lambda: None), config=SimpleNamespace(workspace_explicit=False, api_key_source=""),
+        get_deployment_estimate=lambda *a, **k: {},
     ))
     monkeypatch.setattr(up_module, "ResolveExecutorAction", _Resolve)
     monkeypatch.setattr(up_module, "ResolveTemplateAction", _Template)

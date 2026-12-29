@@ -63,6 +63,7 @@ def _executor(huid: str, price_per_hour: float, download: int) -> SimpleNamespac
 
 # `Lium.workspaces` on a server without workspaces: `ps`, `ls`, `up` and `rm` read it for their workspace line
 _NO_WORKSPACES = SimpleNamespace(current=lambda: None)
+_NO_WORKSPACE_KEY = SimpleNamespace(workspace_explicit=False, api_key_source="", api_key_description="test")
 
 
 class _FakeLium:
@@ -70,6 +71,7 @@ class _FakeLium:
 
     result: dict[str, object] = {}
     workspaces = _NO_WORKSPACES
+    config = _NO_WORKSPACE_KEY
 
     def __init__(self, *args, **kwargs):
         pass
@@ -225,6 +227,7 @@ def test_exec_fails_loudly_when_no_pod_matches(monkeypatch):
 class _FakeRmLium:
     removed: list[str] = []
     workspaces = _NO_WORKSPACES
+    config = _NO_WORKSPACE_KEY
 
     def __init__(self, *args, **kwargs):
         pass
@@ -348,6 +351,7 @@ def test_rm_named_pod_on_an_empty_account_fails(monkeypatch):
 
     class _EmptyLium:
         workspaces = _NO_WORKSPACES
+        config = _NO_WORKSPACE_KEY
 
         def __init__(self, *args, **kwargs):
             pass
@@ -367,6 +371,7 @@ def test_rm_all_on_an_empty_account_is_a_no_op(monkeypatch):
 
     class _EmptyLium:
         workspaces = _NO_WORKSPACES
+        config = _NO_WORKSPACE_KEY
 
         def __init__(self, *args, **kwargs):
             pass
@@ -527,6 +532,7 @@ def _run_up_past_the_rent(monkeypatch, extra_args, break_on):
 
     class _RentingLium:
         workspaces = _NO_WORKSPACES
+        config = _NO_WORKSPACE_KEY
 
         def __init__(self, *args, **kwargs):
             pass
@@ -584,6 +590,7 @@ def test_up_reports_an_api_failure_while_resolving_a_node(monkeypatch):
 
     class _BrokenUpLium:
         workspaces = _NO_WORKSPACES
+        config = _NO_WORKSPACE_KEY
 
         def __init__(self, *args, **kwargs):
             pass

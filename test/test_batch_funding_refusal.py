@@ -48,7 +48,7 @@ def _fake(refused, error=_funding):
 
     class FakeLium:
         workspaces = SimpleNamespace(current=lambda: None)
-        config = SimpleNamespace(workspace=None, workspace_id=None, workspace_explicit=False)
+        config = SimpleNamespace(workspace=None, workspace_id=None, workspace_explicit=False, api_key_source="")
 
         def __init__(self, *a, **k):
             pass

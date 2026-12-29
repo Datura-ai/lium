@@ -27,6 +27,7 @@ def test_lium_up_image_names_the_billing_pod_when_the_stream_errors(monkeypatch)
 
     class _Lium:
         workspaces = SimpleNamespace(current=lambda: None)
+        config = SimpleNamespace(workspace_explicit=False, api_key_source="")
 
         def get_deployment_estimate(self, *a, **k):
             return {}

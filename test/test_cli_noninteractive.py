@@ -138,6 +138,7 @@ class _UpLium:
     rented: list = []
     # a server without workspaces: `up` reads it for its workspace line (DAH-3033)
     workspaces = SimpleNamespace(current=lambda: None)
+    config = SimpleNamespace(workspace_explicit=False, api_key_source="")
 
     def __init__(self, *args, **kwargs):
         pass

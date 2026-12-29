@@ -1127,7 +1127,7 @@ def test_rm_in_prints_scheduled_then_exits_6_when_one_pod_is_402(monkeypatch, ho
 
     class FakeLium:
         workspaces = SimpleNamespace(current=lambda: None)
-        config = SimpleNamespace(workspace=None, workspace_id=None, workspace_explicit=False)
+        config = SimpleNamespace(workspace=None, workspace_id=None, workspace_explicit=False, api_key_source="")
 
         def __init__(self, *a, **k):
             pass
@@ -1172,7 +1172,7 @@ def test_rm_in_table_mode_prints_failed_huids_before_exiting_6_on_a_402(monkeypa
 
     class FakeLium:
         workspaces = SimpleNamespace(current=lambda: None)
-        config = SimpleNamespace(workspace=None, workspace_id=None, workspace_explicit=False)
+        config = SimpleNamespace(workspace=None, workspace_id=None, workspace_explicit=False, api_key_source="")
 
         def __init__(self, *a, **k):
             pass

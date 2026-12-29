@@ -25,6 +25,7 @@ from lium.cli.cli import cli
 from lium.cli.rm import command as rm_module
 from lium.cli.utils import EXIT_CONFIGURATION_ERROR, EXIT_POD_NOT_FOUND, store_pod_selection
 from lium.sdk import PodInfo
+from lium.sdk.models import WorkspaceInfo
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +66,7 @@ class _RecordingLium:
     scheduled: list[tuple[str, str]] = []
     # a server without workspaces: `rm` reads it for its workspace line (lium#183); no workspace named for the command
     workspaces = SimpleNamespace(current=lambda: None)
-    config = SimpleNamespace(workspace=None, workspace_id=None, workspace_explicit=False)
+    config = SimpleNamespace(workspace=None, workspace_id=None, workspace_explicit=False, api_key_source="")
 
     def __init__(self, *args, **kwargs):
         pass
@@ -278,7 +279,9 @@ def test_rerun_line_names_the_workspace_the_caller_named(monkeypatch):
     assert rm_module.rerun_with_yes("a", False, None, None, False, workspace="my team") == "lium --workspace 'my team' rm a --yes"
 
     # the whole command, piped, with the workspace named for it: the printed line carries it
-    monkeypatch.setattr(_RecordingLium, "config", SimpleNamespace(workspace="research", workspace_explicit=True), raising=False)
+    monkeypatch.setattr(_RecordingLium, "config", SimpleNamespace(workspace="research", workspace_id=None, workspace_explicit=True), raising=False)
+    here = WorkspaceInfo(id="ws-1", name="research", role="owner", billing_owner_user_id="")
+    monkeypatch.setattr(_RecordingLium, "workspaces", SimpleNamespace(current=lambda: here))
     result = _run(monkeypatch, [_pod("eager-wolf-aa")], ["--all"])
 
     _refused(result)
