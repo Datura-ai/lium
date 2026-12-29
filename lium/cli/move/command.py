@@ -6,6 +6,7 @@ from contextlib import nullcontext
 from typing import Optional
 
 import click
+import requests
 
 from lium.cli import ui
 from lium.cli.utils import (
@@ -22,7 +23,7 @@ from lium.cli.utils import (
 )
 from lium.cli.workspaces.context import lium_command, show_workspace
 from lium.sdk import Lium, LiumError, LiumMoveInterruptedError, LiumRentOutcomeUnknownError
-from lium.sdk.client import _reword_move_refusal
+from lium.sdk.client import MOVE_CHANGED_HINTS, _reword_move_refusal
 from lium.sdk.utils import generate_huid
 
 
@@ -172,6 +173,10 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             error = exc
         elif new is not None:  # while stopping the spinner or printing the result
             error = LiumMoveInterruptedError.after_confirmation(pod.id, new["id"], executor_id=machine["executor_id"])
+        elif isinstance(exc, requests.RequestException):
+            # move()'s look before it sends the move got no answer; the default hint, "retry", would skip a new preview
+            raise CliFailure("api_timeout", f"The API did not answer ({type(exc).__name__}). Nothing was moved",
+                             EXIT_API_ERROR, hint=MOVE_CHANGED_HINTS["price_changed"]) from exc
         else:
             raise
         data = {"id": error.pod_id, "request_id": error.request_id} if error.pod_id else None

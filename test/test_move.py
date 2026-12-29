@@ -521,6 +521,24 @@ def test_cli_a_name_of_two_pods_is_refused_and_a_full_id_wins_over_a_name(api):
     assert moved.exit_code == 0 and len(api.sent) == 1, moved.output  # the API double answers only for pod-old
 
 
+def test_no_answer_to_the_last_look_asks_for_a_new_preview_not_a_repeat(api, monkeypatch):
+    answer, looks = client_module.requests.request, []
+
+    def request(method, url, **kwargs):
+        if url.endswith("/move-targets"):
+            looks.append(url)
+            if len(looks) > 1:  # the preview was shown; every later look, the SDK's repeats too, times out
+                raise requests.ReadTimeout("no answer")
+        return answer(method, url, **kwargs)
+
+    monkeypatch.setattr(client_module.requests, "request", request)
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    refused = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    error = json.loads(refused.stderr.splitlines()[-1])["error"]
+    assert refused.exit_code == EXIT_API_ERROR and error["code"] == "api_timeout" and not api.sent
+    assert "Nothing was moved" in error["message"] and "backup" in error["hint"] and "retry" not in error["hint"]
+
+
 @pytest.mark.parametrize("target", ["train", generate_huid("pod-old")])
 def test_cli_with_yes_takes_only_the_full_id(api, monkeypatch, target):
     refused = CliRunner().invoke(cli, ["move", target, "--yes", "--json"])
