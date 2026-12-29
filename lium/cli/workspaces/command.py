@@ -7,6 +7,7 @@ also how the CLI knows the server has workspaces at all. Reshaping a team is ses
 """
 
 import json
+import shlex
 import sys
 from typing import Optional
 
@@ -220,8 +221,8 @@ def workspaces_use_command(workspace: str):
         return
     ui.warning(
         f"No API key is saved for {escape(target.name)}; {ran_with}. "
-        f"Run `lium keys create <name> --workspace {escape(target.name)} --save`, "
-        f"or `LIUM_API_KEY=<a key bound to {escape(target.name)}> lium workspaces use {escape(target.name)}`."
+        f"Run `lium keys create <name> --workspace {escape(shlex.quote(target.name))} --save`, "
+        f"or `LIUM_API_KEY=<a key bound to {escape(target.name)}> lium workspaces use {escape(shlex.quote(target.name))}`."
     )
 
 
@@ -304,7 +305,7 @@ def workspaces_create_command(name: str, make_default: bool):
     ui.success(f"Created {escape(workspace.name)} ({workspace.id})")
     if make_default:
         _remember(workspace)
-    ui.dim(f"Next: lium keys create <name> --workspace {escape(workspace.name)} --save")
+    ui.dim(f"Next: lium keys create <name> --workspace {escape(shlex.quote(workspace.name))} --save")
 
 
 @workspaces_command.command("invite")

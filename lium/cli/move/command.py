@@ -77,12 +77,15 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
       lium move my-pod --to cosmic-hawk-f2
       lium move 11111111-1111-4111-8111-111111111111 --yes --json
     """
-    lium = Lium()
+    lium = Lium(source="cli")
     run = lium_command(lium)
     click.get_current_context().meta["lium.hint_command"] = run
-    show_workspace(lium, acting=True, on_stderr=json_output)
     try:
+        show_workspace(lium, acting=True, on_stderr=json_output)
         pods = lium.ps()
+    except CliFailure as e:  # the saved key's workspace is unknown or another one
+        e.hint = MOVE_APPROVAL_HINT
+        raise
     except LiumError as e:
         _reword_move_refusal(e)
         raise
@@ -167,7 +170,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
                 click.echo(err=True)  # keep the next JSON error on its own line
         if not confirmed:
             if json_output:
-                raise CliFailure("cancelled", "Nothing moved: the question was answered with no", EXIT_GENERAL_ERROR)
+                raise CliFailure("cancelled", "Nothing moved: the question was answered with no", EXIT_GENERAL_ERROR,
+                                 hint=f"Stop here. For any later move: {approval_hint}")
             ui.warning("Nothing moved")
             return
 

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 
 import click
 from rich.markup import escape
@@ -106,7 +107,7 @@ def init_command(api_key: str | None, no_browser: bool, session: str | None, for
             "invalid_arguments",
             f"LIUM_WORKSPACE={requested_workspace} is set: commands run with the key saved for that workspace, "
             "which `lium init` does not write. Run `lium keys create <name> --workspace "
-            f"{requested_workspace} --save`, or unset LIUM_WORKSPACE to set up the account key.",
+            f"{shlex.quote(requested_workspace)} --save`, or unset LIUM_WORKSPACE to set up the account key.",
             EXIT_CONFIGURATION_ERROR,
         )
 

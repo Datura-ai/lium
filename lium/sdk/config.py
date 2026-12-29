@@ -1,6 +1,7 @@
 """Configuration loading for the Lium SDK."""
 
 import os
+import shlex
 from configparser import ConfigParser
 from dataclasses import dataclass
 from pathlib import Path
@@ -171,8 +172,8 @@ class Config:
             if not api_key:
                 raise ValueError(
                     f"No API key is saved for workspace '{requested}'; run "
-                    f"`lium keys create <name> --workspace {requested} --save` "
-                    f"(or `LIUM_API_KEY=<a key bound to it> lium workspaces use {requested}`)"
+                    f"`lium keys create <name> --workspace {shlex.quote(requested)} --save` "
+                    f"(or `LIUM_API_KEY=<a key bound to it> lium workspaces use {shlex.quote(requested)}`)"
                 )
         else:
             for env_var in (API_KEY_SECTION_ENV_VAR, API_KEY_ENV_VAR):   # the CLI's order (DAH-2896)

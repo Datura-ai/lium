@@ -376,6 +376,19 @@ def test_a_saved_workspace_key_that_cannot_be_verified_stops_up_and_rm(home, fla
     assert [c.request.url.rsplit("/", 1)[-1] for c in responses.calls] == ["me", "me"]  # nothing rented or removed
 
 
+@pytest.mark.parametrize("answer", [{"id": "u1"}, None])  # no workspace in it; the personal one
+@responses.activate
+def test_the_printed_key_command_keeps_a_name_with_a_space_in_one_argument(home, answer):
+    command = "lium keys create <name> --workspace 'Research Lab' --save"
+    missing = run("--workspace", "Research Lab", "ps")
+    assert command in " ".join(missing.output.split())
+
+    write_config(home, "[ssh]\nkey_path = /dev/null\n[workspace.research lab]\napi_key = sk_test_research\n")
+    responses.add(responses.GET, f"{API}/users/me", json=answer or fixture("users_me_personal"))
+    refused = run("--workspace", "Research Lab", "rm", "--all", "-y")
+    assert refused.exit_code == EXIT_CONFIGURATION_ERROR and command in " ".join(refused.output.split())
+
+
 @responses.activate
 def test_a_renamed_workspace_still_matches_its_saved_key_by_id(home):
     write_config(

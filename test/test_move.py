@@ -555,6 +555,7 @@ def test_cli_moves_to_the_named_machine_and_prints_json(api):
     result = CliRunner().invoke(cli, ["move", "pod-old", "--to", "node-b", "--yes", "--json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["id"] == "pod-new"
+    assert api.move_headers["X-Source"] == "cli"  # what `lium audit --source cli` finds
     assert "$3.00/h (this pod: $2.00/h)" in result.stderr
     assert "\nlium describe pod-old --json\n" in result.stderr
     preview = " ".join(result.stderr.split())
@@ -638,6 +639,44 @@ def test_no_answer_to_a_look_asks_for_a_new_preview_not_a_repeat(api, monkeypatc
     assert refused.exit_code == EXIT_API_ERROR and error["code"] == "api_timeout" and not api.sent
     assert "Nothing was moved" in error["message"] and "retry" not in error["hint"]
     assert "price and backup without --yes" in error["hint"] and "fresh approval" in error["hint"]
+
+
+@pytest.mark.parametrize("me, code", [
+    (requests.ReadTimeout("no answer"), "workspace_unverified"),
+    (_Resp({"error": {"code": "rate_limited", "message": "Too many requests. Retry in 5 s."}}, 429), "workspace_unverified"),
+    (_Resp({}), "workspace_unverified"),
+    (_Resp({"workspace": {"id": "ws-2", "name": "ops", "role": "owner"}}), "workspace_mismatch"),
+])
+def test_cli_an_unchecked_workspace_asks_for_a_new_preview_not_a_repeat(api, monkeypatch, tmp_path, me, code):
+    (tmp_path / ".lium").mkdir()
+    (tmp_path / ".lium" / "config.ini").write_text(
+        "[workspaces]\nactive = research\n[workspace.research]\nid = ws-1\napi_key = workspace-owner\n"
+    )
+    monkeypatch.delenv("LIUM_API_KEY")
+    answer = client_module.requests.request
+
+    def request(method, url, **kwargs):
+        if not url.endswith("/users/me"):
+            return answer(method, url, **kwargs)
+        if isinstance(me, Exception):
+            raise me
+        return me
+
+    monkeypatch.setattr(client_module.requests, "request", request)
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    refused = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    error = json.loads(refused.stderr.splitlines()[-1])["error"]
+    assert refused.exit_code == EXIT_CONFIGURATION_ERROR and error["code"] == code and not api.sent
+    assert "retry" not in (error["message"] + error["hint"]).lower()
+    assert error["hint"] == client_module.MOVE_APPROVAL_HINT
+
+
+def test_cli_a_no_stops_and_asks_for_a_new_preview_before_a_later_move(api, monkeypatch):
+    monkeypatch.setattr("lium.cli.ui.is_interactive", lambda: True)
+    refused = CliRunner().invoke(cli, ["move", "pod-old", "--json"], input="n\n")
+    error = json.loads(refused.stderr.splitlines()[-1])["error"]
+    assert error["code"] == "cancelled" and not api.sent
+    assert error["hint"] == f"Stop here. For any later move: {client_module.MOVE_APPROVAL_HINT}"
 
 
 @pytest.mark.parametrize("target", ["train", generate_huid("pod-old")])

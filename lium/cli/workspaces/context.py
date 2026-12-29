@@ -9,6 +9,7 @@ from rich.markup import escape
 from lium.cli import ui
 from lium.cli.utils import CliFailure, EXIT_CONFIGURATION_ERROR
 from lium.sdk import Lium
+from lium.sdk.client import _without_repeat_advice
 from lium.sdk.exceptions import LiumError
 from lium.sdk.models import WorkspaceInfo
 
@@ -71,11 +72,13 @@ def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) ->
             requested = lium.config.workspace
             raise CliFailure(
                 "workspace_unverified",
-                f"Not acting in '{requested}': GET /users/me failed ({error}), so the saved key's workspace "
-                "could not be checked; retry, or run `lium workspaces` to see the full error"
+                f"Not acting in '{requested}': GET /users/me failed "
+                f"({_without_repeat_advice(str(error)) or type(error).__name__}), so the saved key's workspace "
+                "could not be checked; run `lium workspaces` to see the full error"
                 if error
                 else f"Not acting in '{requested}': GET /users/me names no workspace for the saved key, so it could not "
-                f"be checked; run `lium keys create <name> --workspace {requested} --save` to get a key that acts there",
+                f"be checked; run `lium keys create <name> --workspace {shlex.quote(requested)} --save` to get a key that "
+                "acts there",
                 EXIT_CONFIGURATION_ERROR,
             )
         if error:
@@ -91,7 +94,7 @@ def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) ->
     which_key = f"the key saved for '{requested}'" if requested_id else "the key this command ran with"
     mismatch = (
         f"{which_key} acts in {workspace.name}, not in '{requested}'; "
-        f"run `lium keys create <name> --workspace {requested} --save` to get one that does"
+        f"run `lium keys create <name> --workspace {shlex.quote(requested)} --save` to get one that does"
     )
     if acting and has_workspace_key(lium):
         # handle_errors escapes the message once before rendering
