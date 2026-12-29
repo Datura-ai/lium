@@ -4,6 +4,7 @@ from typing import Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
 import click
+from urllib3.util import Timeout
 
 from lium.cli import ui
 
@@ -47,7 +48,7 @@ def poll_auth(session_id: str, max_attempts: int = 6, interval: int = 5,
         final = left < 1.5
         try:
             # one GET at a time, so the earlier ones give up 1 s before the deadline and leave room for a final one
-            resp = requests.get(url, timeout=min(5, left if final else left - 1))
+            resp = requests.get(url, timeout=Timeout(total=min(5, left if final else left - 1)))  # connect and read together
             if resp.status_code == 404:
                 return None
             if resp.status_code == 200:

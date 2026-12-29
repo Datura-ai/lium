@@ -399,6 +399,7 @@ def test_browser_login_stops_after_ten_minutes_when_replies_are_slow(monkeypatch
         now += seconds
 
     def get(url, timeout):
+        timeout = timeout.total  # one budget for connect and read
         sleep(min(latency, timeout))
         if latency >= timeout:
             raise requests.Timeout
@@ -428,6 +429,7 @@ def test_browser_login_leaves_time_for_a_final_get(monkeypatch, first, slow_at, 
     def get(url, timeout):
         started = now
         latency = {0: first, slow_at: 4.95}.get(started, 0)
+        timeout = timeout.total  # one budget for connect and read
         sleep(min(latency, timeout))
         if latency >= timeout:
             raise requests.Timeout
