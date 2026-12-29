@@ -422,22 +422,27 @@ def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_
     assert [port for port, _ in listening[2:]] == [18080] * 3 and portal.calls[1]["method"] == "POST"
 
 
-def test_a_closed_port_does_not_cost_a_rerun_its_node_url_with_one_minute_left(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("seconds_left, retry_after", [(60, None), (5, "7")])
+def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, seconds_left, retry_after) -> None:
+    probe = reg.port_reachable
     target, _ = _stub_host(monkeypatch, tmp_path)
-    monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: False)
-    clock = SimpleNamespace(monotonic=time.monotonic, sleep=lambda secs: pytest.fail("waited for port"))
+    monkeypatch.setattr(reg, "port_reachable", probe)
+    clock = SimpleNamespace(time=lambda: NOW, monotonic=time.monotonic, sleep=lambda secs: pytest.fail("waited for port"))
     monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
     portal = _Portal()
+    portal.on("POST", "/executors/port-check",
+              _rate_limited(retry_after) if retry_after else _Resp(200, {"reachable": False}))
     portal.on("GET", "/executors", _listing_with_gpus("NVIDIA L4", 1))
     portal.on("POST", "/executors", _Resp(400, {"detail": reg._ALREADY_EXISTS}))
     portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
     monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
 
     result = CliRunner().invoke(mine.mine_command, [
-        "--register", _token(exp=int(time.time()) + 60), "--dir", str(target), "--wait", "5"])
+        "--register", _token(exp=NOW + seconds_left), "--dir", str(target), "--wait", "5"])
 
     assert result.exit_code == 0 and "/nodes/node-1" in result.output, result.output
-    assert [call["method"] for call in portal.calls] == ["GET", "POST", "GET", "GET"]
+    assert [call["method"] for call in portal.calls] == ["POST", "GET", "POST", "GET", "GET"]
 
 
 def test_a_rate_limited_port_check_is_retried_after_retry_after(monkeypatch, tmp_path):

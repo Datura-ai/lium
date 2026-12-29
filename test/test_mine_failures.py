@@ -159,10 +159,14 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine.shutil, "disk_usage", disk_usage)
     if stops:
-        expected = (f"46.0 GiB free on /images, {100 if cached else 130} GiB needed" if docker_gib else
+        needed_gib = 100 if cached else 130
+        expected = (f"46.0 GiB free on /images, {needed_gib} GiB needed" if images_gib < needed_gib else
                     "Not enough free disk on /docker/content: 30 GiB needed")
         with pytest.raises(Exception, match=expected) as err:
             mine._check_free_disk(tmp_path)
+        if images_gib < needed_gib:
+            assert f"Free space on /images until it has at least {needed_gib} GiB available" in str(err.value)
+            assert "160 GB" not in str(err.value)
         assert ("(190 GiB free)" in str(err.value)) is names_docker
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
     else:

@@ -676,7 +676,7 @@ def _check_free_disk(executor_dir: Path):
     cached = _node_images_present(executor_dir)
     needed_gib = NODE_FREE_DISK_GIB + (0 if cached else NODE_IMAGES_GIB)
     if free_on(root) < needed_gib * GIB:
-        fix = f"Free space on {root} and run the same command again, or use a host with a disk of at least 160 GB."
+        fix = f"Free space on {root} until it has at least {needed_gib} GiB available, then run the same command again."
         # moved there, the images have to be pulled again
         if free_on(docker_root) >= (NODE_FREE_DISK_GIB + NODE_IMAGES_GIB) * GIB:
             fix += f"\nDocker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free)."
@@ -1976,17 +1976,23 @@ def _register_and_wait(
             while time.monotonic() < deadline:
                 detail = f"port {port} is closed from outside: open it, and this goes on by itself"
                 delay = 15
+                retry_delays = []
                 try:
                     if reg.port_reachable(http, ip, port) is not False:
                         break
-                    if not checked_address:
+                except reg.ProviderError as exc:
+                    retry_delays.append(exc.context.get("retry_after") or delay)
+                if not checked_address:
+                    try:
                         if reg.find_node(http, miner_hotkey=token.miner_hotkey, ip_address=ip, port=port) is not None:
                             break
                         checked_address = True
-                except reg.ProviderError as exc:
-                    if exc.code == reg.PORTAL_RATE_LIMIT:
-                        detail = "portal rate limit: retrying the port check"
-                        delay = max(1, exc.context.get("retry_after") or delay)
+                    except reg.ProviderError as exc:
+                        if exc.code == reg.PORTAL_RATE_LIMIT:
+                            retry_delays.append(exc.context.get("retry_after") or delay)
+                if retry_delays:
+                    detail = "portal rate limit: retrying the port check"
+                    delay = max(1, *retry_delays)
                 show(detail)
                 time.sleep(min(delay, max(0, deadline - time.monotonic())))
             show("")
