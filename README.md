@@ -130,7 +130,7 @@ The [full reference](https://github.com/Datura-ai/lium/blob/main/docs/reference.
 |---|---|
 | Know a job's cost before renting | `lium quote <node> --hours 2` |
 | Open Jupyter | `lium up 1 --jupyter`, or `lium update <pod> --jupyter` |
-| Move a pod whose machine died | `lium move <pod>` (if it says `move_unavailable`, move it on lium.io; for bare metal write to support@lium.io) |
+| Move a pod whose machine died | For cluster members, use **Replace node** on the portal's cluster bar. Otherwise use `lium move <pod>` (if it says `move_unavailable`, move it on lium.io; for bare metal write to support@lium.io) |
 | Keep data between pods | `lium volumes`, `lium bk` (backups) |
 | Rent several nodes on one fast network | `lium clusters` |
 | Share an account, or cap what a key may spend | `lium workspaces`, `lium keys` |

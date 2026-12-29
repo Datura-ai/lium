@@ -57,12 +57,15 @@ def api(monkeypatch, tmp_path):
 
     class Api:
         backup, backup_id, answers, pods = "2026-01-02T00:00:00", "backup-1", [_Resp(NEW)], [POD]
+        preview = None
 
     state = Api()
     state.sent = []
 
     def request(method, url, **kwargs):
         if url.endswith("/move-targets"):
+            if state.preview is not None:
+                return state.preview
             return _Resp({
                 "pod_id": "pod-old", "targets": TARGETS, "backup_completed_at": state.backup,
                 "backup_id": state.backup and state.backup_id,
@@ -303,6 +306,17 @@ LOOK_AGAIN = "Look at the current target, price and backup, then decide again"
 NEW_DRIVER = "The node's driver is too old for this image; rent a node with a newer driver."
 
 
+@pytest.mark.parametrize("image", ["example/retry", "retry:latest", "retry"])
+def test_a_move_refusal_keeps_the_image_name_but_not_the_retry_advice(api, image):
+    message = f"Image {image} not found in its registry."
+    error = {"code": "image_not_found", "hint": f"Check the image {image} and retry."}
+    api.answers = [_Resp({"message": message, "error": error}, 400)]
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    refused = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert refused["message"] == f"API error 400: {message}"
+    assert refused["hint"] == f"Check the image {image}. {LOOK_AGAIN}"
+
+
 @pytest.mark.parametrize("code, message, hint, shown", [
     ("image_registry_credentials_refused", "The registry refused the Docker credential.",
      "The registry refused the saved login; update the registry login (a token may have expired) and rent again.",
@@ -357,6 +371,16 @@ def test_cli_moves_nothing_when_the_backup_changes_during_confirmation(
     monkeypatch.setattr("lium.cli.ui.confirm", answer)
     result = CliRunner().invoke(cli, ["move", "train", "--json"])
     assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "backup_gone" and not api.sent
+
+
+def test_cli_offline_cluster_member_points_to_replace_node(api):
+    api.pods = [{**POD, "cluster_id": "cluster-1"}]
+    api.preview = _Resp({"message": "Cannot move a cluster member.", "error": {"code": "conflict"}}, 409)
+    assert "Replace node" in CliRunner().invoke(cli, ["move", "--help"]).output
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    error = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert result.exit_code == EXIT_API_ERROR and error["code"] == "conflict" and not api.sent
+    assert "Replace node" in error["hint"] and "cluster bar" in error["hint"]
 
 
 @pytest.mark.parametrize("missing_route", [False, True])

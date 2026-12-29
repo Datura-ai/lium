@@ -30,7 +30,7 @@ The `lium` CLI exposes the full pod lifecycle. Run `lium --help` to see everythi
 - `lium cp <SRC_POD>:<PATH> <DST_POD>:<PATH>` - Copy files from one pod to another over SSH
 - `lium rm <POD>` - Remove/stop a pod (`--name-only` to refuse `lium ps` row numbers in scripts; `--format json` prints what was removed with its estimated spend; `--rating 1-5 --feedback "..."` rates the node in the same call)
 - `lium reboot <POD>` - Reboot a pod
-- `lium move <POD> [--to NODE] [--empty] [--yes] [--json]` - Move to another machine with the same GPUs when the host or container runtime is down or a reboot failed. If the pod stopped for low balance, top up and move it during the disk grace period, even if the host is online and its GPUs are rented again. For `move_unavailable`, use the pod's page on lium.io; for bare metal, write to support@lium.io. Lium requests deletion of the old pod before restoring its latest backup to `<volume>/restored`; other local files and later changes are lost. Write to an attached volume only after `lium describe <old pod ID> --json` shows `last_event.to_status=DELETED` and `last_event.reason=user_initiated` (`undeploy_failed`, bare metal or missing history: ask support first). If startup writes to it, confirm the old workload stopped before moving. `--to NODE` limits the move to that machine. `--yes` requires the full pod ID and, without a backup, `--empty`. Interactive confirmation alone allows an empty move. Moving ends any reserved term and may forfeit the deposit.
+- `lium move <POD> [--to NODE] [--empty] [--yes] [--json]` - Move a standalone pod to matching GPUs on another machine after a host, container runtime or reboot failure. After a low-balance stop, top up and move during the disk grace period, even if the host is online and its GPUs are rented again. Cluster members: use **Replace node** on the portal's cluster bar. `move_unavailable`: use the pod's page on lium.io (bare metal: support@lium.io). Lium requests deletion of the old pod before restoring its latest backup to `<volume>/restored`; other local files and later changes are lost. Write to an attached volume only after `lium describe <old pod ID> --json` shows `last_event.to_status=DELETED` and `last_event.reason=user_initiated` (`undeploy_failed`, bare metal or missing history: ask support first). If startup writes to it, confirm the old workload stopped before moving. `--to NODE` selects only that machine. `--yes` needs the full pod ID and, without a backup, `--empty`. Interactive confirmation alone allows an empty move. Moving ends any reserved term and may forfeit the deposit.
 - `lium reset-gpu <POD> [--gpu N ...]` - Reset a pod's hung GPUs; stops the pod's processes, keeps its files; waits 1-2 min for the result
 - `lium gpu-clocks <POD> --lock MIN,MAX | --reset [--gpu N ...]` - Lock a pod's GPU core clocks to a MHz range, or reset them to the default; the pod keeps running
 - `lium audit [--pod POD] [--since 24h] [--key ID]` - Who did what to the account's pods, and when: every rent, reboot, edit and delete with the session or API key that requested it (add `--json` for machine-readable output)
@@ -273,7 +273,7 @@ lium reboot 1,2                              # Reboot pods 1 and 2 (no confirmat
 lium reboot all                              # Reboot all active pods
 lium reboot my-pod --volume-id <VOLUME_HUID>  # Reboot with a volume attached (HUID from `lium volumes`, or its ID)
 
-# The machine under a pod died: move the pod to another one with the same GPUs
+# The machine under a standalone pod died: move it to another one with the same GPUs
 lium move my-pod                             # Shows machine, price and backup, then asks
 lium move 11111111-1111-4111-8111-111111111111 --to cosmic-hawk-f2 --yes   # A machine you picked, no question: full pod ID only
 
@@ -640,6 +640,9 @@ lium = Lium()
 for pod in lium.ps():
     if pod.node_offline or pod.node_runtime_down:
         print(pod.id, pod.name)
+        if pod.cluster_id:
+            print("Use Replace node on the portal's cluster bar.")
+            continue
         try:
             options = lium.move_targets(pod)
         except LiumError as error:

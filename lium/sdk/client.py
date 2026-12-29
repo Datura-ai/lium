@@ -164,7 +164,7 @@ MOVE_CHANGED_HINTS = {
                         "and decide again",
 }
 # "retry", "rent again": the API words most refusals of a move for a rent
-_REPEAT = r"(?:retry(?:ing)?|(?:rent|try|move)(?: it)? again)\b"
+_REPEAT = r"(?:(?<![./:-])(?<!image )retry(?:ing)?(?![/@-]|[.:]\w)|(?:rent|try|move)(?: it)? again)\b"
 _THEN_REPEAT = re.compile(rf",? (?:then|and|before) {_REPEAT}[^.;(]*(?<!\s)", re.IGNORECASE)
 # The rent answer's backup_notice repeated as a header (same text as the body field)
 BACKUP_NOTICE_HEADER = "X-Lium-Backup-Notice"
@@ -3035,6 +3035,8 @@ class Lium:
     def move_targets(self, pod: PodInfo) -> Dict[str, Any]:
         """Where :meth:`move` can put a pod (``GET /pods/{id}/move-targets``).
 
+        The API refuses cluster members before listing targets. Use Replace node on the portal's cluster bar instead.
+
         Returns:
             The API's answer: ``targets``, up to 10 free machines with the pod's GPUs, cheapest first (``executor_id``,
             ``machine_name``, ``gpu_count``, ``price_per_gpu``, ``hourly_price``, ``tier``, ``country_code``, ...), and
@@ -3047,6 +3049,8 @@ class Lium:
             raise self._move_unavailable(e)
         except LiumError as e:
             _reword_move_refusal(e)
+            if e.code == "conflict" and pod.cluster_id:
+                e.hint = "For cluster members, use Replace node on the lium.io portal's cluster bar"
             raise
         if "backup_id" not in options:  # the API cannot honor the choice of backup
             raise self._move_unavailable()
@@ -3102,7 +3106,9 @@ class Lium:
         expected_price_per_gpu_hour: Optional[float] = None,
         expected_backup_id: Optional[str] = UNSET,
     ) -> Dict[str, Any]:
-        """Move a pod to another machine with the same GPUs.
+        """Move a standalone pod to another machine with the same GPUs.
+
+        For cluster members, use Replace node on the portal's cluster bar instead.
 
         Rents the machine with the pod's template, name, SSH keys and scheduled termination, restores the latest backup
         into ``restored`` under the pod's volume, and requests deletion of the old pod as soon as the new one is rented,
