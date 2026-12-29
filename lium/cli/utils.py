@@ -559,6 +559,8 @@ def _classify_sdk_error(error: LiumError) -> tuple[str, int]:
         return "rate_limited", EXIT_API_ERROR
     if isinstance(error, LiumServerError):
         return "server_error", EXIT_API_ERROR
+    if error.code in ("workspace_mismatch", "workspace_unverified"):  # Lium.move: the same exit as show_workspace
+        return error.code, EXIT_CONFIGURATION_ERROR
     return "lium_error", EXIT_API_ERROR
 
 

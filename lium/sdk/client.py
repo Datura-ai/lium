@@ -3070,6 +3070,8 @@ class Lium:
         if not has_workspace_key(self):
             return
         requested = self.config.workspace
+        if not self.config.workspace_id:
+            self.workspaces._me = None  # names can change, IDs cannot: without a saved ID, read the name again
         try:
             workspace, reason = self.workspaces.current(), "GET /users/me names no workspace for it"
         except (LiumError, requests.RequestException) as e:

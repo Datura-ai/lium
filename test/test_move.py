@@ -706,6 +706,31 @@ def test_sdk_a_saved_key_of_another_workspace_moves_nothing(api, monkeypatch, tm
     assert len(api.sent) == 1
 
 
+def test_a_workspace_renamed_after_the_first_look_moves_nothing(api, monkeypatch, tmp_path):
+    (tmp_path / ".lium").mkdir()
+    (tmp_path / ".lium" / "config.ini").write_text("[workspace.research]\napi_key = workspace-owner\n")
+    monkeypatch.delenv("LIUM_API_KEY")
+    before, renamed = api.workspace, {**api.workspace, "name": "ops"}
+    lium = Lium(workspace="research")
+    (pod,) = lium.ps()
+    assert lium.workspaces.current().name == "research"
+    api.workspace = renamed
+    with pytest.raises(LiumError) as refused:
+        lium.move(pod)
+    assert refused.value.code == "workspace_mismatch" and not api.sent
+
+    def yes(*_, **__):  # the rename comes while the question is open
+        api.workspace = renamed
+        return True
+
+    api.workspace = before
+    monkeypatch.setattr("lium.cli.ui.confirm", yes)
+    args = ["--workspace", "research", "move", "pod-old", "--json"]
+    result = CliRunner().invoke(cli, args, env={"LIUM_WORKSPACE": None})
+    assert json.loads(result.stderr.splitlines()[-1])["error"]["code"] == "workspace_mismatch"
+    assert result.exit_code == EXIT_CONFIGURATION_ERROR and not api.sent
+
+
 @pytest.mark.parametrize("me", [requests.ReadTimeout("no answer"), _Resp({}), _Resp({"message": "Busy"}, 503)])
 def test_sdk_a_saved_key_without_a_known_workspace_moves_nothing(api, monkeypatch, tmp_path, me):
     (tmp_path / ".lium").mkdir()
