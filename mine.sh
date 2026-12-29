@@ -3,14 +3,18 @@
 # curl -fsSL https://raw.githubusercontent.com/Datura-ai/lium-cli/main/mine.sh | bash -s -- -k <HOTKEY>
 #   or, from the portal's Add Node page: ... | bash -s -- --register <TOKEN>   (adds the node to your account and waits until it is listed)
 
+LIUM_INSTALL_HINT="Stuck? Send the lines above to support@lium.io: we help until your node is listed."
+
 # If running from pipe, save to temp file and re-execute
 # (Preserves interactive capabilities if needed)
 if [[ ! -t 0 ]] && [[ -z "$LIUM_INSTALLER_REEXEC" ]]; then
-    TEMP_SCRIPT=$(mktemp) || { echo "Failed to create temp file"; exit 1; }
+    bootstrap_error() { echo "$1"; echo "$LIUM_INSTALL_HINT"; exit 1; }
+    TEMP_SCRIPT=$(mktemp) || bootstrap_error "Failed to create temp file"
     trap 'rm -f "$TEMP_SCRIPT"' EXIT INT TERM
-    cat > "$TEMP_SCRIPT" || { echo "Failed to write installer script"; exit 1; }
-    chmod 700 "$TEMP_SCRIPT" || { echo "Failed to make script executable"; exit 1; }
-    export LIUM_INSTALLER_REEXEC=1
+    cat > "$TEMP_SCRIPT" || bootstrap_error "Failed to write installer script"
+    chmod 700 "$TEMP_SCRIPT" || bootstrap_error "Failed to make script executable"
+    # The saved script starts after this block, so pass the hint to the child.
+    export LIUM_INSTALLER_REEXEC=1 LIUM_INSTALL_HINT
 
     if { true < /dev/tty; } 2>/dev/null; then
         bash "$TEMP_SCRIPT" "$@" < /dev/tty
@@ -31,8 +35,9 @@ NC='\033[0m'
 log_ok() { echo -e "${GREEN}✓${NC} $1"; }
 log_err() { echo -e "${RED}✗${NC} $1"; }
 
-# Exit 2 is no failure: `lium mine` uses it for a node that is registered and not listed yet, and for a wrong option.
-trap 'rc=$?; [[ $rc -eq 0 || $rc -eq 2 ]] || echo "Stuck? Send the lines above to support@lium.io: we help until your node is listed."' EXIT
+# Skip exit 2 only from `lium mine` (pending listing or usage error). uv can fail with 2.
+running_mine=0
+trap 'rc=$?; (( rc == 0 || (running_mine && rc == 2) )) || echo "$LIUM_INSTALL_HINT"' EXIT
 
 LIUM_ARGS=("$@")
 
@@ -210,6 +215,8 @@ main() {
     fi
 
     # Execute lium mine; not `exec`, which would drop the EXIT trap
+    trap 'trap - EXIT' INT  # Click can exit 1 on Ctrl-C during setup. Keep its status and skip the hint.
+    running_mine=1
     "$LIUM_BIN" mine "${LIUM_ARGS[@]}"
 }
 

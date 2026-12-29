@@ -139,3 +139,45 @@ def test_mine_sh_says_where_to_write_when_it_stops_before_lium(stock_ubuntu):
 
     assert result.returncode == 1 and not log.exists()
     assert result.stdout.rstrip().splitlines()[-1].startswith("Stuck? " + STUCK)
+
+
+@pytest.mark.skipif(os.access("/usr/local/bin/lium", os.X_OK), reason="mine.sh would find lium outside PATH")
+@pytest.mark.parametrize("error", ["Cannot reach the package index", "Failed to initialize cache"])
+def test_mine_sh_says_where_to_write_when_uv_install_exits_2(stock_ubuntu, error):
+    env, _ = stock_ubuntu
+    del env["LIUM_INSTALLER_REEXEC"]
+    _no_wait(env)
+    bin_dir = Path(env["PATH"])
+    (bin_dir / "lium").unlink()
+    _stub(bin_dir / "uv", f'[ "$*" = "tool install lium.io" ] || exit 1\necho "{error}" >&2\nexit 2\n')
+
+    result = subprocess.run(
+        ["bash", "-s", "--", "--register", "tok"], input=MINE_SH.read_text(), env=env, capture_output=True, text=True
+    )
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"{error}\nStuck? {STUCK}" in result.stdout
+    assert result.stdout.count(STUCK) == 1
+
+
+@pytest.mark.parametrize("tool", ["mktemp", "cat", "chmod"])
+def test_mine_sh_says_where_to_write_when_pipe_setup_fails(stock_ubuntu, tool):
+    env, _ = stock_ubuntu
+    del env["LIUM_INSTALLER_REEXEC"]
+    (Path(env["PATH"]) / tool).unlink()
+
+    result = subprocess.run(["bash", "-s"], input=MINE_SH.read_text(), env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    assert result.stdout.rstrip().splitlines()[-1].startswith("Stuck? " + STUCK)
+
+
+def test_mine_sh_keeps_clicks_exit_1_without_the_hint_on_ctrl_c(stock_ubuntu):
+    env, _ = stock_ubuntu
+    # Send Ctrl-C to both the installer and the CLI in their own process group.
+    _stub(Path(env["PATH"]) / "lium", "trap 'exit 1' INT\nkill -INT 0\n")
+
+    result = subprocess.run(["bash", str(MINE_SH)], env=env, capture_output=True, text=True, start_new_session=True)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert STUCK not in result.stdout
