@@ -1,5 +1,6 @@
 """Mine command for setting up a compute subnet executor/miner."""
 
+import errno
 import json
 import os
 import platform
@@ -7,6 +8,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Tuple
@@ -212,23 +214,29 @@ def _clone_or_update_repo(target_dir: Path, branch: str):
         _run(["git", "clone", "--depth", "1", "--single-branch", "--branch", branch, repo, str(target_dir)])
 
 
+def _check_gpu_driver(compute_dir: Path) -> None:
+    """Right after the clone, before Docker is installed: without a working NVIDIA driver no later step can pass.
+    Stops with the setup script's own fix, which picks the driver package for this GPU and this Ubuntu."""
+    try:
+        if _exists("nvidia-smi"):
+            _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
+            return
+        problem = "NVIDIA GPU driver not found (nvidia-smi missing)"
+    except RuntimeError as exc:
+        if "driver/library version mismatch" in str(exc).lower():
+            raise Exception(
+                "The NVIDIA driver was updated, but the old version is still loaded, so the GPUs can't be read.\n"
+                "If a rental is running, wait until it ends. "
+                "Restart this machine (`sudo reboot`), then run the same command again."
+            ) from exc
+        problem = str(exc)
+    # its last line sends the owner to the script's own --check; here the same command goes on
+    fix = re.sub(r"\n +After the reboot:.*", "", _setup_advice(compute_dir, "check_nvidia_driver"))
+    raise Exception(f"{fix or problem}\nAfter the reboot run the same command again.")
+
+
 def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
     """`show` names the sub-check on the step's spinner, so a slow one is visible instead of a silent step."""
-    if not _exists("nvidia-smi"):
-        raise Exception("NVIDIA GPU driver not found (nvidia-smi missing)")
-
-    show("nvidia-smi")
-    try:
-        _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
-    except RuntimeError as exc:
-        if "driver/library version mismatch" not in str(exc).lower():
-            raise
-        raise Exception(
-            "The NVIDIA driver was updated, but the old version is still loaded, so the GPUs can't be read.\n"
-            "If a rental is running, wait until it ends. "
-            "Restart this machine (`sudo reboot`), then run the same command again."
-        ) from exc
-
     # Validators reject a node whose Docker has no sysbox-runc runtime; without this check the
     # provider learns it from the preflight or a validator cycle later. The installer also installs the
     # NVIDIA Container Toolkit, so it runs before the toolkit check.
@@ -322,18 +330,17 @@ def _install_sysbox(compute_dir: Path) -> str:
     return ""
 
 
-def _setup_advice(compute_dir: Path) -> str:
-    """The setup script's FIX lines for what Sysbox installs without but the node is not listed or paid for: a driver
-    below the validators' minimum, a disk too small for idle pay. Empty when there are none."""
+def _setup_advice(compute_dir: Path, *names: str) -> str:
+    """The FIX lines of the setup script's checks `names`. Empty when there are none."""
     script = compute_dir / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
     if not script.exists():
         return ""
-    checks = f". {shlex.quote(str(script))}; check_nvidia_driver || true; check_total_disk_for_vram || true"
+    checks = f". {shlex.quote(str(script))}; " + "; ".join(f"{name} || true" for name in names)
     cmd = ["env", "SYSBOX_SETUP_LIB=1", "bash", "-c", checks]
     try:
         out, _ = _run(cmd, check=False, timeout=_QUICK_CHECK_SECS)
     except RuntimeError:
-        console.warning(f"Driver and disk checks timed out after {_QUICK_CHECK_SECS}s.")
+        console.warning(f"{' and '.join(names)} timed out after {_QUICK_CHECK_SECS}s.")
         return ""
     results = re.split(r"\n(?=  (?:PASS|FIX|SKIP) )", "\n" + re.sub(r"\x1b\[[0-9;]*m", "", out))
     return "\n".join(r for r in results if r.startswith("  FIX "))
@@ -868,6 +875,39 @@ def _host_ports_from_answers(answers: dict) -> dict[str, int]:
         if v.isdigit():
             ports[label] = int(v)
     return ports
+
+
+def _warn_closed_ports(http, ip: str, ports: dict[int, int]) -> None:
+    """Before any download: listen on the node's ports ({port on this host: port outside}) and have the portal dial
+    them, so a missing port forward shows in the first minute, not when the node is added. The install goes on."""
+    from . import mine_register as reg
+
+    sudo = "" if os.geteuid() == 0 else "sudo -n "
+    # firewall rules on this host stop this listener, but not the ports Docker publishes: a "closed" would say nothing
+    if _run(f"{sudo}iptables -S INPUT", check=False, timeout=_QUICK_CHECK_SECS)[0].strip() != "-P INPUT ACCEPT":
+        return
+    closed = []
+    for inside, outside in ports.items():
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                listener.bind(("", inside))
+                listener.listen()
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:   # in use: the node of an earlier run answers there
+                    continue
+            if reg.port_reachable(http, ip, outside) is False:
+                closed.append(outside)
+    if not closed:
+        return
+    names = " and ".join(map(str, closed))
+    text = (f"The internet can't reach TCP port {names} of this machine at {ip}. Without that the portal can't add the "
+            f"node.\nWhile the install runs, open {names} and the renting ports in your router or cloud firewall and "
+            "forward them to this machine.")
+    if "exceeded" in _run(f"ping -c 1 -W 2 -t 1 {ip}", check=False, timeout=_QUICK_CHECK_SECS)[0].lower():
+        text += (f"\nOn a home line: your router does not hold the address {ip} (CGNAT or a second router), so a rule "
+                 "there can't open a port. Ask your internet provider for a public IPv4 address.")
+    console.warning(text)
 
 
 def _compose_project_running(executor_dir: Path) -> bool:
@@ -1705,8 +1745,14 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
 
     try:
         _settle_sudo()
+        if token and not os.environ.get("LIUM_MINE_DOCKER_GROUP_RERUN"):
+            _warn_closed_ports(reg.build_http(portal_url, token.token), ip or reg.public_ipv4_or_fail(_get_public_ip()),
+                               {int(answers["external_port"]): int(answers["external_port"]),
+                                int(answers["ssh_port"]): int(public_ssh)})
         with timed_step_status(1, TOTAL_STEPS, "Ensuring repository"):
             _clone_or_update_repo(target_dir, branch)
+
+        _check_gpu_driver(target_dir)
 
         with timed_step_status(2, TOTAL_STEPS, "Installing node tools"):
             _install_executor_tools(target_dir)
@@ -1718,7 +1764,9 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         if not storage_ok:
             # outside the spinner: it prints the plan and may ask to confirm
             _setup_docker_storage(auto and not ask_storage, target_dir, storage, registering=ask_storage)
-        advice = _setup_advice(target_dir)
+        # Sysbox installs without these, but the node is not listed or not paid: a driver below the validators' minimum,
+        # a disk too small for idle pay
+        advice = _setup_advice(target_dir, "check_nvidia_driver", "check_total_disk_for_vram")
         if advice:
             from rich.markup import escape
 
@@ -1871,12 +1919,18 @@ def _register_and_wait(
     http = reg.build_http(portal_url, token.token)
     node_url = f"{reg.portal_web_url(portal_url)}/nodes"
     try:
-        with timed_step_status(7, total_steps, "Registering node in the portal"):
+        with timed_step_status(7, total_steps, "Registering node in the portal") as show:
             inventory = reg.read_gpu_inventory(_run)
             gpu_type = gpu_type_override or reg.portal_gpu_type(inventory.gpu_type)
             port = reg.executor_port(executor_dir)
             ip = ip_override or reg.public_ipv4_or_fail(_get_public_ip())
             price_per_gpu = reg.resolve_price(gpu_type, price)
+            # a closed port gets the node refused: wait for the owner's port forward instead of ending the install there
+            deadline = time.monotonic() + wait_minutes * 60
+            while time.monotonic() < deadline and reg.port_reachable(http, ip, port) is False:
+                show(f"port {port} is closed from outside: open it, and this goes on by itself")
+                time.sleep(15)
+            show("")
             record = reg.register_node(
                 http,
                 miner_hotkey=token.miner_hotkey,

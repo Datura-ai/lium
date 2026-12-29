@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import time
 from pathlib import Path
 
@@ -345,6 +346,7 @@ def _stub_host(
 
     monkeypatch.setattr(mine, "_clone_or_update_repo", fake_clone)
     for name in (
+        "_check_gpu_driver",
         "_install_executor_tools",
         "_check_prereqs",
         "_check_free_disk",
@@ -369,8 +371,55 @@ def _stub_host(
         lambda cmd, **k: (nvidia_smi, "") if "nvidia-smi" in cmd else ("", ""),
     )
     monkeypatch.setattr(mine, "_get_public_ip", lambda: "203.0.113.7")
+    monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: None)   # a portal without the port check
     monkeypatch.setattr(reg, "fetch_shared_config", _Snapshot)
     return target, executor_dir
+
+
+def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_is_open(monkeypatch, tmp_path) -> None:
+    """Owners read "port 8080 can't be reached" only after the whole install, as the portal's refusal of the node."""
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    plain = mine._run
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: ("-P INPUT ACCEPT\n", "") if "iptables" in cmd else plain(cmd, **k))
+    warnings: list[tuple[str, bool]] = []
+    monkeypatch.setattr(mine.console, "warning", lambda text: warnings.append((text, target.exists())))
+    monkeypatch.setattr(mine.time, "sleep", lambda s: None)
+    listening = []
+
+    def reachable(http, ip, port):
+        with socket.socket() as probe:
+            listening.append((port, probe.connect_ex(("127.0.0.1", port)) == 0))
+        return port != 18080 or len(listening) > 4   # the owner opens 18080 while step 7 waits
+
+    monkeypatch.setattr(reg, "port_reachable", reachable)
+    portal = _Portal()
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors", _listing(port=18080))
+    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+    monkeypatch.setattr(reg, "confirm_register_token", lambda http: None)
+    monkeypatch.setattr(reg, "wait_until_listed", _wait_no_sleep)
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "5",
+        "--internal-port", "18080", "--external-port", "18080", "--ssh-port", "12200"])
+
+    assert result.exit_code == 0, result.output
+    text, cloned = warnings[0]
+    assert "can't reach TCP port 18080 of this machine at 203.0.113.7" in text and "12200" not in text and not cloned
+    assert listening[:2] == [(18080, True), (12200, True)]   # something answered while the portal dialled
+    assert [port for port, _ in listening[2:]] == [18080] * 3 and portal.calls[0]["method"] == "POST"
+
+
+@pytest.mark.parametrize("answer, expected", [
+    (_Resp(200, {"success": True, "data": {"reachable": False}}), False),
+    (_Resp(404, {"detail": "Not Found"}), None),   # a portal without the route
+])
+def test_port_reachable_reads_the_portals_answer(answer, expected) -> None:
+    portal = _Portal()
+    portal.on("POST", "/executors/port-check", answer)
+    assert reg.port_reachable(_http(portal), "203.0.113.7", 8080) is expected
+    assert portal.calls[0]["json"] == {"ip_address": "203.0.113.7", "port": 8080}
 
 
 def test_mine_register_never_formats_a_disk_for_the_storage_limit(

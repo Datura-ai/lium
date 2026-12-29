@@ -141,14 +141,32 @@ def test_prereqs_fail_without_a_sysbox_runc_runtime_and_print_the_official_insta
     assert mine._SYSBOX_SETUP_COMMAND in str(err.value)
 
 
-def test_prereqs_say_reboot_when_the_driver_was_updated_without_one(monkeypatch):
+def test_the_driver_check_says_reboot_when_the_driver_was_updated_without_one(monkeypatch, tmp_path):
     # nvidia-smi prints this on stdout and exits 18
     script = "echo 'Failed to initialize NVML: Driver/library version mismatch'; exit 18; #"
     run = mine._run
     monkeypatch.setattr(mine, "_exists", lambda cmd: True)
     monkeypatch.setattr(mine, "_run", lambda cmd, **kw: run(f"{script} {cmd}", **kw))
     with pytest.raises(Exception, match="Restart this machine"):
-        mine._check_prereqs()
+        mine._check_gpu_driver(tmp_path)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(monkeypatch, tmp_path, installed):
+    """Owners stopped here with only "nvidia-smi missing" or nvidia-smi's own error: no command to run next."""
+    script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "check_nvidia_driver() { echo '  FIX  no driver'; echo '         sudo apt-get install -y nvidia-driver'\n"
+        "echo '         After the reboot: bash setup.sh --check'; return 1; }\n"
+    )
+    run = mine._run
+    monkeypatch.setattr(mine, "_exists", lambda cmd: installed)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: run("exit 9" if "nvidia-smi" in cmd else cmd, **kw))
+    with pytest.raises(Exception) as err:
+        mine._check_gpu_driver(tmp_path)
+    assert str(err.value) == ("  FIX  no driver\n         sudo apt-get install -y nvidia-driver\n"
+                              "After the reboot run the same command again.")
 
 
 def _sysbox_install_host(monkeypatch, tmp_path, *, install_ok: bool, registers_before_failing: bool = False,
@@ -213,7 +231,8 @@ def test_the_setup_scripts_driver_and_disk_fixes_reach_the_provider(tmp_path):
         "check_total_disk_for_vram() { echo -e '  \\033[32mPASS\\033[0m disk'; }\n"
     )
 
-    assert mine._setup_advice(tmp_path) == "  FIX  driver 570 is below 580\n         sudo apt-get install x"
+    advice = mine._setup_advice(tmp_path, "check_nvidia_driver", "check_total_disk_for_vram")
+    assert advice == "  FIX  driver 570 is below 580\n         sudo apt-get install x"
 
 
 @pytest.mark.parametrize("value", ["[[41000,51000]]", "41000:51000", "[[1,2],[3,4],[5,70000]]", "[1,2,3]"])
@@ -290,14 +309,14 @@ def test_a_config_file_permission_warning_does_not_stop_a_working_docker(monkeyp
     ("Failed to initialize NVML: Driver/library version mismatch", "Restart this machine"),
     ("No devices were found", "No devices were found"),
 ])
-def test_prereqs_ask_for_a_restart_when_the_old_driver_is_still_loaded(monkeypatch, said, told):
+def test_the_driver_check_asks_for_a_restart_when_the_old_driver_is_still_loaded(monkeypatch, tmp_path, said, told):
     def nvidia_smi(cmd, **kw):
         raise RuntimeError(f"Command failed (18): {cmd}\n--- stdout ---\n{said}\n")
 
     monkeypatch.setattr(mine, "_exists", lambda cmd: True)
     monkeypatch.setattr(mine, "_run", nvidia_smi)
     with pytest.raises(Exception, match=told):
-        mine._check_prereqs()
+        mine._check_gpu_driver(tmp_path)
 
 
 def test_prereqs_pass_with_sysbox(monkeypatch):
@@ -708,7 +727,7 @@ def test_rerun_with_changed_ports_recreates_the_executor(
         (node / ".env.template").write_text(
             "MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8080\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n"
         )
-        for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+        for name in ("_clone_or_update_repo", "_check_gpu_driver", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
                      "_check_ports_free"):
             monkeypatch.setattr(mine, name, lambda *a, **k: None)
         monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
@@ -768,7 +787,7 @@ def test_an_occupied_port_stops_the_rerun_before_env_changes(monkeypatch, tmp_pa
     saved = "MINER_HOTKEY_SS58_ADDRESS=x\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8081\nSSH_PORT=2201\nSSH_PUBLIC_PORT=2201\n"
     (node / ".env").write_text(saved)
     (node / ".env.template").write_text(saved)
-    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk"):
+    for name in ("_clone_or_update_repo", "_check_gpu_driver", "_install_executor_tools", "_check_prereqs", "_check_free_disk"):
         monkeypatch.setattr(mine, name, lambda *a, **k: None)
     monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
     monkeypatch.setattr(mine, "_start_preflight_pull", lambda: SimpleNamespace(poll=lambda: 0))
@@ -852,7 +871,7 @@ def test_a_rerun_keeps_renting_port_mappings_unless_a_range_replaces_them(
     monkeypatch.setattr(mine, "_run", fake_run)
     monkeypatch.setattr(mine.time, "sleep", lambda s: None)
     monkeypatch.setattr(mine.console, "warning", lambda *a: None)
-    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+    for name in ("_clone_or_update_repo", "_check_gpu_driver", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
                  "_check_ports_free"):
         monkeypatch.setattr(mine, name, lambda *a, **k: None)
     monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
@@ -1120,7 +1139,7 @@ def test_prereqs_name_each_sub_check_while_it_runs(monkeypatch, tmp_path):
 
     mine._check_prereqs(tmp_path, shown.append)
 
-    assert shown[0] == "nvidia-smi" and "docker info" in shown and any("Sysbox" in s for s in shown)
+    assert shown[0] == "docker info" and any("Sysbox" in s for s in shown)
 
 
 @pytest.mark.parametrize("busy_checks, installs", [(2, True), (None, False)])
@@ -1160,7 +1179,7 @@ def test_a_rerun_with_only_a_new_renting_range_keeps_the_saved_hotkey(monkeypatc
     (node / ".env.template").write_text(
         "MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8080\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n"
     )
-    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+    for name in ("_clone_or_update_repo", "_check_gpu_driver", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
                  "_check_ports_free"):
         monkeypatch.setattr(mine, name, lambda *a, **k: None)
     monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
@@ -1188,7 +1207,7 @@ def test_a_rerun_runs_the_node_check_only_when_no_rental_runs(monkeypatch, tmp_p
     (node / ".env.template").write_text(
         "MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8080\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n"
     )
-    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+    for name in ("_clone_or_update_repo", "_check_gpu_driver", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
                  "_check_ports_free", "_start_executor", "_finish_preflight_pull"):
         monkeypatch.setattr(mine, name, lambda *a, **k: None)
     monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)

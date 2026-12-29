@@ -2,9 +2,9 @@
 
 The token is the one the portal's Add Node page prints next to the command (``POST /executors/register-token``,
 lium-platform). It is a short-lived portal JWT; the CLI reads the account it was issued for out of it and uses it
-as the bearer for three calls: one read the portal checks it on before anything is installed
-(``confirm_register_token``), ``POST /executors``, and the node list it finds the new node's id in (the portal shows
-a node's address to its owner only). The per-node status the portal shows is a public read.
+as the bearer for four calls: one read the portal checks it on before anything is installed
+(``confirm_register_token``), the check of this host's ports from outside (``port_reachable``), ``POST /executors``,
+and the node list it finds the new node's id in (the portal shows a node's address to its owner only). The per-node status the portal shows is a public read.
 
 Nothing about the node is typed by hand: GPU model and count come from ``nvidia-smi`` on this host, the port from
 the executor's own ``.env``, the address from the host's public IPv4, the price is the model's base price from the
@@ -23,7 +23,7 @@ from typing import Callable, Container, NamedTuple
 
 import jwt as pyjwt
 
-from lium.provider._routes import EXECUTOR_BY_ID, EXECUTORS
+from lium.provider._routes import EXECUTOR_BY_ID, EXECUTORS, PORT_CHECK
 from lium.provider._shared_config import default_price_for_gpu, fetch_shared_config
 from lium.provider.errors import PORTAL_RATE_LIMIT, ProviderError, ProviderNotFoundError
 from lium.provider.portal_http import DEFAULT_PORTAL_URL, PortalHTTP
@@ -301,6 +301,15 @@ def confirm_register_token(http: PortalHTTP) -> None:
         ) from e
     # a 200 is not a portal answer for this id: refuse rather than install under a token nobody checked
     raise RegisterError(_NOT_THE_PORTAL)
+
+
+def port_reachable(http: PortalHTTP, ip_address: str, port: int) -> bool | None:
+    """Whether the portal can connect to this port from outside; None when it can't say (an older portal, no answer)."""
+    try:
+        body = http.post(PORT_CHECK, json_body={"ip_address": ip_address, "port": port})
+    except ProviderError:
+        return None
+    return body.get("reachable") if isinstance(body, dict) else None
 
 
 def portal_web_url(portal_api_url: str | None) -> str:
