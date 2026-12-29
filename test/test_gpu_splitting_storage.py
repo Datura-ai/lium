@@ -671,15 +671,15 @@ def test_plan_loop_file_on_root_goes_to_var_lib_and_keeps_at_least_20_gib():
     assert plan.loop_file_reserve_bytes == 20 * 1024**3 and plan.loop_file_size_bytes == 150 * 1024**3
 
 
-def test_plan_loop_file_refuses_under_the_140_gib_listing_floor_with_the_numbers():
-    # the file is the disk the node reports: 100 GiB free for the marketplace listing after ~40 GiB of node images
-    with pytest.raises(RuntimeError, match="would get 130 GiB \\(150 GiB free, 20 GiB kept.*keep 127 GiB free.*needs 140 GiB free.*100 GiB free"):
+def test_plan_loop_file_refuses_under_the_130_gib_listing_floor_with_the_numbers():
+    # the file is the disk the node reports: 100 GiB free for the marketplace listing after ~30 GiB of node images
+    with pytest.raises(RuntimeError, match="would get 130 GiB \\(150 GiB free, 20 GiB kept.*keep 127 GiB free.*needs 130 GiB free.*100 GiB free"):
         plan_loop_file_target([_filesystem("/", 150, size_gib=180)], "/var/lib/docker")
 
 
 @pytest.mark.parametrize("docker_data_gib, passes", [(5, True), (80, False)])
 def test_plan_loop_file_counts_the_docker_data_restored_into_the_file(docker_data_gib, passes):
-    # 300 GiB filesystem, 180 GiB free: a 150 GiB file, about 147 GiB after XFS metadata, must keep 140 GiB free
+    # 300 GiB filesystem, 180 GiB free: a 150 GiB file, about 147 GiB after XFS metadata, must keep 130 GiB free
     filesystems = [_filesystem("/", 180, size_gib=300)]
     if passes:
         plan = plan_loop_file_target(filesystems, "/var/lib/docker", docker_data_bytes=docker_data_gib * 1024**3)
@@ -692,13 +692,13 @@ def test_plan_loop_file_counts_the_docker_data_restored_into_the_file(docker_dat
 @pytest.mark.parametrize("node_images_present", [False, True])
 def test_plan_loop_file_floor_adds_the_node_images_only_while_they_are_not_pulled(node_images_present):
     # 300 GiB filesystem, 180 GiB free: a 150 GiB file, about 147 GiB after XFS metadata; 40 GiB of Docker data leave
-    # 107 GiB, enough once the node images are part of that data and 33 GiB short while they are still to be pulled
+    # 107 GiB, enough once the node images are part of that data and 23 GiB short while they are still to be pulled
     filesystems = [_filesystem("/", 180, size_gib=300)]
     if node_images_present:
         plan = plan_loop_file_target(filesystems, "/var/lib/docker", docker_data_bytes=40 * GIB, node_images_present=True)
         assert plan.loop_file_free_floor_bytes == 100 * GIB
     else:
-        with pytest.raises(RuntimeError, match="keep 107 GiB free once the 40 GiB of Docker data .* needs 140 GiB free.*after about 40 GiB of node images"):
+        with pytest.raises(RuntimeError, match="keep 107 GiB free once the 40 GiB of Docker data .* needs 130 GiB free.*after about 30 GiB of node images"):
             plan_loop_file_target(filesystems, "/var/lib/docker", docker_data_bytes=40 * GIB)
 
 
@@ -706,7 +706,7 @@ def test_plan_loop_file_floor_adds_the_node_images_only_while_they_are_not_pulle
 def test_plan_loop_file_space_refusal_points_single_disk_hosts_to_one_root_partition(target, single_disk):
     # ticket-1091: root too small for the file usually means the disk's space sits in another partition or unallocated
     filesystems = [_filesystem(target, 150, size_gib=180)] + ([_filesystem("/", 10, size_gib=50)] if target != "/" else [])
-    with pytest.raises(RuntimeError, match="needs 140 GiB free") as refused:
+    with pytest.raises(RuntimeError, match="needs 130 GiB free") as refused:
         plan_loop_file_target(filesystems, "/var/lib/docker")
 
     assert ("one root partition" in str(refused.value) and storage.SINGLE_DISK_DOC_URL in str(refused.value)) is single_disk
@@ -714,7 +714,7 @@ def test_plan_loop_file_space_refusal_points_single_disk_hosts_to_one_root_parti
 
 def test_plan_loop_file_space_refusal_skips_the_reinstall_hint_for_an_explicit_size():
     # an explicit --size or --file is the provider's own number; a reinstall is not the fix for it
-    with pytest.raises(RuntimeError, match="needs 140 GiB free") as refused:
+    with pytest.raises(RuntimeError, match="needs 130 GiB free") as refused:
         plan_loop_file_target([_filesystem("/", 150, size_gib=180)], "/var/lib/docker", image_size_bytes=130 * GIB)
 
     assert "one root partition" not in str(refused.value)

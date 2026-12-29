@@ -154,7 +154,7 @@ def _disk(monkeypatch, free_bytes: float, available_images: set = frozenset()) -
     return calls
 
 
-# 140e9 bytes is 130.4 GiB: under the 140 GiB the validator's GiB floor plus the image reserve needs; a stale
+# 139e9 bytes is 129.5 GiB: under the 130 GiB the validator's GiB floor plus the image reserve needs; a stale
 # executor image or a missing runner image leaves the current images to pull
 
 

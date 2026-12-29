@@ -343,7 +343,7 @@ def _setup_advice(compute_dir: Path, *names: str) -> str:
         console.warning(f"{' and '.join(names)} timed out after {_QUICK_CHECK_SECS}s.")
         return ""
     results = re.split(r"\n(?=  (?:PASS|FIX|SKIP) )", "\n" + re.sub(r"\x1b\[[0-9;]*m", "", out))
-    return "\n".join(r for r in results if r.startswith("  FIX "))
+    return "\n".join(r for r in results if r.startswith("  FIX ")).rstrip()
 
 
 def _wait_for_dpkg(sudo: str, waiter: str) -> None:
@@ -650,7 +650,7 @@ def _check_free_disk(executor_dir: Path):
         raise Exception(
             f"Not enough free disk: {free / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). "
-            "Use a host with a disk of at least 160 GB, or free space and re-run."
+            "Use a host with a disk of at least 160 GB, or free space and run the same command again."
         )
 
 

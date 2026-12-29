@@ -15,10 +15,11 @@ Runner = Callable[[list[str], bool, bool], CommandResult]
 
 # a few GPU images fill a smaller disk, and then the host stalls exactly as it would without the limit
 MIN_TARGET_BYTES = 100 * 1024**3
-# VerifyX refuses a node with under 100 GiB free, measured after the node images are pulled (~40 GiB: executor,
-# runner, validator preflight). On 7 Oct 2026 a 100 GB disk passed every earlier check and failed only at step 6.
+# VerifyX refuses a node with under 100 GiB free, measured after the node images are pulled (executor, runner,
+# validator preflight, the GPU's default rental image: 25 GiB with their volumes on 29 Dec 2026). A 150 GB disk, the
+# least the docs name, passes. On 7 Oct 2026 a 100 GB disk passed every earlier check and failed only at step 6.
 NODE_FREE_DISK_GIB = 100
-NODE_IMAGES_GIB = 40
+NODE_IMAGES_GIB = 30
 # the validator pays no idle incentive to a node whose total disk is under this many times its total GPU VRAM
 MIN_DISK_TO_VRAM_RATE = 1.5
 # what mkfs.xfs keeps for its log and metadata, so statfs reports less than the file's size
