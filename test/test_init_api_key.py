@@ -474,6 +474,27 @@ def test_the_command_in_the_browser_hint_prints_a_link(monkeypatch, home, api, s
     assert home.get("api.api_key") == saved
 
 
+def test_session_saves_the_key_after_a_2s_connect_and_a_4s_read(monkeypatch, home, ssh_setup_ok):
+    timeouts = []
+
+    def get(url, timeout):
+        timeouts.append(timeout)
+        connect, read = 2, 4
+        read_timeout = timeout.total - connect if isinstance(timeout, init_auth_module.Timeout) else timeout
+        if read > read_timeout:
+            raise requests.ReadTimeout
+        return SimpleNamespace(status_code=200, json=lambda: {"status": "approved", "api_key": "sk_x"})
+
+    monkeypatch.setattr(init_auth_module.requests, "get", get)
+    monkeypatch.setattr(init_auth_module.time, "sleep", lambda seconds: None)
+
+    result = CliRunner().invoke(cli, ["init", "--session", "session"])
+
+    assert result.exit_code == 0, result.output
+    assert timeouts == [5]
+    assert home.get("api.api_key") == "sk_x"
+
+
 @pytest.mark.parametrize("code, body", [(404, {}), (200, {"status": "expired"})])
 def test_poll_auth_retries_503_then_stops_on_a_missing_or_expired_session(monkeypatch, code, body):
     replies = iter([SimpleNamespace(status_code=503), SimpleNamespace(status_code=code, json=lambda: body)])
