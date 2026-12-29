@@ -120,6 +120,29 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
     assert "[type=int_parsing, input_value='', input_type=str]" in flat and "[/x]" in flat, result.output
 
 
+@pytest.mark.parametrize("store, system_gib, stops", [
+    ("io.containerd.snapshotter.v1", 46, True),    # the images fill the system disk, the big disk stays empty
+    ("io.containerd.snapshotter.v1", 300, False),
+    ("overlay2", 46, False),                       # the images go to Docker's own directory
+])
+def test_the_disk_check_measures_where_docker_keeps_its_images(monkeypatch, tmp_path, store, system_gib, stops):
+    # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
+    docker_root, containerd = tmp_path / "docker", tmp_path / "containerd"
+    docker_root.mkdir()
+    containerd.mkdir()
+    monkeypatch.setattr(mine, "_CONTAINERD_ROOT", str(containerd))
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (f'[["driver-type","{store}"]]' if "DriverStatus" in cmd else str(docker_root), ""))
+    monkeypatch.setattr(mine.shutil, "disk_usage",
+                        lambda path: SimpleNamespace(free=(system_gib if path == str(containerd) else 190) * 1024**3))
+    if stops:
+        with pytest.raises(Exception, match=f"46.0 GiB free on {containerd}, 130 GiB needed") as err:
+            mine._check_free_disk(tmp_path)
+        assert '"containerd-snapshotter": false' in str(err.value) and "(190 GiB free)" in str(err.value)
+    else:
+        mine._check_free_disk(tmp_path)
+
+
 def test_a_command_in_an_error_is_printed_on_one_line(monkeypatch, tmp_path: Path):
     # 29 Dec 2026: wrapped at 80 columns, the copied driver command installed one package of three
     command = "sudo apt-get install -y linux-modules-nvidia-580-server-generic nvidia-driver-580-server nvidia-dkms-580-server- && sudo reboot"

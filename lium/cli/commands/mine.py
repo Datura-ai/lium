@@ -640,17 +640,31 @@ def _node_images_present(executor_dir: Path) -> bool:
     return True
 
 
+_CONTAINERD_ROOT = "/var/lib/containerd"
+
+
 def _check_free_disk(executor_dir: Path):
     from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
-    root = _run("docker info --format '{{.DockerRootDir}}'", check=False)[0].strip() or "/var/lib/docker"
-    free = shutil.disk_usage(root if Path(root).exists() else "/").free
+    def free_on(path: str) -> int:
+        return shutil.disk_usage(path if Path(path).exists() else "/").free
+
+    docker_root = _run("docker info --format '{{.DockerRootDir}}'", check=False)[0].strip() or "/var/lib/docker"
+    root, fix = docker_root, "Use a host with a disk of at least 160 GB, or free space and run the same command again."
+    # Docker 29's image store keeps the images and the containers' files there, whatever Docker's own directory is
+    if "io.containerd.snapshotter" in _run("docker info --format '{{json .DriverStatus}}'", check=False)[0]:
+        root = _CONTAINERD_ROOT
     needed_gib = NODE_FREE_DISK_GIB + (0 if _node_images_present(executor_dir) else NODE_IMAGES_GIB)
-    if free < needed_gib * GIB:
+    if free_on(root) < needed_gib * GIB:
+        if free_on(docker_root) >= needed_gib * GIB:
+            fix = (f"Docker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free). If "
+                   f"that disk is ext4 or xfs, add this to /etc/docker/daemon.json:\n"
+                   '  "features": { "containerd-snapshotter": false }\n'
+                   "then run `sudo systemctl restart docker` and the same command again. Docker no longer shows the images "
+                   "and containers it has now.")
         raise Exception(
-            f"Not enough free disk: {free / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
-            f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). "
-            "Use a host with a disk of at least 160 GB, or free space and run the same command again."
+            f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
+            f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
 
 
