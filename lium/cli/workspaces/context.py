@@ -42,6 +42,11 @@ def lium_command(lium: Lium) -> str:
     return f"lium --workspace {shlex.quote(lium.config.workspace)}" if lium.config.workspace_explicit else "lium"
 
 
+def has_workspace_key(lium: Lium) -> bool:
+    """Whether this run uses the key saved for a workspace: ``--workspace`` / LIUM_WORKSPACE, or the stored default's."""
+    return lium.config.workspace_explicit or "[workspace." in lium.config.api_key_source
+
+
 def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) -> None:
     """Print the workspace line (under ``ps`` / ``ls`` output, before ``up`` / ``rm`` / ``move`` act); nothing on a
     server without workspaces. With ``on_stderr=True`` (a command whose stdout is one JSON document)
@@ -50,16 +55,15 @@ def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) ->
     The line is context, not the command: a ``GET /users/me`` that fails is reported as a warning with
     the server's reason and the command goes on with the key it has. When the workspace named by
     ``lium workspaces use`` / ``--workspace`` is not the one the key acts in, the line is a warning that
-    says so. With ``acting=True`` (``up`` / ``rm`` / ``move``: a rental or a removal follows) and an explicit
-    ``--workspace`` / LIUM_WORKSPACE, both cases are refusals instead (exit 2): a key that acts elsewhere,
-    and a key whose workspace could not be read — nothing is rented or removed in a workspace the user
-    did not name, and nothing is rented or removed unverified. The key saved for the stored default is refused
-    too when it acts elsewhere.
+    says so. With ``acting=True`` (``up`` / ``rm`` / ``move``: a rental or a removal follows) and a key saved for
+    a workspace (an explicit ``--workspace`` / LIUM_WORKSPACE, or the stored default), both cases are refusals
+    instead (exit 2): a key that acts elsewhere, and a key whose workspace could not be read — nothing is rented
+    or removed in a workspace the user did not name, and nothing is rented or removed unverified.
     """
     try:
         workspace = lium.workspaces.current()
     except (LiumError, requests.RequestException) as e:
-        if acting and lium.config.workspace_explicit:
+        if acting and has_workspace_key(lium):
             raise CliFailure(
                 "workspace_unverified",
                 f"Not acting in '{lium.config.workspace}': GET /users/me failed ({e}), so the saved key's workspace "
@@ -81,7 +85,7 @@ def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) ->
         f"{which_key} acts in {workspace.name}, not in '{requested}'; "
         f"run `lium keys create <name> --workspace {requested} --save` to get one that does"
     )
-    if acting and (lium.config.workspace_explicit or "[workspace." in lium.config.api_key_source):
+    if acting and has_workspace_key(lium):
         # handle_errors escapes the message once before rendering
         raise CliFailure("workspace_mismatch", f"Not acting in '{requested}': {mismatch}", EXIT_CONFIGURATION_ERROR)
     (ui.notice_warning if on_stderr else ui.warning)(f"{context_line(workspace)} — {escape(mismatch)}")

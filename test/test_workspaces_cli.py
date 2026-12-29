@@ -352,18 +352,19 @@ def test_a_stored_default_whose_saved_key_acts_elsewhere_rents_nothing(home, per
     assert set(_endpoints(responses.calls)) <= {"me"}  # no executor, no rent
 
 
+@pytest.mark.parametrize("flag, active", [(("--workspace", "research"), ""), ((), "[workspaces]\nactive = research\n")])
 @responses.activate
-def test_an_explicit_workspace_that_cannot_be_verified_stops_up_and_rm(home):
+def test_a_saved_workspace_key_that_cannot_be_verified_stops_up_and_rm(home, flag, active):
     write_config(
         home,
-        "[api]\napi_key = sk_test_default\n[ssh]\nkey_path = /dev/null\n"
+        f"[api]\napi_key = sk_test_default\n[ssh]\nkey_path = /dev/null\n{active}"
         f"[workspace.research]\nid = {RESEARCH}\napi_key = sk_test_research\n",
     )
     responses.add(responses.GET, f"{API}/users/me", status=403, json={"detail": "API key 'ci' belongs to a workspace that is gone"})
     responses.add(responses.GET, f"{API}/users/me", status=403, json={"detail": "API key 'ci' belongs to a workspace that is gone"})
 
-    removed = run("--workspace", "research", "rm", "--all", "-y")
-    rented = run("--workspace", "research", "up", "some-node-id", "-y", "--no-ssh")
+    removed = run(*flag, "rm", "--all", "-y")
+    rented = run(*flag, "up", "some-node-id", "-y", "--no-ssh")
 
     for result in (removed, rented):
         text = " ".join(result.output.split())
