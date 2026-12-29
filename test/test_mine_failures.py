@@ -120,6 +120,15 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
     assert "[type=int_parsing, input_value='', input_type=str]" in flat and "[/x]" in flat, result.output
 
 
+def test_a_command_in_an_error_is_printed_on_one_line(monkeypatch, tmp_path: Path):
+    # 29 Dec 2026: wrapped at 80 columns, the copied driver command installed one package of three
+    command = "sudo apt-get install -y linux-modules-nvidia-580-server-generic nvidia-driver-580-server nvidia-dkms-580-server- && sudo reboot"
+    monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: (_ for _ in ()).throw(Exception(command)))
+    monkeypatch.setattr(mine, "_blocked_downloads", lambda: "")
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(tmp_path)])
+    assert result.exit_code == 1 and command in result.output, result.output
+
+
 def _prereq_host(monkeypatch, runtimes: str):
     monkeypatch.setattr(mine, "_exists", lambda cmd: True)
     monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (runtimes if "Runtimes" in cmd else "", ""))

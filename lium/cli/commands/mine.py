@@ -1770,7 +1770,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         if advice:
             from rich.markup import escape
 
-            console.warning(f"This node still needs, while no rental runs on it:\n{escape(advice)}")
+            console.warning(f"This node still needs, while no rental runs on it:\n{escape(advice)}",
+                            soft_wrap=True)   # a hard wrap cuts the command the owner copies
         if host_tuning:
             _host_tuning()
         _check_free_disk(target_dir / "neurons" / "executor")
@@ -1841,7 +1842,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         # `[type=…]` / `[/x]` token in it is Rich markup — eaten, or a MarkupError in place of the diagnosis
         from rich.markup import escape
 
-        console.error(f"❌ {escape(str(e))}{_blocked_downloads()}")
+        # soft_wrap: a hard wrap cuts the command the owner copies
+        console.error(f"❌ {escape(str(e))}{_blocked_downloads()}", soft_wrap=True)
         raise SystemExit(1)   # a failed step is a failed command: mine.sh and scripts read the exit code
 
     if token:
