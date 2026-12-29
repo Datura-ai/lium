@@ -45,7 +45,8 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
     while max_attempts > 0 and (started := time.monotonic()) < deadline:
         max_attempts -= 1
         try:
-            resp = requests.get(url, timeout=min(5, deadline - started))
+            # In the last second a stalled GET gives way to a retry, and the last one may finish past the deadline.
+            resp = requests.get(url, timeout=min(5, deadline - started) if started < fast_from else 1)
             if resp.status_code == 404:
                 return None
             if resp.status_code == 200:
@@ -59,7 +60,8 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
         except Exception:
             pass
         # /poll only returns the key before expiry. Count the GET itself toward the short interval.
-        wake_at = fast_from if started < fast_from else min(started + 0.25, deadline)
+        last_poll = deadline - 0.1
+        wake_at = fast_from if started < fast_from else min(started + 0.25, last_poll if started < last_poll else deadline)
         wait = wake_at - time.monotonic()
         if wait > 0:
             time.sleep(min(interval, wait))

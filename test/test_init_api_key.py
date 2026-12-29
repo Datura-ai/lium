@@ -378,6 +378,8 @@ def test_config_dir_is_created_with_its_parents(monkeypatch, tmp_path):
     (600, 5, 0, lambda t: 4.2 if t == 595 else 0, 597, 599.2),
     (600, 5, 4.5, lambda t: 0, 602, 602),
     (600, 0, 0, lambda t: 0, 599.5, 599.5),
+    (600, 0, 0, lambda t: 0, 599.8, 599.9),
+    (600, 5, 2, lambda t: 4.2 if t == 599 else 0, 600.5, 600.5),  # a stalled GET in the last second
 ])
 def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch, capsys, ttl, init_delay, created_at, latency, approved_at, end):
     """The page accepts an approval for 10 minutes; a person who needed 35 seconds got "Authentication failed"."""
@@ -407,10 +409,17 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
                 return {"status": "approved", "api_key": "sk_x"}
             return {"status": "pending", "expires_at": "1970-01-01T01:10:00Z" if init_delay else None}
 
+    def get(url, timeout):
+        delay = latency(now)
+        if delay > timeout:
+            advance(timeout)
+            raise init_auth_module.requests.Timeout
+        return Answer(delay)
+
     monkeypatch.setattr(init_auth_module.ui.console, "_width", 64)
     monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: True)
     monkeypatch.setattr(init_auth_module.requests, "post", lambda *a, **k: Answer(init_delay, init=True))
-    monkeypatch.setattr(init_auth_module.requests, "get", lambda *a, **k: Answer(latency(now)))
+    monkeypatch.setattr(init_auth_module.requests, "get", get)
     monkeypatch.setattr(init_auth_module.time, "time", lambda: 3600 + now)
     monkeypatch.setattr(init_auth_module.time, "monotonic", lambda: now)
     monkeypatch.setattr(init_auth_module.time, "sleep", advance)
