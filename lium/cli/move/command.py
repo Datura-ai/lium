@@ -20,7 +20,7 @@ from lium.cli.utils import (
     one_pod,
     sdk_error_failure,
 )
-from lium.cli.workspaces.context import show_workspace
+from lium.cli.workspaces.context import lium_command, show_workspace
 from lium.sdk import Lium, LiumMoveInterruptedError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError
 from lium.sdk.client import MOVE_CHANGED_HINTS
 from lium.sdk.utils import generate_huid
@@ -63,6 +63,7 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     """
     lium = Lium()
     show_workspace(lium, acting=True, on_stderr=json_output)
+    run = lium_command(lium)
     try:
         pods = lium.ps()
     except (LiumRateLimitError, LiumServerError) as e:
@@ -96,12 +97,12 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
             "Lium requests deletion of the old pod before the files are restored. "
             "If the restore fails, the backup may be the only copy left. Save its ID. "
             "To restore it, use a running pod in the original workspace and an API key with access to both the backup "
-            "and the pod. To select a saved workspace key, add --workspace NAME after lium. "
+            "and the pod. To select another saved workspace key, add --workspace NAME after lium. "
             "Set POD_ID to the destination pod's full ID and RESTORE_PATH to a new or empty directory "
             "inside the destination pod's local volume."
         )
         click.echo(
-            f'lium bk restore "$POD_ID" --id {options["backup_id"]} --to "$RESTORE_PATH"', err=json_output,
+            f'{run} bk restore "$POD_ID" --id {options["backup_id"]} --to "$RESTORE_PATH"', err=json_output,
         )
     else:
         ui.warning("Backup: none; the files of this pod are lost, except on an attached volume")
@@ -113,8 +114,11 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
 
     ui.warning(
         "The old pod can still be running when the new one starts. If the new pod writes to an attached volume at startup, "
-        "check that the old workload has stopped before you move. Otherwise, before writing to that volume, "
-        f"run\nlium describe {pod.id} --json\nuntil last_event.to_status is DELETED and last_event.reason is user_initiated. "
+        "check that the old workload has stopped before you move. Otherwise, before writing to that volume, run"
+    )
+    click.echo(f"{run} describe {pod.id} --json", err=json_output)  # not ui: Rich wraps long lines
+    ui.warning(
+        "until last_event.to_status is DELETED and last_event.reason is user_initiated. "
         "If history is unavailable (including pod_not_found), check with an account-wide read key "
         "in the original workspace or ask support before writing. "
         "If the reason is undeploy_failed, or you rent the whole server without a container (bare metal), "
@@ -147,9 +151,9 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         if json_output:
             result = json.dumps(new, sort_keys=True)
         else:
-            result = f"Moved {pod.huid}: the new pod is {new['huid']}. 'lium ps' shows when it runs"
+            result = f"Moved {pod.huid}: the new pod is {new['huid']}. '{run} ps' shows when it runs"
             if backup:
-                result += f"\nFor the restore path and progress on the new pod, run\nlium bk restore-logs {new['id']}"
+                result += f"\nFor the restore path and progress on the new pod, run\n{run} bk restore-logs {new['id']}"
         click.echo(result)  # not ui: Rich ends the program without a word when stdout is closed
     except LiumRentOutcomeUnknownError as exc:
         if not exc.candidates:
@@ -165,4 +169,5 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         else:
             raise
         data = {"id": error.pod_id, "request_id": error.request_id} if error.pod_id else None
-        raise CliFailure(error.code, str(error), EXIT_API_ERROR, data=data, hint=error.hint) from exc
+        hint = error.hint.replace("'lium ", f"'{run} ")
+        raise CliFailure(error.code, str(error), EXIT_API_ERROR, data=data, hint=hint) from exc

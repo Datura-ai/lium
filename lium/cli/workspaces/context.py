@@ -1,5 +1,6 @@
 """The workspace a command acts in, as one line under its output (lium-platform DAH-3030)."""
 
+import shlex
 from typing import Optional
 
 import requests
@@ -34,6 +35,11 @@ def acts_elsewhere(workspace: WorkspaceInfo, requested: Optional[str], requested
     if requested_id:
         return workspace.id != requested_id
     return not workspace.matches(requested)
+
+
+def lium_command(lium: Lium) -> str:
+    """``lium``, with the ``--workspace`` / LIUM_WORKSPACE of this run: a command we print needs the same key."""
+    return f"lium --workspace {shlex.quote(lium.config.workspace)}" if lium.config.workspace_explicit else "lium"
 
 
 def show_workspace(lium: Lium, acting: bool = False, on_stderr: bool = False) -> None:

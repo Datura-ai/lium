@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import sys
+import warnings
 from contextlib import redirect_stdout
 from io import TextIOWrapper
 
@@ -14,7 +15,7 @@ from click.testing import CliRunner
 from lium.cli.cli import cli
 from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, EXIT_POD_NOT_FOUND
 from lium.sdk import (
-    Config, Lium, LiumError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError,
+    Config, Lium, LiumError, LiumMoveInterruptedError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError,
 )
 from lium.sdk import client as client_module
 from lium.sdk.utils import generate_huid
@@ -147,6 +148,42 @@ def test_cli_restore_from_move_preview_needs_only_an_api_key(api, monkeypatch, t
     assert api.restored == {"backup_id": api.backup_id, "restore_path": "/root/saved files"}
     logs = CliRunner().invoke(cli, ["bk", "restore-logs", RECOVERY_ID])
     assert logs.exit_code == 0, logs.output
+
+
+@pytest.mark.parametrize("named_by", ["flag", "environment"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_cli_printed_commands_keep_the_named_workspace(api, monkeypatch, tmp_path, named_by, interrupted):
+    def shell(*args, workspace=None):  # each call a fresh shell: the CLI itself exports LIUM_WORKSPACE
+        return CliRunner().invoke(cli, args, env={"LIUM_WORKSPACE": workspace})
+
+    def release(self, pod):
+        if interrupted:
+            raise KeyboardInterrupt
+
+    name = "research team with a name longer than one terminal line of 80 characters"
+    monkeypatch.delenv("LIUM_API_KEY")
+    (tmp_path / ".lium").mkdir()
+    (tmp_path / ".lium" / "config.ini").write_text(f"[workspace.{name}]\napi_key = workspace-owner\n")
+    monkeypatch.setattr(Lium, "_release_ssh", release)
+    api.answers = [_Resp({**NEW, "id": RECOVERY_ID})]
+    if named_by == "flag":
+        moved = shell("--workspace", name, "move", "pod-old", "--yes")
+    else:
+        moved = shell("move", "pod-old", "--yes", workspace=name)
+    assert moved.exit_code == (EXIT_API_ERROR if interrupted else 0), moved.output
+    run = f"lium --workspace '{name}' "
+    lines, text = moved.output.splitlines(), " ".join(moved.output.split())
+    assert f"{run}describe pod-old --json" in lines
+    assert f'{run}bk restore "$POD_ID" --id backup-1 --to "$RESTORE_PATH"' in lines
+    assert f"{run}bk restore-logs {RECOVERY_ID}" in text and f"'{run}ps'" in text
+
+    api.pods = [{**POD, "id": RECOVERY_ID, "node_offline": False}]
+    assert shell("bk", "restore-logs", RECOVERY_ID).exit_code == EXIT_CONFIGURATION_ERROR  # no key without the name
+    logs = shell(*shlex.split(f"{run}bk restore-logs {RECOVERY_ID}")[1:])
+    assert logs.exit_code == 0, logs.output
+    restored = shell(*shlex.split(f"{run}bk restore {RECOVERY_ID} --id backup-1 --to /root/saved --yes")[1:])
+    assert restored.exit_code == 0 and api.restore_key == "workspace-owner", restored.output
+    assert f"{run}bk restore-logs {RECOVERY_ID}" in restored.output.splitlines()
 
 
 def test_cli_describe_checks_the_old_pods_history_by_id(api, monkeypatch):
@@ -419,3 +456,29 @@ def test_a_rental_block_keeps_the_pod_whose_move_failed(api, monkeypatch):
         with lium.rental(executor_id="node-dead"):
             lium.move(pod)
     assert removed == []
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_a_rental_block_leaves_a_moved_pod_to_the_api(api, monkeypatch, interrupted):
+    lium = Lium(Config(api_key="test"))
+    (pod,) = lium.ps()
+    monkeypatch.setattr(lium, "_rent", lambda **_: {"id": pod.id})
+    monkeypatch.setattr(lium, "wait_ready", lambda *_, **__: pod)
+    confirmed = _Resp(NEW)
+    confirmed.headers = {"X-Request-Id": "req-1"}
+    api.answers = [confirmed]
+
+    def release(_):
+        if interrupted:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(lium, "_release_ssh", release)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # a warning of a second removal would replace the error with both IDs
+        if interrupted:
+            with pytest.raises(LiumMoveInterruptedError) as stopped, lium.rental(executor_id="node-dead"):
+                lium.move(pod)
+            assert (stopped.value.pod_id, stopped.value.request_id) == ("pod-new", "req-1")
+        else:
+            with lium.rental(executor_id="node-dead"):
+                assert lium.move(pod)["id"] == "pod-new"

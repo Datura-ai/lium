@@ -10,6 +10,7 @@ from lium.cli.utils import (
     EXIT_POD_NOT_FOUND,
     handle_errors,
 )
+from lium.cli.workspaces.context import lium_command
 from . import validation, parsing
 from .actions import RestoreBackupAction
 
@@ -69,4 +70,4 @@ def bk_restore_command(pod_id: str, backup_id: str, restore_path: Optional[str],
         f"Do not add, modify, or remove files in {restore_path} until the restore completes. "
         "To check progress, run"
     )
-    click.echo(f"lium bk restore-logs {pod.id}")
+    click.echo(f"{lium_command(lium)} bk restore-logs {pod.id}")

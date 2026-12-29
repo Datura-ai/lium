@@ -1038,7 +1038,9 @@ class Lium:
             "X-Lium-Client-Version": _get_client_version(),
         }
         self._features: Optional[set] = None
-        self._failed_moves: set = set()  # pod ids rental() must not remove: a pod can hold the only copy of its files
+        # pod id -> whether its move was confirmed; rental() removes neither: a pod whose move failed can hold the
+        # only copy of its files, and Lium already deletes a moved one
+        self._moves: Dict[str, bool] = {}
         self.workspaces = WorkspacesClient(self)
         self.api_keys = ApiKeysClient(self)
         self._ssh_sessions: Dict[str, paramiko.SSHClient] = {}  # pod id -> connection held by ssh_session()
@@ -2116,7 +2118,8 @@ class Lium:
         ``termination_hours`` so such a pod still ends on its own (the hours
         count from when the pod is running, not from the request).
         If :meth:`move` fails on this client, the block keeps the pod and logs a warning
-        because the pod may hold the only copy of its files.
+        because the pod may hold the only copy of its files. After a confirmed move Lium deletes
+        the old pod; the new one is yours to remove.
 
         Args:
             executor_id: Target node ID.
@@ -2154,13 +2157,15 @@ class Lium:
                 )
             yield ready
         finally:
-            if created is not None and created["id"] in self._failed_moves:
-                logger.warning(
-                    "lium: pod %s was not removed: its move failed, and it may hold the only copy of its files",
-                    created["id"],
-                )
-            elif created is not None:
-                self._remove_quietly(created)
+            if created is not None:
+                moved = self._moves.get(created["id"])
+                if moved is None:
+                    self._remove_quietly(created)
+                elif not moved:
+                    logger.warning(
+                        "lium: pod %s was not removed: its move failed, and it may hold the only copy of its files",
+                        created["id"],
+                    )
 
     def run_job(
         self,
@@ -3127,7 +3132,7 @@ class Lium:
                 After confirmation, ``pod_id`` identifies the new pod. Wait for it to start and, if the move used
                 a backup, for the restore to finish before using those files.
         """
-        self._failed_moves.add(pod.id)  # until it succeeds
+        self._moves.setdefault(pod.id, False)
         options = self.move_targets(pod)
         target = self.pick_move_target(options["targets"], executor_id)
         backup_id = options["backup_id"]
@@ -3184,7 +3189,7 @@ class Lium:
                     request_id=request_id,
                 )
             confirmed_id = candidate_id
-            self._failed_moves.discard(pod.id)
+            self._moves[pod.id] = True
             self._release_ssh(pod)  # waits up to 10 s for ssh; the old pod can still answer, so its host key stays pinned
             return {
                 "id": confirmed_id,
@@ -3201,7 +3206,7 @@ class Lium:
                 raise LiumMoveInterruptedError.after_confirmation(
                     pod.id, confirmed_id, executor_id=target["executor_id"], request_id=request_id,
                 ) from e
-            # rental() skips removal for IDs in _failed_moves even if the caller catches this error.
+            # rental() keeps this pod (_moves) even if the caller catches this error.
             reason = f"{type(e).__name__}: {e}"
             if isinstance(e, KeyboardInterrupt):
                 reason = "interrupted"
