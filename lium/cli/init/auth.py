@@ -1,6 +1,7 @@
 import base64, hashlib, os, secrets, time, requests, webbrowser
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from queue import Empty, SimpleQueue
+from threading import Thread
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
@@ -63,8 +64,10 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
         return pending
 
     last_poll = deadline - 0.1
-    active = set()
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    active = 0
+    replies = SimpleQueue()
+    result = pending
+    try:
         while max_attempts > 0 and (started := time.monotonic()) < deadline:
             max_attempts -= 1
             if started < fast_from:
@@ -74,18 +77,27 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
                 wake_at = fast_from
             else:
                 wake_at = min(started + 0.25, last_poll if started < last_poll else deadline)
-                active.add(pool.submit(poll, 1.5))
-                done, _ = wait(active, timeout=max(0, wake_at - time.monotonic()))
-                if not done and len(active) == 2:
-                    done, _ = wait(active, return_when=FIRST_COMPLETED)
-                if any(job.result() is not pending for job in done):
+                Thread(target=lambda: replies.put(poll(1.5)), daemon=True).start()
+                active += 1
+                while active and result is pending:
+                    timeout = None if active == 2 else max(0, wake_at - time.monotonic())
+                    try:
+                        result = replies.get(timeout=timeout)
+                    except Empty:
+                        break
+                    active -= 1
+                if result is not pending:
                     break
-                active -= done
             delay = wake_at - time.monotonic()
             if delay > 0:
                 time.sleep(min(interval, delay))
-    results = (job.result() for job in active)
-    return next((key for key in results if key is not pending and key), None)
+        if active and (result is pending or not result):
+            result = replies.get()
+        return None if result is pending else result
+    except KeyboardInterrupt:
+        if not active:
+            raise
+        return None
 
 def browser_auth() -> Optional[str]:
     """Open browser for authentication and poll for approval."""
