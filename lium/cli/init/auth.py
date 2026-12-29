@@ -1,4 +1,5 @@
 import base64, hashlib, os, secrets, time, requests, webbrowser
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlsplit
@@ -42,12 +43,11 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
     url = f"https://lium.io/api/cli-auth/poll/{session_id}"
     # The session starts somewhere during the init POST, even if our clock disagrees with expires_at.
     fast_from = (deadline if earliest_deadline is None else earliest_deadline) - 1
-    while max_attempts > 0 and (started := time.monotonic()) < deadline:
-        max_attempts -= 1
+    pending = object()
+
+    def poll(timeout):
         try:
-            # In the last second a stalled GET gives way to a retry, and the last one may finish past the deadline.
-            # shortcut: polls are serial, so an approval made while a slow GET is out can be missed; overlap them if people hit it.
-            resp = requests.get(url, timeout=min(5, deadline - started) if started < fast_from else 1.5)
+            resp = requests.get(url, timeout=timeout)
             if resp.status_code == 404:
                 return None
             if resp.status_code == 200:
@@ -60,13 +60,32 @@ def poll_auth(session_id: str, max_attempts: float = 6, interval: int = 5,
             return None
         except Exception:
             pass
-        # /poll only returns the key before expiry. Count the GET itself toward the short interval.
-        last_poll = deadline - 0.1
-        wake_at = fast_from if started < fast_from else min(started + 0.25, last_poll if started < last_poll else deadline)
-        wait = wake_at - time.monotonic()
-        if wait > 0:
-            time.sleep(min(interval, wait))
-    return None
+        return pending
+
+    last_poll = deadline - 0.1
+    active = set()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        while max_attempts > 0 and (started := time.monotonic()) < deadline:
+            max_attempts -= 1
+            if started < fast_from:
+                result = poll(min(5, deadline - started))
+                if result is not pending:
+                    return result
+                wake_at = fast_from
+            else:
+                wake_at = min(started + 0.25, last_poll if started < last_poll else deadline)
+                active.add(pool.submit(poll, 1.5))
+                done, _ = wait(active, timeout=max(0, wake_at - time.monotonic()))
+                if not done and len(active) == 2:
+                    done, _ = wait(active, return_when=FIRST_COMPLETED)
+                if any(job.result() is not pending for job in done):
+                    break
+                active -= done
+            delay = wake_at - time.monotonic()
+            if delay > 0:
+                time.sleep(min(interval, delay))
+    results = (job.result() for job in active)
+    return next((key for key in results if key is not pending and key), None)
 
 def browser_auth() -> Optional[str]:
     """Open browser for authentication and poll for approval."""

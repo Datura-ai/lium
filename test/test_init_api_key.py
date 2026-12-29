@@ -2,6 +2,7 @@
 
 import json
 import stat
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -381,11 +382,13 @@ def test_config_dir_is_created_with_its_parents(monkeypatch, tmp_path):
     (600, 0, 0, lambda t: 0, 599.8, 599.9),
     (600, 5, 2, lambda t: 4.2 if t == 599 else 0, 600.5, 600.5),  # a stalled GET in the last second
     (600, 0, 0, lambda t: 1.2 if t >= 599 else 0, 598.9, 600.2),  # slow replies in the last second are still read
+    (600, 0.1, 0.1, lambda now: 1.2 if now == 599 else 0.05 if now > 599 else 0, 599.8, 600.2),
 ])
 def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch, capsys, ttl, init_delay, created_at, latency, approved_at, end):
     """The page accepts an approval for 10 minutes; a person who needed 35 seconds got "Authentication failed"."""
     now = 0
     expiry = created_at + ttl
+    collected = Event()
     url = "https://lium.io/cli/approve/" + "x" * 43
 
     def advance(seconds):
@@ -398,7 +401,13 @@ def test_browser_login_waits_as_long_as_the_approval_page_accepts_it(monkeypatch
         def __init__(self, delay, *, init=False):
             self.init = init
             self.approved = approved_at is not None and approved_at <= now < expiry
+            if not self.approved and now + delay > expiry:
+                finish = now + delay
+                collected.wait(5)
+                delay = finish - now
             advance(delay)
+            if self.approved:
+                collected.set()
 
         def raise_for_status(self):
             pass
