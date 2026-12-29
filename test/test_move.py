@@ -13,7 +13,7 @@ import requests
 from click.testing import CliRunner
 
 from lium.cli.cli import cli
-from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, EXIT_POD_NOT_FOUND
+from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR, EXIT_PERMISSION_DENIED, EXIT_POD_NOT_FOUND
 from lium.sdk import (
     Config, Lium, LiumError, LiumMoveInterruptedError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError,
 )
@@ -85,6 +85,15 @@ def api(monkeypatch, tmp_path):
 
     monkeypatch.setattr(client_module.requests, "request", request)
     return state
+
+
+def test_move_help_includes_the_disk_grace_period_after_a_balance_stop(api):
+    result = CliRunner().invoke(cli, ["move", "--help"])
+    assert result.exit_code == 0, result.output
+    for text in (result.output, Lium.move.__doc__):
+        words = " ".join(text.split())
+        assert "stopped for low balance" in words and "top up" in words
+        assert "disk grace period" in words and "even if the machine is online" in words
 
 
 def test_a_move_asks_for_the_cheapest_machine_at_its_listed_price(api):
@@ -186,6 +195,23 @@ def test_cli_printed_commands_keep_the_named_workspace(api, monkeypatch, tmp_pat
     assert f"{run}bk restore-logs {RECOVERY_ID}" in restored.output.splitlines()
 
 
+@pytest.mark.parametrize("target, reply, command", [
+    ("train", None, "ps --json"),
+    ("pod-old", _Resp({"error": {"code": "pod_not_found"}}, 404), "ps"),
+    ("pod-old", _Resp({"error": {"code": "conflict"}}, 409), "ps"),
+    ("pod-old", _Resp({"error": {"code": "own_rent_in_progress"}}, 400), "ps"),
+    ("pod-old", _Resp({**NEW, "replayed": True}), "ps"),
+])
+def test_cli_move_refusal_hints_keep_the_named_workspace(api, tmp_path, target, reply, command):
+    (tmp_path / ".lium").mkdir()
+    (tmp_path / ".lium" / "config.ini").write_text("[workspace.research]\napi_key = workspace-owner\n")
+    api.answers = [reply]
+    args = ["--workspace", "research", "move", target, "--yes", "--json"]
+    result = CliRunner().invoke(cli, args, env={"LIUM_WORKSPACE": None})
+    error = json.loads(result.stderr.splitlines()[-1])["error"]
+    assert f"'lium --workspace research {command}'" in error["hint"]
+
+
 def test_cli_describe_checks_the_old_pods_history_by_id(api, monkeypatch):
     old_id = "33333333-3333-4333-8333-333333333333"
     api.pods = [{**POD, "id": "pod-new", "pod_name": old_id, "node_offline": False}]
@@ -275,6 +301,25 @@ def test_a_refused_move_never_says_retry(api, status, code, message, shown):
     assert str(refused.value) == f"API error {status}: {shown}"
     assert "retry" not in refused.value.hint and "decide again" in refused.value.hint
     assert "lium ps" in refused.value.hint and "not changed" not in refused.value.hint
+
+
+@pytest.mark.parametrize("status, code, funding", [
+    (402, "account_unfunded", "Add funds with 'lium topup' or 'lium fund', or on the Billing page"),
+    (403, "insufficient_balance", "Ask the billing owner to top up"),
+])
+def test_cli_an_unfunded_move_needs_a_fresh_preview_and_approval(api, status, code, funding):
+    message = "This account has no balance. Top up on the Billing page, then retry."
+    refusal = {"code": code, "hint": f"{funding}, then retry.", "request_id": "req-1"}
+    api.answers = [_Resp({"message": message, "error": refusal}, status)]
+    result = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    assert result.exit_code == EXIT_PERMISSION_DENIED and len(api.sent) == 1
+    assert api.sent[0]["backup_id"] == "backup-1"
+    failure = json.loads(result.stderr.splitlines()[-1])
+    error = failure["error"]
+    assert error["code"] == code and failure["data"]["request_id"] == "req-1"
+    assert "retry" not in (error["message"] + error["hint"]).lower()
+    assert funding in error["hint"]
+    assert "target, price and backup without --yes" in error["hint"] and "fresh approval" in error["hint"]
 
 
 @pytest.mark.parametrize("empty_preview", [False, True])

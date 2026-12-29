@@ -648,6 +648,9 @@ def handle_errors(func):
 
         def fail(code: str, message: str, exit_code: int, data: dict | None = None,
                  hint: str | None = None, request_id: str | None = None, prefix: str = "") -> None:
+            ctx = click.get_current_context(silent=True)
+            if ctx and (run := ctx.meta.get("lium.hint_command")):
+                hint = (hint or default_hint(code, exit_code)).replace("'lium ", f"'{run} ")
             # ``prefix`` ("Error: ") is for the human line only; the JSON
             # message stays the bare text a program can match on.
             if debug_enabled():

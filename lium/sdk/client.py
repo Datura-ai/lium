@@ -845,7 +845,8 @@ def _pod_api_key_id(row: Dict[str, Any]) -> Optional[str]:
 # 402 codes that mean "this account has no balance": BALANCE_REQUIRED (GET /pods with an API key on a
 # $0 account, which sends no hint of its own) and account_unfunded (any other write by such a key)
 FUNDING_REQUIRED_CODES = ("account_unfunded", "BALANCE_REQUIRED")
-FUNDING_HINT = "Add funds with 'lium topup' or 'lium fund', or on the Billing page, then retry."
+_FUNDING_OPTIONS = "Add funds with 'lium topup' or 'lium fund', or on the Billing page"
+FUNDING_HINT = f"{_FUNDING_OPTIONS}, then retry."
 
 
 def _without_repeat_advice(text: str) -> str:
@@ -855,10 +856,15 @@ def _without_repeat_advice(text: str) -> str:
 
 def _reword_move_refusal(error: LiumError) -> None:
     """Take "retry" and "rent again" out of a refused move: a second ``--yes`` accepts a price and backup unseen."""
-    code = "rate_limited" if isinstance(error, LiumRateLimitError) else error.code
-    if code not in MOVE_CHANGED_HINTS:
+    code = "rate_limited" if isinstance(error, (LiumRateLimitError, LiumServerError)) else error.code
+    if isinstance(error, LiumInsufficientBalanceError) or code in (*FUNDING_REQUIRED_CODES, "insufficient_balance"):
+        funding = _without_repeat_advice(error.hint or "") or _FUNDING_OPTIONS
+        error.hint = (f"{funding.rstrip('.')}. Preview the current target, price and backup without --yes. "
+                      "Move only with fresh approval")
+    elif code in MOVE_CHANGED_HINTS:
+        error.hint = MOVE_CHANGED_HINTS[code]
+    else:
         return
-    error.hint = MOVE_CHANGED_HINTS[code]
     error.data.pop("hint", None)
     error.args = (_without_repeat_advice(str(error)) or "The move was refused",)
     if isinstance(error.data.get("message"), str):
@@ -3034,8 +3040,8 @@ class Lium:
             options = self._request("GET", f"/pods/{pod.id}/move-targets").json()
         except LiumNotFoundError as e:
             raise self._move_unavailable(e)
-        except (LiumRateLimitError, LiumServerError) as e:
-            e.hint = MOVE_CHANGED_HINTS["rate_limited"]
+        except LiumError as e:
+            _reword_move_refusal(e)
             raise
         if "backup_id" not in options:  # the API cannot honor the choice of backup
             raise self._move_unavailable()
@@ -3091,7 +3097,7 @@ class Lium:
         expected_price_per_gpu_hour: Optional[float] = None,
         expected_backup_id: Optional[str] = UNSET,
     ) -> Dict[str, Any]:
-        """Move a pod from a dead machine to another one with the same GPUs.
+        """Move a pod to another machine with the same GPUs.
 
         Rents the machine with the pod's template, name, SSH keys and scheduled termination, restores the latest backup
         into ``restored`` under the pod's volume, and requests deletion of the old pod as soon as the new one is rented,
@@ -3102,9 +3108,10 @@ class Lium:
         ``user_initiated``. If history is unavailable, check with an account-wide read key in the original workspace
         or ask support before writing. After ``undeploy_failed`` or on bare metal (a whole server without a container),
         ask support first regardless of the event.
-        The API allows a move only while the pod's machine is down (:attr:`PodInfo.node_offline`) or its container
-        runtime is (:attr:`PodInfo.node_runtime_down`), or after a failed reboot. After a conflict, check :meth:`ps` for
-        the pod's current status and any replacement.
+        You can move a pod when its machine is down (:attr:`PodInfo.node_offline`), its container runtime is down
+        (:attr:`PodInfo.node_runtime_down`) or a reboot failed. If the pod stopped for low balance, top up first.
+        During the disk grace period you can then move it even if the machine is online and its GPUs are rented again.
+        After a conflict, check :meth:`ps` for the pod's current status and any replacement.
         Moving ends any reserved term on this pod and may forfeit its deposit.
 
         Args:

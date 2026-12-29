@@ -21,8 +21,8 @@ from lium.cli.utils import (
     sdk_error_failure,
 )
 from lium.cli.workspaces.context import lium_command, show_workspace
-from lium.sdk import Lium, LiumMoveInterruptedError, LiumRateLimitError, LiumRentOutcomeUnknownError, LiumServerError
-from lium.sdk.client import MOVE_CHANGED_HINTS
+from lium.sdk import Lium, LiumError, LiumMoveInterruptedError, LiumRentOutcomeUnknownError
+from lium.sdk.client import _reword_move_refusal
 from lium.sdk.utils import generate_huid
 
 
@@ -46,13 +46,16 @@ from lium.sdk.utils import generate_huid
 @handle_errors
 @narrate_on_stderr_under_json
 def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_output: bool):
-    """Move a pod from a dead machine to another one.
+    """Move a pod to another machine.
+
+    Use this when the machine or its container runtime is down, or after a failed reboot.
+    If the pod stopped for low balance, top up first. During the disk grace period you
+    can then move it even if the machine is online and its GPUs are rented again.
 
     Rents a machine with the same GPUs, template, name and SSH keys, restores the latest
     backup there and requests deletion of the old pod, before the files are restored. The new
     pod can start before the old machine confirms it has stopped the old one: if it writes to an
-    attached volume at startup, check that the old workload has stopped before you move. Works
-    only while the pod's machine or its container runtime is down, or after a failed reboot.
+    attached volume at startup, check that the old workload has stopped before you move.
     Moving ends any reserved term on this pod and may forfeit its deposit.
 
     \b
@@ -62,12 +65,13 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
       lium move 11111111-1111-4111-8111-111111111111 --yes --json
     """
     lium = Lium()
-    show_workspace(lium, acting=True, on_stderr=json_output)
     run = lium_command(lium)
+    click.get_current_context().meta["lium.hint_command"] = run
+    show_workspace(lium, acting=True, on_stderr=json_output)
     try:
         pods = lium.ps()
-    except (LiumRateLimitError, LiumServerError) as e:
-        e.hint = MOVE_CHANGED_HINTS["rate_limited"]  # not "retry": with --yes that accepts a price and backup unseen
+    except LiumError as e:
+        _reword_move_refusal(e)
         raise
     pod = one_pod(target, pods, "move", literal=True)
     # without a question only the ID will do: once a pod is gone, its row number, name or HUID can match another pod
@@ -169,5 +173,4 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
         else:
             raise
         data = {"id": error.pod_id, "request_id": error.request_id} if error.pod_id else None
-        hint = error.hint.replace("'lium ", f"'{run} ")
-        raise CliFailure(error.code, str(error), EXIT_API_ERROR, data=data, hint=hint) from exc
+        raise CliFailure(error.code, str(error), EXIT_API_ERROR, data=data, hint=error.hint) from exc
