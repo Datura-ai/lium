@@ -36,16 +36,20 @@ def init_auth() -> tuple[str, str]:
     data = resp.json()
     return data["browser_url"], data["session_id"]
 
-def poll_auth(session_id: str, max_attempts: int = 6, interval: int = 5) -> Optional[str]:
-    """Poll for auth approval. Returns API key or None on timeout."""
+def poll_auth(session_id: str, max_attempts: int = 180, interval: int = 5) -> Optional[str]:
+    """Poll until the server says approved, expired or gone, at most max_attempts times. API key or None."""
     url = f"https://lium.io/api/cli-auth/poll/{session_id}"
     for _ in range(max_attempts):
         try:
             resp = requests.get(url, timeout=5)
+            if resp.status_code == 404:
+                return None
             if resp.status_code == 200:
                 data = resp.json()
                 if data.get("status") == "approved":
                     return data.get("api_key")
+                if data.get("status") == "expired":
+                    return None
         except KeyboardInterrupt:
             return None
         except Exception:
@@ -61,14 +65,12 @@ def browser_auth() -> Optional[str]:
         ui.error(f"Failed to request auth URL: {e}")
         return None
 
-    ui.info("Browser opened, waiting for authentication...")
-
+    # before the open: a text browser (lynx, w3m) blocks there with its output hidden
+    ui.info("Approve this login in your browser:")
+    ui.print(browser_url, soft_wrap=True)
+    ui.info("Waiting for browser approval. Press Ctrl-C to stop.")
     with quiet_fds():
-        result = webbrowser.open(browser_url)
-
-    if not result:
-        ui.info(f"Opening browser failed. Please, open the page for authentication: {browser_url}")
-
+        webbrowser.open(browser_url)
     return poll_auth(session_id)
 
 

@@ -2,6 +2,7 @@
 
 import json
 import stat
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -11,6 +12,7 @@ from lium.cli import interactive
 from lium.cli.actions import ActionResult
 from lium.cli.cli import cli
 from lium.cli.init import actions as init_actions
+from lium.cli.init import auth as init_auth_module
 from lium.cli.init import command as init_command
 from lium.cli.settings import ConfigManager
 from lium.cli.utils import EXIT_API_ERROR, EXIT_CONFIGURATION_ERROR
@@ -367,3 +369,63 @@ def test_config_dir_is_created_with_its_parents(monkeypatch, tmp_path):
 
     assert manager.config_dir == tmp_path / "not-yet" / ".lium"
     assert manager.config_dir.is_dir()
+
+
+def test_browser_login_approved_after_nine_minutes_returns_the_key(monkeypatch):
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def get(url, timeout):
+        body = {"status": "approved", "api_key": "sk_x"} if now >= 540 else {"status": "pending"}
+        return SimpleNamespace(status_code=200, json=lambda: body)
+
+    monkeypatch.setattr(init_auth_module, "init_auth", lambda: ("https://lium.io/cli/approve/x", "session"))
+    monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: True)
+    monkeypatch.setattr(init_auth_module.requests, "get", get)
+    monkeypatch.setattr(init_auth_module.time, "sleep", sleep)
+
+    assert init_auth_module.browser_auth() == "sk_x"
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_browser_login_prints_the_link_before_it_opens_the_browser(monkeypatch, capsys, opened):
+    url = "https://lium.io/cli/approve/" + "x" * 43
+    monkeypatch.setattr(init_auth_module.ui.console, "_width", 64)
+    monkeypatch.setattr(init_auth_module, "init_auth", lambda: (url, "session"))
+    printed = []
+    monkeypatch.setattr(init_auth_module.webbrowser, "open", lambda url: printed.append(capsys.readouterr().out) or opened)
+    monkeypatch.setattr(init_auth_module, "poll_auth", lambda *a, **k: "sk_x")
+
+    assert init_auth_module.browser_auth() == "sk_x"
+    assert url in printed[0]  # unbroken on a narrow terminal
+    assert "Press Ctrl-C to stop" in printed[0]
+
+
+@pytest.mark.parametrize("saved", [None, "sk_good"])
+def test_force_no_browser_prints_the_link_and_the_next_command_unbroken(monkeypatch, home, api, ssh_setup_ok, saved):
+    if saved:
+        home.set("api.api_key", saved)
+    session = "x" * 43
+    monkeypatch.setattr(init_actions.ui.console, "_width", 64)
+    monkeypatch.setattr(init_actions, "init_auth", lambda: (f"https://lium.io/cli/approve/{session}", session))
+
+    result = CliRunner().invoke(cli, ["init", "--force", "--no-browser"])
+
+    assert result.exit_code == 0, result.output
+    assert f"https://lium.io/cli/approve/{session}" in result.output
+    assert f"lium init --session {session}" in result.output
+    assert home.get("api.api_key") == saved
+
+
+@pytest.mark.parametrize("code, body", [(404, {}), (200, {"status": "expired"})])
+def test_poll_auth_retries_503_then_stops_on_a_missing_or_expired_session(monkeypatch, code, body):
+    replies = iter([SimpleNamespace(status_code=503), SimpleNamespace(status_code=code, json=lambda: body)])
+    sleeps = []
+    monkeypatch.setattr(init_auth_module.requests, "get", lambda *a, **k: next(replies))
+    monkeypatch.setattr(init_auth_module.time, "sleep", sleeps.append)
+
+    assert init_auth_module.poll_auth("session") is None
+    assert sleeps == [5]
