@@ -243,17 +243,14 @@ def test_link_prints_the_page_the_baseline_and_the_handoff(fake_lium):
     assert "credited" not in out
 
 
-def test_link_help_explains_workspace_and_exported_key_precedence():
+def test_link_help_says_which_account_gets_the_credit():
     result = CliRunner().invoke(cli, ["topup", "link", "--help"])
 
     assert result.exit_code == 0, result.output
     words = " ".join(result.output.split())
     assert "A team workspace key cannot open the page" in words
-    words = words.replace("`", "")
     assert "The credit goes to the account of the key used" in words
-    assert "one saved by lium workspaces use gives way to an exported login key" in words
-    assert "Without a workspace, LIUM_BILLING_API_KEY goes first" in words
-    assert "(LIUM_API_BILLING_API_KEY, else [api] billing_api_key) is used while no login key is exported" in words
+    assert "LIUM_BILLING_API_KEY to choose that key; with a workspace selected it is ignored" in words
 
 
 def test_link_uses_the_billing_key_from_the_environment(fake_lium, monkeypatch):
