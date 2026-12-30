@@ -7,6 +7,7 @@
 * a blank "Public SSH port" left the template's `SSH_PUBLIC_PORT=2200` beside `SSH_PORT=30311` (B-82) — the executor
   advertises `SSH_PUBLIC_PORT or SSH_PORT`, so validators were sent to a port nothing listens on.
 """
+import json
 import os
 import signal
 import subprocess
@@ -210,6 +211,8 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
 SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker/containerd/containerd.sock"
 
 
+V3_PLUGIN = {"Id": "aa", "Name": "vloopback:v3", "Settings": {"Env": ["DATA_DIR=/srv/docker/vloopback-v3"], "Mounts": [
+    {"Source": "/dev", "Destination": "/dev"}, {"Source": "/", "Destination": "/srv"}]}}
 _IMAGE_DISKS = [
     ("io.containerd.snapshotter.v1", 46, 190, 50, False, SERVICE_SOCKET, True, 0),   # the images fill the system disk, the big disk stays empty
     ("io.containerd.snapshotter.v1", 46, 105, 50, True, SERVICE_SOCKET, True, 0),    # moved there, the images are pulled again: no room
@@ -259,8 +262,9 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
                "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S %b %f' /images/snapshots": f"{images_gib * 1024**2} 1024 {1024**3} {1024**3}\n",
                # liumd counts cache_gib and 1 GB of these: not a provider's volume, nor a job's cache over its limit
                "docker volume ls": "volume_a\nvolume_held\n",
-               "/docker/vloopback*/volume_*": f"{cache_gib * 1024**2} /docker/vloopback-v3/volume_a\n"
-                                               "190000000 /docker/vloopback-v3/volume_held\n190000000 /docker/vloopback-v3/volume_pod\n",
+               "docker plugin inspect": json.dumps([V3_PLUGIN]),
+               "/docker/vloopback-v3/volume_*": f"1 8 /docker\n1 {cache_gib * 1024**2} /docker/vloopback-v3/volume_a\n"
+                                               "1 190000000 /docker/vloopback-v3/volume_held\n1 190000000 /docker/vloopback-v3/volume_pod\n",
                "docker ps -a": "filler_a volume_a,dphn_cache_c,/etc/hosts\nprovider_job /data,engy_cache_held,volume_held\n",
                "docker system df": f"pod_data 900GB\nengy_cache_held 90GB\njob_cache_mydata 90GB\ndphn_cache_c {cache_gib * 0.537:.3f}GB\n"
                                    "job_cache_1gb_0123456789ab 90GB\nengy_cache_b 12.5MB\n",
@@ -340,6 +344,37 @@ def test_a_disk_over_90_percent_full_stops_an_idle_node(
     else:
         mine._check_free_disk(tmp_path, pulled=True)
         assert ["94.1% full" in text for text in warnings] == ([True] if rentals else [])
+
+
+@pytest.mark.parametrize("data_dir, folder, disk, stops", [
+    # the Sysbox setup's plugin: no mount of it covers its folder, so the volumes are in the plugin's own files
+    ("/docker/loopback", "/docker/plugins/bb/rootfs/docker/loopback", 1, False),
+    ("/srv/data/volumes", "/old store/volumes", 1, False),
+    ("/srv/data/volumes", "/old store/volumes", 2, True),    # on another disk than Docker's
+])
+def test_the_disk_check_reads_the_volume_plugins_own_folder(monkeypatch, tmp_path, data_dir, folder, disk, stops):
+    # 46 GiB free, and 20 GiB in an idle job's volume
+    plugin = {"Id": "bb", "Name": "vloopback:latest", "Settings": {"Env": [f"DATA_DIR={data_dir}"], "Mounts": [
+        {"Source": "/", "Destination": "/srv"}, {"Source": "/old store", "Destination": "/srv/data"}]}}
+    answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker\n",
+               "stat -Lc '%d %n'": "1 /docker\n2 /images\n3 /images/snapshots\n",
+               "docker plugin inspect": json.dumps([V3_PLUGIN, plugin]),
+               f"{folder}": f"1 8 /docker\n{disk} {20 * 1024**2 * 2} {folder}/volume_a\n", "docker volume ls": "volume_a\n",
+               "docker ps -a": "filler_a volume_a\n"}
+    warnings, gib = [], 1024**3
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine, "_containerd_address", lambda: SERVICE_SOCKET)
+    monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        total=1024 * gib, used=0, free=(46 if path == "/docker" else 190) * gib))
+    if stops:
+        with pytest.raises(Exception, match="46.0 GiB free on /docker, Docker's own directory, 50 GiB needed"):
+            mine._check_free_disk(tmp_path, pulled=True)
+    else:
+        assert mine._job_volume_bytes("/docker") == 20 * gib
+        mine._check_free_disk(tmp_path, pulled=True)
+        assert ["50 GiB free on /docker," in text for text in warnings] == [True]
 
 
 @pytest.mark.parametrize("source, unused_gib, offered", [
