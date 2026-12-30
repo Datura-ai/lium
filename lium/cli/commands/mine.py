@@ -793,10 +793,10 @@ def _unused_ubuntu_volume(path: str) -> int:
     return int(free) if free.isdigit() else 0
 
 
-def _volume_plugin_dirs(docker_root: str) -> set[str]:
-    """Where our volume plugins keep their files on this host, as liumd's machine_specs.rs finds it."""
+def _volume_plugin_dirs(docker_root: str) -> dict[str, Path]:
+    """Where each of our volume plugins keeps its files on this host, as liumd's machine_specs.rs finds it."""
     plugins = _run("docker plugin inspect $(docker plugin ls -q)", check=False, timeout=_QUICK_CHECK_SECS)[0]
-    dirs = set()
+    dirs = {}
     for plugin in json.loads(plugins or "[]"):
         data_dir = next((Path(e[9:]) for e in plugin["Settings"]["Env"] or [] if e.startswith("DATA_DIR=/")), None)
         if not data_dir or not plugin["Name"].startswith("vloopback"):
@@ -805,31 +805,38 @@ def _volume_plugin_dirs(docker_root: str) -> set[str]:
         mounts = [(m["Destination"], m["Source"]) for m in plugin["Settings"]["Mounts"] or []
                   if m["Source"] and data_dir.is_relative_to(m["Destination"])]
         inside, outside = max(mounts, key=lambda m: len(m[0]), default=("/", f"{docker_root}/plugins/{plugin['Id']}/rootfs"))
-        dirs.add(str(Path(outside) / data_dir.relative_to(inside)))
+        dirs[plugin["Name"]] = Path(outside) / data_dir.relative_to(inside)
     return dirs
 
 
 def _job_volume_bytes(docker_root: str) -> int:
     """The idle jobs' volumes on Docker's own filesystem: a rental removes them, so the listing counts them as free."""
     sudo = "" if os.geteuid() == 0 else "sudo -n "
-    # a job's working volume is a sparse file of our volume plugin: the blocks it takes, 512 bytes each
     try:
-        folders = "".join(f" {shlex.quote(folder)}/volume_*" for folder in _volume_plugin_dirs(docker_root))
-        files = shlex.quote(f"stat -Lc '%d %b %n' {shlex.quote(docker_root)}{folders}")
-        labelled = _run("docker volume ls -q --filter label=io.lium.workload=filler", timeout=_QUICK_CHECK_SECS)[0].split()
-        blocks = _run(f"{sudo}sh -c {files}", check=False, timeout=_QUICK_CHECK_SECS)[0]
         containers = _run("docker ps -a --no-trunc --format '{{.Names}} {{.Mounts}}'", timeout=_QUICK_CHECK_SECS)[0]
-        volumes = _run("docker system df -v --format '{{range .Volumes}}{{println .Name .Size}}{{end}}'", timeout=120)[0]
-    except Exception:   # not known: nothing
+    except Exception:   # not known what is in use: nothing is free
         return 0
     # as liumd's machine_specs.rs counts it: not what another container mounts, a job's cache up to the size in its name
     in_use = set()
     for names, _, mounts in (line.partition(" ") for line in containers.splitlines()):
         if not all(name.startswith("filler_") for name in names.split(",")):
             in_use.update(mounts.split(","))
-    root, *files = (line.split(" ", 2) for line in blocks.splitlines() or [""])
-    total = sum(int(count) * 512 for disk, count, path in files if disk == root[0]
-                and os.path.basename(path) in labelled and os.path.basename(path) not in in_use)
+    total, volumes = 0, ""
+    try:   # a job's working volume is a sparse file of the plugin that made it: the blocks it takes, 512 bytes each
+        labelled = _run("docker volume ls --filter label=io.lium.workload=filler --format '{{.Driver}} {{.Name}}'",
+                        timeout=_QUICK_CHECK_SECS)[0]
+        dirs = _volume_plugin_dirs(docker_root)
+        paths = [str(dirs[driver] / name) for driver, name in map(str.split, labelled.splitlines())
+                 if driver in dirs and name.startswith("volume_") and name not in in_use]
+        root, *files = _run(f"{sudo}stat -Lc '%d %b' -- {shlex.join([docker_root, *paths])}", check=False,
+                            timeout=_QUICK_CHECK_SECS)[0].splitlines()
+        total = sum(int(line.split()[1]) * 512 for line in files if line.split()[0] == root.split()[0])
+    except Exception:   # not known: only the caches count
+        pass
+    try:   # slow with many files in a container
+        volumes = _run("docker system df -v --format '{{range .Volumes}}{{println .Name .Size}}{{end}}'", timeout=120)[0]
+    except Exception:   # not known: only the working volumes count
+        pass
     for name, limit_gb, size, unit in re.findall(
             r"^((?:engy|dphn)_cache_\S*|job_cache_(\d+)gb_[0-9a-f]{12}) ([\d.]+)([kMGTP]?)B$", volumes, re.MULTILINE):
         if name not in in_use:
@@ -2220,6 +2227,8 @@ def _answer_by(deadline: float, ask):
     name lookup and starts again with each page. Daemon thread: a stuck request must not hold up the exit."""
     import threading
 
+    if time.monotonic() >= deadline:   # asked all the same, it would use up a rate limit the add needs
+        return None
     answers = []
 
     def run() -> None:

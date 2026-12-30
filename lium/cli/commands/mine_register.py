@@ -393,7 +393,9 @@ def register_node(
         detail = _detail(e)
         if status == 400 and _ALREADY_EXISTS in detail:
             already = True
-            if "NODE_REGISTERED_ELSEWHERE" in detail:   # the address moved to another account since the caller's read
+            # the address moved to another node since the caller's read
+            if "NODE_REGISTERED_ELSEWHERE" in detail or (
+                    listed_node and "NODE_ALREADY_ON_YOUR_ACCOUNT" in detail and str(listed_node["id"]) not in detail):
                 listed_node = None
         elif status == 400 and _UNSUPPORTED_GPU in detail:
             raise RegisterError(

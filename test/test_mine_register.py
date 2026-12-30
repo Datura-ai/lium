@@ -560,12 +560,24 @@ def test_a_502_after_setup_keeps_the_early_service_port_result(monkeypatch, tmp_
     assert ports == ([8080, 8080] if rule else [8080, 2200, 8080, 8080, 8080])
 
 
-@pytest.mark.parametrize("seconds_left, retry_after", [(60, None), (5, "7")])
-def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, seconds_left, retry_after) -> None:
-    probe = reg.port_reachable
+@pytest.mark.parametrize("seconds_left, retry_after, probe_secs, methods", [
+    (60, None, 0, ["POST", "GET", "POST", "GET"]),
+    (5, "7", 0, ["POST", "GET", "POST", "GET"]),
+    (5, None, 2, ["POST", "POST", "GET", "GET"]),   # the port check used up the wait: the one read is left for the add
+])
+def test_a_port_check_does_not_cost_a_rerun_its_node_url(
+        monkeypatch, tmp_path, seconds_left, retry_after, probe_secs, methods) -> None:
+    port_reachable, passed = reg.port_reachable, []
+
+    def probe(*args):
+        try:
+            return port_reachable(*args)
+        finally:
+            passed.append(probe_secs)
+
     target, _ = _stub_host(monkeypatch, tmp_path)
     monkeypatch.setattr(reg, "port_reachable", probe)
-    clock = SimpleNamespace(time=lambda: NOW, monotonic=time.monotonic, sleep=lambda secs: pytest.fail("waited for port"))
+    clock = SimpleNamespace(time=lambda: NOW, monotonic=lambda: sum(passed), sleep=lambda secs: secs and pytest.fail("waited for port"))
     monkeypatch.setattr(mine, "time", clock)
     monkeypatch.setattr(reg, "time", clock)
     portal = _Portal()
@@ -580,7 +592,7 @@ def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, 
         "--register", _token(exp=NOW + seconds_left), "--dir", str(target), "--wait", "5"])
 
     assert result.exit_code == 0 and "/nodes/node-1" in result.output, result.output
-    assert [call["method"] for call in portal.calls] == ["POST", "GET", "POST", "GET"]
+    assert [call["method"] for call in portal.calls] == methods
 
 
 @pytest.mark.parametrize("seconds_left, answers, list_limit, waits", [
@@ -1574,10 +1586,11 @@ def test_a_validated_node_without_a_measured_count_keeps_its_declared_count() ->
         )
 
 
-def test_a_node_listed_before_the_add_is_not_used_once_another_account_holds_the_address(monkeypatch) -> None:
+@pytest.mark.parametrize("code, holder", [("NODE_REGISTERED_ELSEWHERE", None), ("NODE_ALREADY_ON_YOUR_ACCOUNT", "node-2")])
+def test_a_node_listed_before_the_add_is_not_used_once_another_one_holds_the_address(monkeypatch, code, holder) -> None:
     portal = _Portal()
     portal.on("POST", "/executors", _Resp(400, {"detail": {
-        "code": "NODE_REGISTERED_ELSEWHERE", "message": f"A node {reg._ALREADY_EXISTS} under another account."}}))
+        "code": code, "message": f"A node {reg._ALREADY_EXISTS}.", "executor_id": holder}}))
     monkeypatch.setattr(reg, "find_node_after_add", lambda *a, **k: None)
     with pytest.raises(reg.RegisterError, match="not in this account's node list"):
         reg.register_node(

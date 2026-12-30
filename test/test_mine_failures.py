@@ -9,6 +9,7 @@
 """
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -261,10 +262,9 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
                "id==content": "  root  /content" if download else "", "id==bolt": "  path  /bolt/meta.db" if download else "",
                "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S %b %f' /images/snapshots": f"{images_gib * 1024**2} 1024 {1024**3} {1024**3}\n",
                # liumd counts cache_gib and 1 GB of these: not a provider's volume, nor a job's cache over its limit
-               "docker volume ls": "volume_a\nvolume_held\n",
+               "docker volume ls": "vloopback:v3 volume_a\nvloopback:v3 volume_held\nlocal volume_b\n",
                "docker plugin inspect": json.dumps([V3_PLUGIN]),
-               "/docker/vloopback-v3/volume_*": f"1 8 /docker\n1 {cache_gib * 1024**2} /docker/vloopback-v3/volume_a\n"
-                                               "1 190000000 /docker/vloopback-v3/volume_held\n1 190000000 /docker/vloopback-v3/volume_pod\n",
+               "stat -Lc '%d %b' -- /docker /docker/vloopback-v3/volume_a": f"1 8\n1 {cache_gib * 1024**2}\n",
                "docker ps -a": "filler_a volume_a,dphn_cache_c,/etc/hosts\nprovider_job /data,engy_cache_held,volume_held\n",
                "docker system df": f"pod_data 900GB\nengy_cache_held 90GB\njob_cache_mydata 90GB\ndphn_cache_c {cache_gib * 0.537:.3f}GB\n"
                                    "job_cache_1gb_0123456789ab 90GB\nengy_cache_b 12.5MB\n",
@@ -350,6 +350,7 @@ def test_a_disk_over_90_percent_full_stops_an_idle_node(
     # the Sysbox setup's plugin: no mount of it covers its folder, so the volumes are in the plugin's own files
     ("/docker/loopback", "/docker/plugins/bb/rootfs/docker/loopback", 1, False),
     ("/srv/data/volumes", "/old store/volumes", 1, False),
+    ("/srv/data/volumes", "/old store/volumes", None, True),   # Docker did not say in time which containers mount them
     ("/srv/data/volumes", "/old store/volumes", 2, True),    # on another disk than Docker's
 ])
 def test_the_disk_check_reads_the_volume_plugins_own_folder(monkeypatch, tmp_path, data_dir, folder, disk, stops):
@@ -359,10 +360,16 @@ def test_the_disk_check_reads_the_volume_plugins_own_folder(monkeypatch, tmp_pat
     answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker\n",
                "stat -Lc '%d %n'": "1 /docker\n2 /images\n3 /images/snapshots\n",
                "docker plugin inspect": json.dumps([V3_PLUGIN, plugin]),
-               f"{folder}": f"1 8 /docker\n{disk} {20 * 1024**2 * 2} {folder}/volume_a\n", "docker volume ls": "volume_a\n",
-               "docker ps -a": "filler_a volume_a\n"}
+               f"stat -Lc '%d %b' -- /docker {shlex.quote(f'{folder}/volume_a')}": f"1 8\n{disk} {20 * 1024**2 * 2}\n",
+               "docker volume ls": "vloopback:latest volume_a\n", "docker ps -a": "filler_a volume_a\n"}
+
+    def run(cmd, **k):
+        if "docker system df" in cmd or (disk is None and "docker ps -a" in cmd):
+            raise RuntimeError("did not finish in time")
+        return next((v for part, v in answers.items() if part in cmd), ""), ""
+
     warnings, gib = [], 1024**3
-    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine, "_containerd_address", lambda: SERVICE_SOCKET)
     monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
     monkeypatch.setattr(mine.console, "warning", warnings.append)
