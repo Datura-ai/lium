@@ -383,6 +383,8 @@ def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(mon
     ("0x2901", "0x040300", None, "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # an audio function
     ("0x2901", "0x030200", "vfio-pci", "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),
     ("0x2b85", "0x030000", "vfio-pci", "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),
+    # an H100 host already on the open module, and apt has only that one new enough
+    ("0x2901", "0x030200", "vfio-pci", "580.126.09", "580.190.01", "install -y nvidia-driver-580-server-open && sudo reboot"),
 ])
 def test_driver_advice_checks_the_apt_candidate_for_host_gpus(
         monkeypatch, tmp_path, pci_id, pci_class, module, closed, opened, told):
@@ -392,13 +394,18 @@ def test_driver_advice_checks_the_apt_candidate_for_host_gpus(
     (card / "device").write_text(f"{pci_id}\n")
     (card / "class").write_text(f"{pci_class}\n")
     selector = "nvidia_driver_package() { echo nvidia-driver-580-server; }\n"
+    loaded_open = module and closed == "580.126.09"
+    loaded = tmp_path / "version"
+    if module:
+        loaded.write_text(f"NVRM version: NVIDIA UNIX {'Open ' if loaded_open else ''}Kernel Module for x86_64  580.126.09\n")
+    monkeypatch.setattr(mine, "_LOADED_DRIVER", loaded)
     if module:
         (card / "driver").symlink_to(tmp_path / "drivers" / module)
     if module or pci_class == "0x040300":
         p100 = card.parent / "0000:02:00.0"
         p100.mkdir()
         (p100 / "vendor").write_text("0x10de\n")
-        (p100 / "device").write_text("0x15f8\n")
+        (p100 / "device").write_text("0x2330\n" if loaded_open else "0x15f8\n")
         (p100 / "class").write_text("0x030200\n")
     if module:
         listing = 'echo "${domain}01:00.0 NVIDIA B200"\n'

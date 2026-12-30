@@ -224,6 +224,7 @@ def _clone_or_update_repo(target_dir: Path, branch: str):
 
 
 _PCI_DEVICES = Path("/sys/bus/pci/devices")
+_LOADED_DRIVER = Path("/proc/driver/nvidia/version")
 
 
 def _nvidia_gpu(card: Path) -> bool:
@@ -249,7 +250,9 @@ def _driver_selector() -> str:
         else:
             host_slots.append(re.escape(card.name))
     if guest_blackwell and host_slots:   # the setup script also reads sysfs directly, bypassing the lspci filter
-        return "nvidia_driver_package() { echo nvidia-driver-580-server; }; "
+        # like the setup script: a host already on the open module stays on it
+        loaded_open = _LOADED_DRIVER.is_file() and "Open Kernel Module" in _LOADED_DRIVER.read_text()
+        return f"nvidia_driver_package() {{ echo nvidia-driver-580-server{'-open' if loaded_open else ''}; }}; "
     if cards and _exists("lspci"):
         if not host_slots:
             return "lspci() { :; }; "
