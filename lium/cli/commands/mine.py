@@ -756,20 +756,25 @@ def _containerd_address() -> str:
     return address
 
 
+def _plugin_export(address: str, selector: str) -> str:
+    """The path a plugin of Docker's containerd works in; "" when containerd doesn't say."""
+    sudo = "" if os.geteuid() == 0 else "sudo -n "
+    plugin = _run(f"{sudo}ctr --address {shlex.quote(address)} plugins ls -d {shlex.quote(selector)}",
+                  check=False, timeout=_QUICK_CHECK_SECS)[0]
+    path = re.search(r"^\s*(?:root|path)\s+(/.*\S)", plugin, re.MULTILINE)
+    return path[1] if path else ""
+
+
 def _image_store_root(address: str) -> tuple[str, str]:
     """The image store's own directory and where it unpacks the images; empty when containerd doesn't say."""
     if not address:
         return "", ""
     driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
-    sudo = "" if os.geteuid() == 0 else "sudo -n "
-    plugin = _run(f"{sudo}ctr --address {shlex.quote(address)} plugins ls -d "
-                  + shlex.quote(f"type==io.containerd.snapshotter.v1,id=={driver}"),
-                  check=False, timeout=_QUICK_CHECK_SECS)[0]
-    root = re.search(r"^\s*root\s+(/.*\S)", plugin, re.MULTILINE)
+    root = _plugin_export(address, f"type==io.containerd.snapshotter.v1,id=={driver}")
     if not root:
         return "", ""
     # overlayfs unpacks one folder below its root, and that folder can be a disk of its own
-    return root[1], root[1] + ("/snapshots" if driver == "overlayfs" else "")
+    return root, root + ("/snapshots" if driver == "overlayfs" else "")
 
 
 _GROW_UBUNTU_VOLUME = "sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv"
@@ -787,7 +792,8 @@ def _unused_ubuntu_volume(path: str) -> int:
     return int(free) if free.isdigit() else 0
 
 
-def _check_free_disk(executor_dir: Path):
+def _check_free_disk(executor_dir: Path, pulled: bool = False):
+    """`pulled`: this run has just downloaded the images, so nothing more is to come."""
     from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
     def free_on(path: str) -> int:
@@ -803,9 +809,9 @@ def _check_free_disk(executor_dir: Path):
     # Docker 29's image store keeps the images and the containers' files there, whatever Docker's own directory is
     containerd_store = "io.containerd.snapshotter" in _run("docker info --format '{{json .DriverStatus}}'", check=False)[0]
     address = _containerd_address() if containerd_store else ""
-    plugin_root, store_root = _image_store_root(address) if containerd_store else (docker_root, docker_root)
+    plugin_root, store_root = _image_store_root(address) if containerd_store else ("", docker_root)
     root = store_root or docker_root
-    cached = _node_images_present(executor_dir)
+    cached = pulled or _node_images_present(executor_dir)
     needed_gib = NODE_FREE_DISK_GIB + (0 if cached else NODE_IMAGES_GIB)
     if not store_root:
         console.warning(f"Could not find out which disk Docker keeps its images on, so only {docker_root} was checked. "
@@ -824,20 +830,35 @@ def _check_free_disk(executor_dir: Path):
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
     # the listing counts the tightest of these; one that shares the images' disk has passed the higher limit above
-    directories = {plugin_root: "the directory of Docker's image store", docker_root: "Docker's own directory"}
+    directories = {docker_root: "Docker's own directory", plugin_root: "the directory of Docker's image store"}
+    downloads, devices = [], {}
+    if address:   # every pull also writes the packed layers and the store's index, and each folder can be a disk of its own
+        content = _plugin_export(address, "type==io.containerd.content.v1,id==content")
+        downloads = [content, f"{content}/ingest", f"{content}/blobs/sha256"] if content else []
+        for path in (*downloads, _plugin_export(address, "type==io.containerd.metadata.v1,id==bolt")):
+            directories.setdefault(path, "where Docker's image store keeps the downloads")
+        sudo = "" if os.geteuid() == 0 else "sudo -n "
+        for line in _run(f"{sudo}stat -Lc '%d %n' -- {shlex.join(filter(None, directories))}", check=False,
+                         timeout=_QUICK_CHECK_SECS)[0].splitlines():
+            device, _, path = line.partition(" ")
+            devices[path] = device
+    checked = set()
     for directory, name in directories.items():
-        if not directory or free_on(directory) >= 50 * GIB:
+        device = devices.get(directory, directory)
+        # a folder of the store that is not there yet lands on the disk of the folder above it
+        if not directory or device in checked or (directory not in (docker_root, plugin_root) and directory not in devices):
+            continue
+        checked.add(device)
+        free = free_on(directory)
+        if not cached and free < (50 + NODE_IMAGES_GIB) * GIB and device in map(devices.get, downloads):
+            console.warning(f"The node's images are downloaded to {directory} too, and it needs 50 GiB free after that. "
+                            f"With less than {50 + NODE_IMAGES_GIB} GiB free now, it can get too full.")
+        if free >= 50 * GIB:
             continue
         # a running node's reclaimable cache counts only on Docker's filesystem
-        can_reclaim = _compose_project_running(executor_dir)
-        if can_reclaim and directory != docker_root:
-            sudo = "" if os.geteuid() == 0 else "sudo -n "
-            devices = _run(f"{sudo}stat -Lc %d -- {shlex.quote(directory)} {shlex.quote(docker_root)}",
-                           check=False, timeout=_QUICK_CHECK_SECS)[0].split()
-            can_reclaim = len(devices) == 2 and devices[0] == devices[1]
-        minimum_gib = 1 if can_reclaim else 50
-        if free_on(directory) < minimum_gib * GIB:
-            raise Exception(f"Not enough free disk: {free_on(directory) / GIB:.1f} GiB free on {directory}, {name}, "
+        minimum_gib = 1 if directory == docker_root and _compose_project_running(executor_dir) else 50
+        if free < minimum_gib * GIB:
+            raise Exception(f"Not enough free disk: {free / GIB:.1f} GiB free on {directory}, {name}, "
                             f"{minimum_gib} GiB needed.")
         console.warning(f"Less than 50 GiB free on {directory}, {name}. The node may not be listed.")
 
@@ -2060,6 +2081,9 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
 
                 # Pass any extra arguments to the validator
                 _validate_executor(ctx.args if ctx.args else None, on_check=_show_check)
+
+        if token:   # the node is listed by what the downloads left free
+            _check_free_disk(executor_dir, pulled=True)
 
     except Exception as e:
         # the message carries tool output verbatim (compose `ps -a`, log tails, a stderr tail): escaped, or a

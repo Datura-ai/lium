@@ -240,6 +240,8 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
             lookups.append(cmd)
         if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
             assert f"--address {socket} " in cmd
+            if "id==overlayfs" not in cmd:   # the downloads: the next test
+                return "", ""
             assert "type==io.containerd.snapshotter.v1,id==overlayfs" in cmd
             return "Type:  io.containerd.snapshotter.v1\nExports:\n               root      /images\nCapabilities: rebase\n", ""
         if "stat -f" in cmd and cmd.endswith(" /images/snapshots"):
@@ -247,7 +249,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         if "df --output=source" in cmd:
             return "Filesystem\n/dev/sda1\n", ""
         for field, value in {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}": "overlayfs\n",
-                             "stat -Lc %d -- /images /docker": "1\n1\n" if plugin_gib is None else "1\n2\n",
+                             "stat -Lc '%d %n' -- /docker /images": f"1 /docker\n{1 if plugin_gib is None else 2} /images\n",
                              ".Containerd.Address": f"{socket}\n", ".DockerRootDir": "/docker\n"}.items():
             if field in cmd:
                 return value, ""
@@ -281,6 +283,35 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         mine._check_free_disk(tmp_path)
         assert any("50 GiB free on /docker," in text for text in warnings) == (docker_gib < 50)
     assert len(lookups) == (0 if store == "overlay2" else 2)
+
+
+@pytest.mark.parametrize("path, free_gib, pulled, stops", [
+    ("/content", 46, False, True),
+    ("/content/blobs/sha256", 46, False, True),
+    ("/bolt/meta.db", 46, False, True),
+    ("/content", 55, False, False),   # room now, but 30 GiB of images are still to come: a warning
+    ("/content", 45, True, True),     # and that is what they left
+    ("/content", 55, True, False),
+])
+def test_the_disk_check_reads_every_disk_a_download_fills(monkeypatch, tmp_path, path, free_gib, pulled, stops):
+    warnings = []
+    # /content/ingest is not there yet, and the running node's cache frees nothing on these disks
+    stat = "1 /docker\n2 /images\n3 /content\n4 /content/blobs/sha256\n5 /bolt/meta.db\n"
+    answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".Driver}": "overlayfs", ".DockerRootDir": "/docker",
+               ".Containerd.Address": SERVICE_SOCKET, "id==overlayfs": "  root  /images", "id==content": "  root  /content",
+               "id==bolt": "  path  /bolt/meta.db", "stat -Lc": stat, "--status running": "executor-id"}
+    free = {"/docker": 190, "/images": 190, "/images/snapshots": 190, "/content": 190, "/content/blobs/sha256": 190,
+            "/bolt/meta.db": 190, path: free_gib}
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next(v for part, v in answers.items() if part in cmd), ""))
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda p: SimpleNamespace(free=free[p] * 1024**3))
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    if stops:
+        with pytest.raises(Exception, match=f"{free_gib}.0 GiB free on {path}, .* 50 GiB needed"):
+            mine._check_free_disk(tmp_path, pulled=pulled)
+    else:
+        mine._check_free_disk(tmp_path, pulled=pulled)
+        assert [f"downloaded to {path} too" in text for text in warnings] == ([] if pulled else [True])
 
 
 @pytest.mark.parametrize("source, unused_gib, offered", [

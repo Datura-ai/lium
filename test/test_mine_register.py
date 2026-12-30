@@ -751,6 +751,25 @@ def test_mine_register_never_formats_a_disk_for_the_storage_limit(
     assert "gpu-splitting setup --device" in " ".join(result.output.split())   # wrapped at 80 columns
 
 
+def test_mine_register_adds_no_node_whose_disk_the_downloads_filled(monkeypatch, tmp_path):
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    portal, steps = _Portal(), []
+
+    def check(executor_dir, pulled=False):
+        steps.append(f"disk, pulled={pulled}")
+        if pulled:
+            raise Exception("Not enough free disk: 45.0 GiB free on /content")
+
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+    monkeypatch.setattr(mine, "_check_free_disk", check)
+    monkeypatch.setattr(mine, "_finish_preflight_pull", lambda pull: steps.append("images"))
+    monkeypatch.setattr(mine, "_blocked_downloads", lambda: "")
+    result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "0"])
+    assert result.exit_code == 1 and "45.0 GiB free on /content" in result.output
+    assert steps == ["disk, pulled=False", "images", "disk, pulled=True"]
+    assert not portal.calls
+
+
 def test_mine_register_continues_when_setup_advice_times_out(monkeypatch, tmp_path):
     real_run = mine._run
     target, executor_dir = _stub_host(monkeypatch, tmp_path)
