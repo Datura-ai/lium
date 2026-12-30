@@ -95,10 +95,17 @@ Or keep the pod in your own hands:
 from lium.sdk import Lium
 
 lium = Lium()
-rented = lium.rent(gpu_type="A100", name="demo", confirmed_only=True)
-pod = lium.wait_ready(rented.pod, timeout=600)
-print(lium.exec(pod, command="nvidia-smi")["stdout"])
-lium.down(pod)
+pod = lium.rent(gpu_type="A100", name="demo", confirmed_only=True).pod
+try:
+    ready = lium.wait_ready(pod, timeout=600)
+    if ready is None:
+        raise RuntimeError("Pod did not become ready before the timeout")
+    print(lium.exec(ready, command="nvidia-smi")["stdout"])
+finally:
+    # Also removes a pod that is still starting or failed to start.
+    for active in lium.ps():
+        if active.id == pod["id"]:
+            lium.down(active)
 ```
 
 More: [SDK guide](https://docs.lium.io/developers/sdk) and

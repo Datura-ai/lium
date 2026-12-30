@@ -593,9 +593,16 @@ lium = Lium()
 # the cheapest available 1×A100 with at least 32 CPUs, chosen and rented in one call
 rented = lium.rent(gpu_type="A100", min_cpus=32, name="demo", confirmed_only=True)
 print(f"{rented.executor.huid} at ${rented.price_per_hour:.2f}/h")
-ready = lium.wait_ready(rented.pod, timeout=600)   # None only if still starting after 600 s
-print(lium.exec(ready, command="nvidia-smi", timeout=60)["stdout"])
-lium.down(ready)
+try:
+    ready = lium.wait_ready(rented.pod, timeout=600)   # None only if still starting after 600 s
+    if ready is None:
+        raise RuntimeError("Pod did not become ready before the timeout")
+    print(lium.exec(ready, command="nvidia-smi", timeout=60)["stdout"])
+finally:
+    # Also removes a pod that is still starting or failed to start.
+    for active in lium.ps():
+        if active.id == rented.pod["id"]:
+            lium.down(active)
 ```
 
 `wait_ready()` raises `PodStartError` — with `.pod`, `.status`, `.history` and `.cause` (what the backend recorded, e.g. `Container creation failed due to ... (failure_step: ssh_connect)`) — when the pod reaches `FAILED`/`CREATION_FAILED`/`STOPPED`/`BROKEN` or disappears from the pod list, so a dead pod is not mistaken for a slow one. Pass `on_poll=lambda pod, status, elapsed: ...` to be told about every poll. `lium up` is bounded by `--timeout SECONDS` (default 900) for the whole rent, prints `waiting for <pod>… <STATUS> (<n> s)` while it waits, and exits 1 naming the pod when the budget runs out; `--ready-timeout` caps only the wait.
