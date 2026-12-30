@@ -251,7 +251,10 @@ def _driver_selector() -> str:
             host_slots.append(re.escape(card.name))
     if guest_blackwell and host_slots:   # the setup script also reads sysfs directly, bypassing the lspci filter
         # like the setup script: a host already on the open module stays on it
-        loaded_open = _LOADED_DRIVER.is_file() and "Open Kernel Module" in _LOADED_DRIVER.read_text()
+        try:
+            loaded_open = "Open Kernel Module" in _LOADED_DRIVER.read_text()
+        except OSError:
+            loaded_open = False
         return f"nvidia_driver_package() {{ echo nvidia-driver-580-server{'-open' if loaded_open else ''}; }}; "
     if cards and _exists("lspci"):
         if not host_slots:
@@ -820,7 +823,13 @@ def _check_free_disk(executor_dir: Path):
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
-    if free_on(docker_root) < 50 * GIB:
+    docker_free = free_on(docker_root)
+    if docker_free < 50 * GIB:
+        # a running node's reclaimable cache counts as free for the listing, but Docker still has to write there
+        minimum_gib = 1 if _compose_project_running(executor_dir) else 50
+        if docker_free < minimum_gib * GIB:
+            raise Exception(f"Not enough free disk: {docker_free / GIB:.1f} GiB free on {docker_root}, Docker's own "
+                            f"directory, {minimum_gib} GiB needed.")
         console.warning(f"Less than 50 GiB free on {docker_root}, Docker's own directory. The node may not be listed.")
 
 

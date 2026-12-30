@@ -210,23 +210,27 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
 SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker/containerd/containerd.sock"
 
 
-@pytest.mark.parametrize("store, images_gib, docker_gib, cached, socket, stops", [
-    ("io.containerd.snapshotter.v1", 46, 190, False, SERVICE_SOCKET, True),   # the images fill the system disk, the big disk stays empty
-    ("io.containerd.snapshotter.v1", 46, 105, True, SERVICE_SOCKET, True),    # moved there, the images are pulled again: no room
-    ("io.containerd.snapshotter.v1", 190, 50, False, SERVICE_SOCKET, False),  # 46 GiB at the plugin's root, 190 on its snapshots disk
-    ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False),  # little room in Docker's own directory: a warning
-    ("io.containerd.snapshotter.v1", 46, 190, False, OWN_SOCKET, True),       # Docker's own containerd: a folder only root may open
-    ("overlay2", 46, 190, False, SERVICE_SOCKET, False),                      # the images go to Docker's own directory
-    ("overlay2", 46, 135, False, SERVICE_SOCKET, False),                      # images to pull: 130 GiB are enough
-    ("overlay2", 46, 105, True, SERVICE_SOCKET, False),                       # images there: 100 GiB are enough
+@pytest.mark.parametrize("store, images_gib, docker_gib, cached, socket, stops, running", [
+    ("io.containerd.snapshotter.v1", 46, 190, False, SERVICE_SOCKET, True, False),   # the images fill the system disk, the big disk stays empty
+    ("io.containerd.snapshotter.v1", 46, 105, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
+    ("io.containerd.snapshotter.v1", 190, 50, False, SERVICE_SOCKET, False, False),  # 46 GiB at the plugin's root, 190 on its snapshots disk
+    ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, True, False),   # little room in Docker's own directory
+    ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False, True),  # the node runs, its cache can be freed: a warning
+    ("io.containerd.snapshotter.v1", 190, 0, False, SERVICE_SOCKET, True, True),    # it runs, but Docker can't write
+    ("io.containerd.snapshotter.v1", 46, 190, False, OWN_SOCKET, True, False),       # Docker's own containerd: a folder only root may open
+    ("overlay2", 46, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
+    ("overlay2", 46, 135, False, SERVICE_SOCKET, False, False),                      # images to pull: 130 GiB are enough
+    ("overlay2", 46, 105, True, SERVICE_SOCKET, False, False),                       # images there: 100 GiB are enough
 ])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
-        monkeypatch, tmp_path, store, images_gib, docker_gib, cached, socket, stops):
+        monkeypatch, tmp_path, store, images_gib, docker_gib, cached, socket, stops, running):
     lookups, warnings = [], []
     monkeypatch.setattr(mine.console, "warning", warnings.append)
 
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
     def run(cmd, **k):
+        if "--status running executor" in cmd:
+            return ("executor-id" if running else ""), ""
         if ".Containerd.Address" in cmd or ".Driver}" in cmd:
             lookups.append(cmd)
         if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
@@ -254,11 +258,14 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     monkeypatch.setattr(mine.shutil, "disk_usage", disk_usage)
     if stops:
         needed_gib = 100 if cached else 130
-        with pytest.raises(Exception, match=f"46.0 GiB free on /images/snapshots, {needed_gib} GiB needed") as err:
+        expected = (f"46.0 GiB free on /images/snapshots, {needed_gib} GiB needed" if images_gib < needed_gib else
+                    f"{docker_gib}.0 GiB free on /docker, Docker's own directory, {1 if running else 50} GiB needed")
+        with pytest.raises(Exception, match=expected) as err:
             mine._check_free_disk(tmp_path)
-        assert f"Free space on /images/snapshots until it has at least {needed_gib} GiB available" in str(err.value)
-        assert "160 GB" not in str(err.value)
-        assert ("(190 GiB free)" in str(err.value)) == (docker_gib == 190)
+        if images_gib < needed_gib:
+            assert f"Free space on /images/snapshots until it has at least {needed_gib} GiB available" in str(err.value)
+            assert "160 GB" not in str(err.value)
+            assert ("(190 GiB free)" in str(err.value)) == (docker_gib == 190)
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
     else:
         mine._check_free_disk(tmp_path)
@@ -583,6 +590,7 @@ def test_a_config_file_permission_warning_does_not_stop_a_working_docker(monkeyp
 
 
 @pytest.mark.parametrize("said, told", [
+    ("`nvidia-smi` did not finish in 60s and was stopped.", None),   # and no setup advice either
     (None, r"No NVIDIA GPU is available to this system \(missing, or bound to vfio-pci.*GPU passthrough first\.$"),
     ("Failed to initialize NVML: Driver/library version mismatch", "Restart this machine"),
     ("No devices were found", r"(?s)No devices were found.*GPU passthrough.*rebuild DKMS"),
@@ -591,26 +599,17 @@ def test_a_config_file_permission_warning_does_not_stop_a_working_docker(monkeyp
 ])
 def test_the_driver_check_distinguishes_an_old_driver_from_a_missing_gpu(monkeypatch, tmp_path, said, told):
     def nvidia_smi(cmd, **kw):
+        if told is None:
+            raise RuntimeError(said)
         raise RuntimeError(f"Command failed (18): {cmd}\n--- stdout ---\n{said}\n")
 
     monkeypatch.setattr(mine, "_exists", lambda cmd: said is not None)
     monkeypatch.setattr(mine, "_run", nvidia_smi)
     monkeypatch.setattr(mine, "_PCI_DEVICES", tmp_path)
-    monkeypatch.setattr(mine, "_setup_advice", lambda *args: "  FIX  rebuild DKMS")
-    with pytest.raises(Exception, match=told):
+    monkeypatch.setattr(mine, "_setup_advice", lambda *args: "  FIX  rebuild DKMS" if told else "")
+    with pytest.raises(Exception, match=told) as err:
         mine._check_gpu_driver(tmp_path)
-
-
-def test_a_hung_nvidia_smi_without_setup_advice_says_nothing_about_a_reboot(monkeypatch, tmp_path):
-    def hang(cmd, **kw):
-        raise RuntimeError("`nvidia-smi` did not finish in 60s and was stopped.")
-
-    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
-    monkeypatch.setattr(mine, "_run", hang)
-    monkeypatch.setattr(mine, "_setup_advice", lambda *args: "")   # timed out too
-    with pytest.raises(Exception) as err:
-        mine._check_gpu_driver(tmp_path)
-    assert str(err.value) == "`nvidia-smi` did not finish in 60s and was stopped."
+    assert told or str(err.value) == said
 
 
 def test_prereqs_pass_with_sysbox(monkeypatch):
