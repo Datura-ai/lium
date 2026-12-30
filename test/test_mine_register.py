@@ -1104,7 +1104,7 @@ def test_a_dev_stack_token_starts_the_dev_runner_and_a_plain_rerun_keeps_it(monk
     target, _ = _stub_host(monkeypatch, tmp_path)
     monkeypatch.setattr(mine, "_RUNNER_FILE_OPT", "")   # restored after the test; the command sets it
     started: list[str] = []
-    floors: list[int] = []   # GiB: staging's 15 in both checks; the rerun names no portal, so its limit isn't known
+    floors: list[int] = []   # GiB, two checks a run: staging's 15; the rerun names no portal, so its limit isn't known
     monkeypatch.setattr(mine, "_check_free_disk", lambda d, pulled=False, listing_gib=50: floors.append(listing_gib))
     monkeypatch.setattr(mine, "_start_executor", lambda d, recreate=False: started.append(mine._RUNNER_FILE_OPT))
     portal = _Portal()
@@ -1128,7 +1128,7 @@ def test_a_dev_stack_token_starts_the_dev_runner_and_a_plain_rerun_keeps_it(monk
                                 env={"LIUM_PORTAL_URL": "https://provider-api.staging.lium.io"})
     assert result.exit_code == 0, result.output
     assert started == ["-f docker-compose.dev.yml "] * 2 + [""]
-    assert floors == [15, 15, 1, 50]
+    assert floors == [15, 15, 1, 1, 50, 50]
 
 
 def _listing_with_gpus(gpu_type: str, gpu_count: int) -> _Resp:

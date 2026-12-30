@@ -845,8 +845,8 @@ def _job_volume_bytes(docker_root: str) -> int:
 
 
 def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int = 50):
-    """`pulled`: this run has just downloaded the images, so nothing more is to come. `listing_gib`: the free space
-    without which the portal does not list a node; 1, the room Docker needs to write, where that isn't known."""
+    """`pulled`: this run has just downloaded the images, so nothing more is to come, and the runner has removed the old
+    ones: only then does a disk over 90 % stop an idle node. `listing_gib`: the free space without which the portal does not list a node; 1, the room Docker needs to write, where that isn't known."""
     from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
     advised_gib = 50 if listing_gib == 1 else listing_gib   # production's limit is the advice where the portal's isn't known
@@ -875,7 +875,10 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
     if not store_root:
         console.warning(f"Could not find out which disk Docker keeps its images on, so only {docker_root} was checked. "
                         f"The disk with the images needs {needed_gib} GiB free, or the node does not pass validation.")
-    if free_on(root) < needed_gib * GIB:
+    if free_on(root) < needed_gib * GIB and _rental_pods():
+        console.warning(f"{free_on(root) / GIB:.1f} GiB free on {root}. The node check needs {needed_gib} GiB there "
+                        "once no rental runs.")
+    elif free_on(root) < needed_gib * GIB:
         fix = f"Free space on {root} until it has at least {needed_gib} GiB available, then run the same command again."
         # moved there, the images have to be pulled again
         if free_on(docker_root) >= (NODE_FREE_DISK_GIB + NODE_IMAGES_GIB) * GIB:
@@ -888,7 +891,7 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
-    # the listing counts the tightest of these; one that shares the images' disk has passed the higher free-space limit above
+    # the listing counts the tightest of these
     directories = {docker_root: "Docker's own directory", plugin_root: "the directory of Docker's image store"}
     directories.setdefault(store_root, "where Docker unpacks the images")
     downloads, devices = [], {}
@@ -906,12 +909,13 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
     for directory, name in directories.items():
         device = devices.get(directory, directory)
         # a folder of the store that is not there yet lands on the disk of the folder above it
-        if not directory or device in checked or (directory not in (docker_root, plugin_root) and directory not in devices):
+        if not directory or device in checked or (directory not in (docker_root, plugin_root, root) and directory not in devices):
             continue
         checked.add(device)
         usage = usage_on(directory)
         free, full = usage.free, usage.used > 0.9 * usage.total
-        if not cached and free < (advised_gib + NODE_IMAGES_GIB) * GIB and device in map(devices.get, downloads):
+        takes_images = device in (devices.get(root, root), *map(devices.get, downloads))
+        if not cached and free < (advised_gib + NODE_IMAGES_GIB) * GIB and takes_images:
             console.warning(f"The node's images are downloaded to {directory} too, and it needs {advised_gib} GiB free after that. "
                             f"With less than {advised_gib + NODE_IMAGES_GIB} GiB free now, it can get too full.")
         if free >= advised_gib * GIB and not full:
@@ -935,7 +939,10 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
                 text = (f"Docker disk usage on {directory} is {100 * used / usage.total:.1f}% before any credit for reclaimable "
                         "idle-job volumes. An idle node needs reported utilization of 90% or less.")
             elif not _rental_pods():
-                raise Exception(f"Not enough free disk: {text}")
+                if pulled:
+                    raise Exception(f"Not enough free disk: {text}")
+                # lium-io neurons/executor/entrypoint.sh: the runner removes them after it has started the executor
+                text += " The setup removes old node images, then this is checked again."
             console.warning(text)   # a renter's files may fill it, and a rented node keeps running
 
 
@@ -2168,7 +2175,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
                 # Pass any extra arguments to the validator
                 _validate_executor(ctx.args if ctx.args else None, on_check=_show_check)
 
-        if token:   # the node is listed by what the downloads left free
+        if token or not rentals:   # the node is listed by what the downloads and the runner's cleanup left free
             _check_free_disk(executor_dir, pulled=True, listing_gib=listing_gib)
 
     except Exception as e:

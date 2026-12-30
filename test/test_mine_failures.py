@@ -303,6 +303,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         return SimpleNamespace(total=1024**4, used=used * 1024**3, free=free[path] * 1024**3)
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
+    monkeypatch.setattr(mine, "_rental_pods", lambda: [])
     monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine.shutil, "disk_usage", disk_usage)
     if stops:
@@ -372,6 +373,51 @@ def test_a_disk_over_90_percent_full_stops_an_idle_node(
         else:
             assert ["free at least 6.4 GiB" in text for text in warnings] == ([False, True] if rentals else [])
     assert len(sized) == reads
+
+
+def _docker_and_snapshots(monkeypatch, usage, rentals):
+    """Docker's directory and the snapshots on two disks, the images downloaded; `usage`: (total, free) GiB. Returns the warnings."""
+    answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker\n",
+               "stat -Lc": "1 /docker\n1 /images\n2 /images/snapshots\n"}
+    warnings, gib = [], 1024**3
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: True)
+    monkeypatch.setattr(mine, "_containerd_address", lambda: SERVICE_SOCKET)
+    monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
+    monkeypatch.setattr(mine, "_job_volume_bytes", lambda docker_root: 0)
+    monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        total=usage[path][0] * gib, used=(usage[path][0] - usage[path][1]) * gib, free=usage[path][1] * gib))
+    return warnings
+
+
+def test_the_90_percent_limit_stops_only_after_the_runners_cleanup(monkeypatch, tmp_path):
+    usage = {"/docker": (2048, 202), "/images/snapshots": (1024, 1024)}   # 90.14 % with a stale 4 GiB executor image
+    warnings = _docker_and_snapshots(monkeypatch, usage, [])
+    mine._check_free_disk(tmp_path)
+    assert len(warnings) == 1 and "is 90.1% full" in warnings[0] and "then this is checked again" in warnings[0]
+    with pytest.raises(Exception, match="Not enough free disk: /docker, .* is 90.1% full"):   # nothing was removed
+        mine._check_free_disk(tmp_path, pulled=True)
+    usage["/docker"] = (2048, 206)
+    mine._check_free_disk(tmp_path, pulled=True)
+    assert len(warnings) == 1
+
+
+@pytest.mark.parametrize("rentals, snapshots_gib, stops", [
+    ([], 85, "85.0 GiB free on /images/snapshots, 100 GiB needed"),
+    (["pod_a"], 85, None),
+    (["pod_a"], 46, "46.0 GiB free on /images/snapshots, where Docker unpacks the images, 50 GiB needed"),
+])
+def test_the_image_disk_limit_with_and_without_a_rental(monkeypatch, tmp_path, rentals, snapshots_gib, stops):
+    usage = {"/docker": (1024, 180), "/images/snapshots": (512, snapshots_gib)}
+    warnings = _docker_and_snapshots(monkeypatch, usage, rentals)
+    if stops:
+        with pytest.raises(Exception, match=stops):
+            mine._check_free_disk(tmp_path)
+    else:
+        mine._check_free_disk(tmp_path)
+        assert "The node check needs 100 GiB there once no rental runs" in warnings[0]
 
 
 @pytest.mark.parametrize("data_dir, folder, disk, stops, free_gib, used_gib", [
