@@ -210,19 +210,24 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
 SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker/containerd/containerd.sock"
 
 
-@pytest.mark.parametrize("store, images_gib, docker_gib, cached, socket, stops, names_docker", [
-    ("io.containerd.snapshotter.v1", 46, 190, False, SERVICE_SOCKET, True, True),    # the images fill the system disk, the big disk stays empty
-    ("io.containerd.snapshotter.v1", 46, 105, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
-    ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False, False),  # 46 GiB at the plugin's root, 190 on its snapshots disk
-    ("overlay2", 46, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
-    ("overlay2", 46, 135, False, SERVICE_SOCKET, False, False),                      # images to pull: 130 GiB are enough
-    ("overlay2", 46, 105, True, SERVICE_SOCKET, False, False),                       # images there: 100 GiB are enough
-    ("io.containerd.snapshotter.v1", 46, 190, False, OWN_SOCKET, True, True),        # Docker's own containerd: a folder only root may open
-    ("io.containerd.snapshotter.v1", 190, 20, False, OWN_SOCKET, True, False),       # no room for the downloaded layers
-    ("io.containerd.snapshotter.v1", 190, 0, False, SERVICE_SOCKET, True, False),    # 40 GiB for them, Docker's own directory is full
+@pytest.mark.parametrize("store, images_gib, content_gib, docker_gib, cached, socket, stops, names_docker", [
+    ("io.containerd.snapshotter.v1", 46, 190, 190, False, SERVICE_SOCKET, True, True),    # the images fill the system disk, the big disk stays empty
+    ("io.containerd.snapshotter.v1", 46, 105, 105, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
+    ("io.containerd.snapshotter.v1", 190, 190, 50, False, SERVICE_SOCKET, False, False),  # 46 GiB at the plugin's root, 190 on its snapshots disk
+    ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, False),
+    ("overlay2", 46, 190, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
+    ("overlay2", 46, 135, 135, False, SERVICE_SOCKET, False, False),                      # images to pull: 130 GiB are enough
+    ("overlay2", 46, 105, 105, True, SERVICE_SOCKET, False, False),                       # images there: 100 GiB are enough
+    ("io.containerd.snapshotter.v1", 46, 190, 190, False, OWN_SOCKET, True, True),        # Docker's own containerd: a folder only root may open
+    ("io.containerd.snapshotter.v1", 190, 20, 50, False, OWN_SOCKET, True, False),        # no room for the downloaded layers
+    ("io.containerd.snapshotter.v1", 190, 79, 50, False, SERVICE_SOCKET, True, False),    # under 50 GiB left after the download: not listed
+    ("io.containerd.snapshotter.v1", 190, 80, 50, False, SERVICE_SOCKET, False, False),
+    ("io.containerd.snapshotter.v1", 190, 49, 50, True, SERVICE_SOCKET, True, False),     # already downloaded: 50 GiB are enough
+    ("io.containerd.snapshotter.v1", 190, 50, 50, True, SERVICE_SOCKET, False, False),
+    ("io.containerd.snapshotter.v1", 190, 80, 0, False, SERVICE_SOCKET, True, False),     # room for them, Docker's own directory is full
 ])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
-        monkeypatch, tmp_path, store, images_gib, docker_gib, cached, socket, stops, names_docker):
+        monkeypatch, tmp_path, store, images_gib, content_gib, docker_gib, cached, socket, stops, names_docker):
     lookups = []
 
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
@@ -248,7 +253,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     def disk_usage(path):
         if path == "/images/snapshots" and socket == OWN_SOCKET:
             raise PermissionError(path)
-        free_gib = {"/images": 46, "/images/snapshots": images_gib, "/docker": docker_gib, "/docker/content": docker_gib or 40}
+        free_gib = {"/images": 46, "/images/snapshots": images_gib, "/docker": docker_gib, "/docker/content": content_gib}
         return SimpleNamespace(free=free_gib[path] * 1024**3)
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
@@ -257,8 +262,8 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     if stops:
         needed_gib = 100 if cached else 130
         expected = (f"46.0 GiB free on /images/snapshots, {needed_gib} GiB needed" if images_gib < needed_gib else
-                    "Not enough free disk on /docker/content: 30 GiB needed" if docker_gib else
-                    "Not enough free disk on /docker: 1 GiB needed")
+                    f"Not enough free disk on /docker/content: {50 if cached else 80} GiB needed" if content_gib < (50 if cached else 80) else
+                    "Not enough free disk on /docker: 50 GiB needed")
         with pytest.raises(Exception, match=expected) as err:
             mine._check_free_disk(tmp_path)
         if images_gib < needed_gib:
@@ -334,6 +339,12 @@ def test_the_driver_check_says_reboot_when_the_driver_was_updated_without_one(mo
 @pytest.mark.parametrize("installed", [False, True])
 def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(monkeypatch, tmp_path, installed):
     """Owners stopped here with only "nvidia-smi missing" or nvidia-smi's own error: no command to run next."""
+    card = tmp_path / "pci" / "0000:01:00.0"
+    card.mkdir(parents=True)
+    (card / "vendor").write_text("0x10de\n")
+    (card / "class").write_text("0x030200\n")
+    (card / "device").write_text("0x15f8\n")
+    monkeypatch.setattr(mine, "_PCI_DEVICES", card.parent)
     script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
     script.parent.mkdir(parents=True)
     script.write_text(
@@ -368,11 +379,13 @@ def test_driver_advice_checks_the_apt_candidate_for_host_gpus(
     selector = "nvidia_driver_package() { echo nvidia-driver-580-server; }\n"
     if module:
         (card / "driver").symlink_to(tmp_path / "drivers" / module)
+    if module or pci_class == "0x040300":
         p100 = card.parent / "0000:02:00.0"
         p100.mkdir()
         (p100 / "vendor").write_text("0x10de\n")
         (p100 / "device").write_text("0x15f8\n")
         (p100 / "class").write_text("0x030200\n")
+    if module:
         listing = 'echo "${domain}01:00.0 NVIDIA B200"\n'
         if pci_id == "0x2b85":
             audio = card.parent / "0000:01:00.1"
@@ -570,6 +583,7 @@ def test_a_config_file_permission_warning_does_not_stop_a_working_docker(monkeyp
 
 
 @pytest.mark.parametrize("said, told", [
+    (None, r"No NVIDIA device found on the PCI bus.*GPU passthrough first\.$"),
     ("Failed to initialize NVML: Driver/library version mismatch", "Restart this machine"),
     ("No devices were found", r"(?s)No devices were found.*GPU passthrough.*rebuild DKMS"),
     ("NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.",
@@ -579,7 +593,7 @@ def test_the_driver_check_distinguishes_an_old_driver_from_a_missing_gpu(monkeyp
     def nvidia_smi(cmd, **kw):
         raise RuntimeError(f"Command failed (18): {cmd}\n--- stdout ---\n{said}\n")
 
-    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: said is not None)
     monkeypatch.setattr(mine, "_run", nvidia_smi)
     monkeypatch.setattr(mine, "_PCI_DEVICES", tmp_path)
     monkeypatch.setattr(mine, "_setup_advice", lambda *args: "  FIX  rebuild DKMS")

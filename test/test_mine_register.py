@@ -482,6 +482,21 @@ def test_only_a_detected_address_gets_the_cgnat_diagnosis(monkeypatch, override)
     assert ("CGNAT" in warnings[0]) == (override is None)
 
 
+def test_a_ping_timeout_keeps_the_confirmed_closed_service_port(monkeypatch) -> None:
+    def run(cmd, **kwargs):
+        if cmd.startswith("ping"):
+            raise RuntimeError("ping did not finish in 60s and was stopped.")
+        return ":INPUT ACCEPT [0:0]\n", ""
+
+    warnings = []
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    monkeypatch.setattr(mine, "_get_public_ip", lambda: "203.0.113.7")
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: port != 8080)
+    assert mine._warn_closed_ports(None, None, 8080, 2200, 2200) == "203.0.113.7:8080"
+    assert "can't reach TCP port 8080" in warnings[0] and "CGNAT" not in warnings[0]
+
+
 def test_a_name_lookup_that_hangs_does_not_stop_the_install_at_the_early_port_check(monkeypatch) -> None:
     lookup, answered = threading.Event(), []
     monkeypatch.setattr(mine, "_run", lambda cmd, **k: (":INPUT ACCEPT [0:0]\n", ""))

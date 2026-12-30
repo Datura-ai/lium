@@ -226,15 +226,18 @@ def _clone_or_update_repo(target_dir: Path, branch: str):
 _PCI_DEVICES = Path("/sys/bus/pci/devices")
 
 
+def _host_nvidia_gpu(card: Path) -> bool:
+    return ((card / "vendor").read_text().strip() == "0x10de"
+            and (card / "class").read_text().strip().startswith(("0x0300", "0x0302"))
+            and (card / "driver").resolve().name != "vfio-pci")
+
+
 def _driver_selector() -> str:
     """Detect Blackwell by PCI id even with old pciutils, and omit guest GPUs from the script's lspci fallback."""
     cards = list(_PCI_DEVICES.glob("*"))
     host_slots = []
     for card in cards:
-        if ((card / "vendor").read_text().strip() == "0x10de"
-                and (card / "class").read_text().strip().startswith(("0x0300", "0x0302"))):
-            if (card / "driver").resolve().name == "vfio-pci":
-                continue
+        if _host_nvidia_gpu(card):
             if int((card / "device").read_text(), 16) >= 0x2900:
                 return "nvidia_driver_package() { echo nvidia-driver-580-server-open; }; "
             host_slots.append(re.escape(card.name))
@@ -253,8 +256,9 @@ def _check_gpu_driver(compute_dir: Path) -> None:
     if "microsoft" in platform.release().lower() or any(map(os.path.exists, (
             "/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late"))):
         return   # WSL gets its driver from Windows and a native one can break dpkg: step 2's install script answers there
+    has_smi = _exists("nvidia-smi")
     try:
-        if _exists("nvidia-smi"):
+        if has_smi:
             problem, _ = _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
             if problem.strip() != "No devices were found":
                 return
@@ -268,17 +272,21 @@ def _check_gpu_driver(compute_dir: Path) -> None:
                 "Restart this machine (`sudo reboot`), then run the same command again."
             ) from exc
         problem = str(exc)
+    check_pci = not has_smi or "couldn't communicate with the nvidia driver" in problem.lower()
+    no_devices = "no devices were found" in problem.lower()
+    message = ""
+    if no_devices or (check_pci and not any(map(_host_nvidia_gpu, _PCI_DEVICES.glob("*")))):
+        message = "nvidia-smi: No devices were found." if no_devices else "No NVIDIA device found on the PCI bus."
+        message += " Check that the machine has an NVIDIA GPU. On a VM, check GPU passthrough first."
+        if not has_smi:
+            raise Exception(message)
     # its last line sends the owner to the script's own --check; here the same command goes on
     fix = re.sub(r"\n +After the reboot:.*", "", _setup_advice(compute_dir, "check_nvidia_driver"))
     if "(apt's " in fix:   # apt has no new enough package, or only an old list of them
         fix += "\n         Or try `sudo apt-get update` first and run the same command again."
     if fix:
         fix = f"If a rental is running, wait until it ends.\n{fix}"
-    no_devices = "no devices were found" in problem.lower()
-    if no_devices or ("couldn't communicate with the nvidia driver" in problem.lower() and not any(
-            (card / "vendor").read_text().strip() == "0x10de" for card in _PCI_DEVICES.glob("*"))):
-        message = "nvidia-smi: No devices were found." if no_devices else "No NVIDIA device found on the PCI bus."
-        message += " Check that the machine has an NVIDIA GPU. On a VM, check GPU passthrough first."
+    if message:
         if not fix:
             raise Exception(message)
         fix = f"{message}\nOnly try this driver repair if the operating system can see the GPU:\n{fix}"
@@ -798,14 +806,15 @@ def _check_free_disk(executor_dir: Path):
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
-    # the downloaded layers can sit on another disk than the unpacked images
-    if address and not cached:
-        content = _image_store_root(address, "type==io.containerd.content.v1,id==content")
-        if content and free_on(content) < NODE_IMAGES_GIB * GIB:
-            raise Exception(f"Not enough free disk on {content}: {NODE_IMAGES_GIB} GiB needed to download the images.")
-    # the containers' settings and named volumes stay in Docker's own directory, wherever the images go
-    if free_on(docker_root) < GIB:
-        raise Exception(f"Not enough free disk on {docker_root}: 1 GiB needed for Docker's own files and the node's volumes.")
+    # the node is listed by the least free of its disks, and the downloaded layers can sit on another one than the images
+    listing_floor_gib = 50
+    content = _image_store_root(address, "type==io.containerd.content.v1,id==content")
+    content_gib = listing_floor_gib + (0 if cached else NODE_IMAGES_GIB)
+    if content and free_on(content) < content_gib * GIB:
+        raise Exception(f"Not enough free disk on {content}: {content_gib} GiB needed for the downloaded images and "
+                        "for the node to be listed.")
+    if free_on(docker_root) < listing_floor_gib * GIB:
+        raise Exception(f"Not enough free disk on {docker_root}: {listing_floor_gib} GiB needed for the node to be listed.")
 
 
 def _settle_sudo():
@@ -1085,10 +1094,14 @@ def _warn_closed_ports(http, ip_override: str | None, service_port: int, ssh_por
     text = (f"The internet can't reach TCP port {names} of this machine at {ip}. That can keep the node from being "
             f"validated and listed.\nWhile the install runs, open {names} and the renting ports in your router or cloud firewall and "
             "forward them to this machine.")
-    if not ip_override and "exceeded" in _run(
-            f"ping -c 1 -W 2 -t 1 {ip}", check=False, timeout=_QUICK_CHECK_SECS)[0].lower():
-        text += (f"\nOn a home line: your router does not hold the address {ip} (CGNAT or a second router), so a rule "
-                 "there can't open a port. Ask your internet provider for a public IPv4 address.")
+    if not ip_override:
+        try:
+            ping, _ = _run(f"ping -c 1 -W 2 -t 1 {ip}", check=False, timeout=_QUICK_CHECK_SECS)
+        except RuntimeError:
+            ping = ""
+        if "exceeded" in ping.lower():
+            text += (f"\nOn a home line: your router does not hold the address {ip} (CGNAT or a second router), so a rule "
+                     "there can't open a port. Ask your internet provider for a public IPv4 address.")
     console.warning(text)
     if service_port in closed:
         return f"{ip}:{service_port}"
