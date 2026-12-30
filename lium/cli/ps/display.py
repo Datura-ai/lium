@@ -191,6 +191,7 @@ def compact_pod(pod: PodInfo, index: Optional[int] = None, billed: Optional[Dict
         "huid": pod.huid,
         "name": pod.name,
         "status": pod.status.upper() if pod.status else None,
+        "billing_paused": getattr(pod, "billing_paused", False),  # charged $0 right now, whatever the status says
         "gpu_type": executor.gpu_type if executor else None,
         "gpu_count": pod_gpu_count(pod),
         "config": _gpu_config(pod),
@@ -298,6 +299,8 @@ def build_pods_table(
 
         status_color = console.pod_status_color(pod.status)
         status_text = f"[{status_color}]{pod.status.upper()}[/]"
+        if getattr(pod, "billing_paused", False):
+            status_text += "\nbilling paused"
 
         template_name = _format_template_name(pod.template)
         ports_display = f"{executor.ip if executor else ''}\n" + _format_ports(pod.ports)
