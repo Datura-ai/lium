@@ -418,10 +418,39 @@ def test_the_90_percent_limit_stops_only_after_the_runners_cleanup(monkeypatch, 
     assert len(looks) == 3 and len(warnings) == 1
     # a runner that was already running removes nothing more: no wait, and the way to do it by hand
     usage["/docker"] = (2048, 202)
-    monkeypatch.setattr(mine, "_runner_cleaned_up", lambda d: True)
+    monkeypatch.setattr(mine, "_runner_cleaned_up", lambda d, timeout: True)
     monkeypatch.setattr(mine.time, "sleep", lambda s: pytest.fail("waited for a cleanup that is over"))
     with pytest.raises(Exception, match="is 90.1% full.*docker image rm"):
         mine._check_disk_after_setup(tmp_path, 50)
+
+
+@pytest.mark.parametrize("free_gib, left, reads", [
+    (300, 20, []),   # the disk passes: a log that takes 25 s to read is not read at all
+    (202, 20, [5]),   # 90.14 %: the read ends 15 s before the token does
+    (202, 10, []),
+    (202, 100, [60, 20]),
+])
+def test_the_wait_for_the_cleanup_leaves_the_token_time_for_the_add(monkeypatch, tmp_path, free_gib, left, reads):
+    _docker_and_snapshots(monkeypatch, {"/docker": (2048, free_gib), "/images/snapshots": (1024, 1024)}, [])
+    disk_run, clock, seen = mine._run, [0], []
+
+    def run(cmd, timeout=None, **k):
+        if "ps -q executor-runner" not in cmd:
+            return disk_run(cmd, timeout=timeout, **k)
+        seen.append(timeout)
+        clock[0] += min(timeout, 25 if left == 20 else 60)
+        raise RuntimeError("did not finish in time")
+
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
+    token = SimpleNamespace(seconds_left=lambda: left - clock[0])
+    if free_gib == 300:
+        mine._check_disk_after_setup(tmp_path, 50, token)
+    else:
+        with pytest.raises(Exception, match="is 90.1% full"):
+            mine._check_disk_after_setup(tmp_path, 50, token)
+    assert seen == reads and token.seconds_left() >= min(left, 15)
 
 
 @pytest.mark.parametrize("rentals, snapshots_gib, stops", [

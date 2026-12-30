@@ -946,29 +946,36 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
             console.warning(text)   # a renter's files may fill it, and a rented node keeps running
 
 
-def _runner_cleaned_up(executor_dir: Path) -> bool:
+def _runner_cleaned_up(executor_dir: Path, timeout: int) -> bool:
     """The runner has removed old node images since it started: `docker image prune` ends that part of its script
     (lium-io neurons/executor/entrypoint.sh) and prints this line. A runner that was already running has it in its log."""
     try:
         return bool(_run(f"id=$(docker compose {_RUNNER_FILE_OPT}ps -q executor-runner) && docker logs --since "
                          "\"$(docker inspect --format '{{.State.StartedAt}}' $id)\" $id 2>&1 | grep -m1 '^Total reclaimed space'",
-                         check=False, cwd=str(executor_dir), timeout=_QUICK_CHECK_SECS)[0])
+                         check=False, cwd=str(executor_dir), timeout=timeout)[0])
     except RuntimeError:
         return False
 
 
-def _check_disk_after_setup(executor_dir: Path, listing_gib: int) -> None:
-    """The last disk check. While the runner still removes old images, a full disk is measured again once it is done."""
-    cleaned = _runner_cleaned_up(executor_dir)   # asked before measuring: it can end in between
+def _check_disk_after_setup(executor_dir: Path, listing_gib: int, token: "mine_register.RegisterToken | None" = None) -> None:
+    """The last disk check. A full disk is measured again once the runner has removed the old images; a disk that passes
+    waits for nothing."""
+    started = time.monotonic()
     try:
         return _check_free_disk(executor_dir, pulled=True, listing_gib=listing_gib)
     except Exception:
-        if cleaned:
+        now, left = time.monotonic(), token.seconds_left() if token else None
+        # the token has to last for the second measurement, as long as this one, and 15 s for step 7
+        wait_s = 300 if left is None else min(300, left - 15 - (now - started))
+        if wait_s < 1:
             raise
-    console.dim("The disk is too full. Waiting up to 5 minutes for the node to remove its old images.")
-    deadline = time.monotonic() + 300
-    while not _runner_cleaned_up(executor_dir) and time.monotonic() < deadline:
-        time.sleep(5)
+    deadline, told = now + wait_s, False
+    while (rest := deadline - time.monotonic()) >= 1 and not _runner_cleaned_up(executor_dir, min(_QUICK_CHECK_SECS, int(rest))):
+        if not told:
+            console.dim("The disk is too full. Waiting up to 5 minutes for the node to remove its old images.")
+            told = True
+        time.sleep(max(0, min(5, deadline - time.monotonic())))
+    # also when the log had the line at once: the cleanup can have ended after the first measurement
     _check_free_disk(executor_dir, pulled=True, listing_gib=listing_gib)
 
 
@@ -2203,7 +2210,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
                 _validate_executor(ctx.args if ctx.args else None, on_check=_show_check)
 
         if token or not rentals:   # the node is listed by what the downloads and the runner's cleanup left free
-            _check_disk_after_setup(executor_dir, listing_gib)
+            _check_disk_after_setup(executor_dir, listing_gib, token)
 
     except Exception as e:
         # the message carries tool output verbatim (compose `ps -a`, log tails, a stderr tail): escaped, or a

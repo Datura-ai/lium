@@ -813,7 +813,7 @@ def test_mine_register_rechecks_the_disk_after_the_pull_only_with_local_validati
     monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
     monkeypatch.setattr(mine, "_start_preflight_pull", lambda: steps.append("pull") or pull)
     monkeypatch.setattr(mine, "_check_free_disk", check)
-    monkeypatch.setattr(mine, "_runner_cleaned_up", lambda d: True)
+    monkeypatch.setattr(mine, "_runner_cleaned_up", lambda d, timeout: True)
     monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
     monkeypatch.setattr(mine, "_blocked_downloads", lambda: "")
     result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "0",
@@ -823,7 +823,7 @@ def test_mine_register_rechecks_the_disk_after_the_pull_only_with_local_validati
         assert steps == [(False, 50.5), (True, 50.5)]   # no node check, so its image is not pulled
     else:
         assert result.exit_code == 1 and "49.6 GiB free on /content" in result.output
-        assert steps == [(False, 50.5), "pull", "images", (True, 49.6)] and not portal.calls
+        assert steps == [(False, 50.5), "pull", "images", (True, 49.6), (True, 49.6)] and not portal.calls
 
 
 def test_mine_register_continues_when_setup_advice_times_out(monkeypatch, tmp_path):
