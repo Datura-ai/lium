@@ -249,11 +249,11 @@ def test_link_help_explains_workspace_and_exported_key_precedence():
     assert result.exit_code == 0, result.output
     words = " ".join(result.output.split())
     assert "A team workspace key cannot open the page" in words
-    assert "With a workspace selected, the CLI ignores both billing key settings" in words
-    assert "Without a workspace, LIUM_BILLING_API_KEY takes precedence" in words
-    assert "the current value of [api] billing_api_key, only while the saved login key is still the one recorded" in words.replace("`", "")
+    words = words.replace("`", "")
     assert "The credit goes to the account of the key used" in words
-    assert "neither LIUM_API_KEY nor LIUM_API_API_KEY is set" in words
+    assert "one saved by lium workspaces use gives way to an exported login key" in words
+    assert "Without a workspace, LIUM_BILLING_API_KEY goes first" in words
+    assert "(LIUM_API_BILLING_API_KEY, else [api] billing_api_key) is used while no login key is exported" in words
 
 
 def test_link_uses_the_billing_key_from_the_environment(fake_lium, monkeypatch):

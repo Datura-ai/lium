@@ -56,7 +56,7 @@ def saved_billing_key_matches_rent_key() -> bool:
 
 def billing_client() -> Lium:
     """The client for money routes: the `billing` key when one is set (LIUM_BILLING_API_KEY, then
-    `[api] billing_api_key`, which `lium signup --billing-key` writes), else the usual key.
+    LIUM_API_BILLING_API_KEY or `[api] billing_api_key`, which `lium signup --billing-key` writes), else the usual key.
 
     A billing key belongs to one account. Under a workspace the workspace's own key pays, so the money
     lands on the balance the workspace rents from."""
@@ -297,14 +297,12 @@ def link_command(amount: float, wait: float | None, json_output: bool):
     scope) for a personal account. A team workspace key cannot open the page; ask the
     team's billing owner to top up.
 
-    With a workspace selected, the CLI ignores both billing key settings. `-w` or
-    LIUM_WORKSPACE uses the workspace's own key. An exported login key overrides a
-    workspace saved by `lium workspaces use`.
-
-    Without a workspace, LIUM_BILLING_API_KEY takes precedence. If unset, the CLI uses the
-    current value of `[api] billing_api_key`, only while the saved login key is still the one
-    recorded by `lium signup --billing-key` and neither LIUM_API_KEY nor LIUM_API_API_KEY is
-    set. Otherwise it uses the login key. The credit goes to the account of the key used.
+    The credit goes to the account of the key used. `-w` or LIUM_WORKSPACE uses that
+    workspace's key; one saved by `lium workspaces use` gives way to an exported login key.
+    Without a workspace, LIUM_BILLING_API_KEY goes first. If it is not set, the billing key
+    setting (LIUM_API_BILLING_API_KEY, else `[api] billing_api_key`) is used while no login key
+    is exported and the saved one matches the setting `api.billing_key_for`, written by
+    `lium signup --billing-key`. Otherwise the login key is used.
 
     With `--wait SECONDS` the command waits for the credit: the link is printed first (on
     stderr under --json, as one JSON line with `"event": "handoff"`), and the final document
