@@ -177,6 +177,14 @@ def test_start_executor_without_a_register_token_does_not_recreate_a_running_exe
     assert [c for c in calls if c.startswith("docker compose up")] == ["docker compose up -d"]
 
 
+def test_rental_pods_counts_every_pod_that_still_has_a_renter(monkeypatch) -> None:
+    states = {"pod_new": "created", "pod_up": "running", "pod_loop": "restarting", "pod_gone": "exited", "filler_1": "running"}
+    monkeypatch.setattr(mine, "_run", lambda cmd, check=True: (
+        "\n".join(name for name, state in states.items() if f"--filter status={state} " in cmd), ""))
+
+    assert mine._rental_pods() == ["pod_new", "pod_up", "pod_loop"]
+
+
 def test_start_executor_does_not_recreate_under_running_rentals(monkeypatch, tmp_path: Path) -> None:
     calls: list[str] = []
     warnings: list[str] = []

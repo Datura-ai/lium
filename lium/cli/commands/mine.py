@@ -1401,7 +1401,8 @@ def _executor_env_stale(executor_dir: Path) -> bool:
 
 def _rental_pods() -> list[str]:
     # the validator names rental pods pod_* (lium-io const.py)
-    names = _run("docker ps --filter status=created --filter status=running --format '{{.Names}}'", check=False)[0].split()
+    names = _run("docker ps --filter status=created --filter status=running --filter status=restarting "
+                 "--format '{{.Names}}'", check=False)[0].split()
     return [n for n in names if n.startswith("pod_")]
 
 
