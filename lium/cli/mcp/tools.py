@@ -418,7 +418,7 @@ class LiumTools:
     def list_gpus(self, gpu_type: Optional[str] = None, gpu_count: Optional[int] = None, limit: int = 20) -> Dict[str, Any]:
         def call():
             nodes = self.client.ls(gpu_type=gpu_type, gpu_count=gpu_count)
-            nodes = sorted(nodes, key=lambda n: n.price_per_gpu)[: max(1, limit)]
+            nodes = nodes[: max(1, limit)]
             return {"ok": True, "billing": "per second at the hourly price, no minimum", "nodes": [_node(n) for n in nodes]}
 
         return _guarded(call)

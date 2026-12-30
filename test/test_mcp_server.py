@@ -49,7 +49,7 @@ class FakeLium:
         self.exec_calls = []
 
     def ls(self, gpu_type=None, gpu_count=None):
-        return [_node("expensive", 3.0), _node("cheap", 1.5), _node("mid", 2.0)]
+        return [_node("cheap", 1.5), _node("mid", 2.0), _node("expensive", 3.0)]
 
     def get_executor(self, executor):
         return next((n for n in self.ls() if executor in (n.id, n.huid)), None)
@@ -141,6 +141,29 @@ def test_list_gpus_returns_the_cheapest_nodes_first_up_to_the_limit(tools):
     assert result["ok"] is True
     assert [n["executor_id"] for n in result["nodes"]] == ["cheap", "mid"]
     assert result["nodes"][0]["price_per_gpu_hour_usd"] == 1.5
+
+
+def test_list_gpus_keeps_unpriced_nodes_last(monkeypatch):
+    from types import SimpleNamespace
+
+    from lium.cli.mcp.tools import tool_functions
+    from lium.sdk import Config
+
+    sdk = Lium(Config(api_key="test"))
+    node = {"machine_name": "NVIDIA B300", "gpu_count": 8, "available_gpu_count": 8}
+    rows = [{**node, "id": "expensive", "price_per_gpu": 9.0}, {**node, "id": "cheap", "price_per_gpu": 2.0}]
+    monkeypatch.setattr(sdk, "_resolve_machine_name", lambda gpu_type: node["machine_name"])
+    monkeypatch.setattr(sdk, "_request", lambda *args, **kwargs: SimpleNamespace(json=lambda: rows))
+    list_gpus = next(tool for tool in tool_functions(_real_tools(sdk)) if tool.__name__ == "list_gpus")
+
+    def listed(limit=20):
+        result = asyncio.run(list_gpus(gpu_type="B300", gpu_count=8, limit=limit))
+        return [item["executor_id"] for item in result["nodes"]]
+
+    assert listed() == ["cheap", "expensive"]
+    rows.append({**node, "id": "unpriced"})
+    assert listed() == ["cheap", "expensive", "unpriced"]
+    assert listed(limit=1) == ["cheap"]
 
 
 def test_rent_pod_waits_for_the_pod_and_returns_it(tools, fake):
