@@ -1017,8 +1017,9 @@ def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
     if firewall != "-P INPUT ACCEPT":
         return
     # an input chain that only says "policy accept" stops nothing, whichever table it is in
-    for table in re.findall(r"^table (?:ip|inet) \S+ \{(.*?)^\}", nft, re.MULTILINE | re.DOTALL):
-        for chain in re.findall(r"^\tchain \S+ \{(.*?)^\t\}", table, re.MULTILINE | re.DOTALL):
+    for table in re.findall(r"^table (?:ip|inet) [^\n]+ \{(.*?)^\}", nft, re.MULTILINE | re.DOTALL):
+        for chain in re.findall(r"^\tchain [^\n]+ \{(.*?)^\t\}", table, re.MULTILINE | re.DOTALL):
+            chain = re.sub(r'^[ \t]*comment "(?:[^"\\\n]|\\.)*";?[ \t]*$', "", chain, flags=re.MULTILINE)
             if "hook input" in chain and not re.fullmatch(r"\s*type \w+ hook input priority [^;]+; policy accept;\s*", chain):
                 return
     ip = ip or _get_public_ip()

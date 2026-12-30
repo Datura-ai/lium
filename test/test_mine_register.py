@@ -404,6 +404,8 @@ _RULE = "\t\ttcp dport { 22, 80 } drop\n"
     ("ACCEPT", "timeout", 0),
     ("ACCEPT", _INPUT_CHAIN.format("inet filter", "input", "filter", "accept", _RULE), 0),
     ("ACCEPT", _INPUT_CHAIN.format("inet filter", "input", "filter", "drop", ""), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("ip hostfw", "host input", "filter", "drop", ""), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("ip hostfw", "input", "filter", "accept", '\t\tcomment "host traffic"\n'), 1),
     ("ACCEPT", _INPUT_CHAIN.format("ip hostfw", "INPUT", "filter", "accept", _RULE), 0),   # iptables -S does not read this table
     ("ACCEPT", _INPUT_CHAIN.format("ip nat", "INPUT", "nat", "accept", _RULE), 0),
     ("ACCEPT", _INPUT_CHAIN.format("ip filter", "INPUT", "filter", "accept", "")
