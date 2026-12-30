@@ -211,7 +211,7 @@ def test_a_stopped_container_the_node_could_not_start_gets_the_support_step(monk
     assert "did not start or was not started, contact support with the pod name" in hint
     assert "lium reboot <pod>" in hint and "still runs" not in hint
     assert "if the node no longer has the old container" in hint and "only the pod's volume and /mnt" in hint
-    assert "anonymous volume at /var/lib/docker" in hint
+    assert "/var/lib/docker" not in hint  # DAH-9207: a reboot keeps it
     assert "is not running" in message and "did not start" in message
 
 

@@ -2947,10 +2947,9 @@ class Lium:
 
     def reboot(self, pod: PodInfo, volume_id: Optional[str] = None) -> Dict[str, Any]:
         """Reboot a pod. This replaces the container and stops its processes.
-        Files in the container's writable layer, including those in /tmp, survive only if
-        the node still has the old container. Otherwise only the pod's volume and /mnt survive.
-        If Docker inside the pod uses an anonymous volume at /var/lib/docker, rebooting
-        deletes that volume and the images and named volumes stored there.
+        Files in the container's writable layer, including those in /tmp, and the images and
+        volumes of Docker inside the pod (/var/lib/docker) survive only if the node still has
+        the old container. Otherwise only the pod's volume and /mnt survive.
 
         Args:
             pod: Pod to reboot.

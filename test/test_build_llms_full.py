@@ -53,8 +53,7 @@ def test_reboot_explains_which_files_survive_in_the_guide_help_and_sdk():
         words = " ".join(section.replace("`", "").split())
         assert "node still has the old container" in words and "/tmp" in words
         assert "only the pod's volume and /mnt" in words
-        assert "anonymous volume at /var/lib/docker" in words
-        assert "deletes" in words and "images and named volumes" in words
+        assert "images and volumes of Docker inside the pod (/var/lib/docker) survive only if" in words
 
 
 def test_the_guide_names_only_commands_and_options_that_exist():

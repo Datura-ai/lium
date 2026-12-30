@@ -28,11 +28,9 @@ from .actions import RebootPodsAction
 def reboot_command(targets: Optional[str], all: bool, volume_id: Optional[str]):
     """Reboot GPU pods. This replaces each container and stops its processes.
 
-    Files in the container's writable layer, including those in /tmp, survive only if
-    the node still has the old container. Otherwise only the pod's volume and /mnt survive.
-
-    If Docker inside the pod uses an anonymous volume at /var/lib/docker, rebooting
-    deletes that volume and the images and named volumes stored there.
+    Files in the container's writable layer, including those in /tmp, and the images and
+    volumes of Docker inside the pod (/var/lib/docker) survive only if the node still has
+    the old container. Otherwise only the pod's volume and /mnt survive.
     """
 
     # Validate
