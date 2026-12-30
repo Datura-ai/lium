@@ -663,6 +663,23 @@ def test_a_slow_nvlink_query_does_not_use_the_time_kept_for_the_add(monkeypatch,
     assert result.exit_code == 2 and added == [5], result.output   # 2: added, not in the node list yet
 
 
+def test_a_short_token_skips_the_early_port_check(monkeypatch, tmp_path) -> None:
+    """20 s left on a rerun and an early check that stalls for 30 s: the add still goes out with a valid token."""
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    spent, added = [], []
+    clock = SimpleNamespace(time=lambda: NOW + sum(spent), monotonic=lambda: sum(spent), sleep=spent.append)
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
+    monkeypatch.setattr(mine, "_warn_closed_ports", lambda *a: spent.append(30))
+    monkeypatch.setattr(reg, "port_reachable", lambda *a: True)
+    monkeypatch.setattr(reg, "register_node", lambda *a, **k: added.append(sum(spent)) or reg.NodeRecord(None, False))
+    monkeypatch.setattr(reg, "find_node", lambda *a, **k: None)
+
+    CliRunner().invoke(mine.mine_command, ["--register", _token(exp=NOW + 20), "--dir", str(target), "--wait", "1"])
+
+    assert added == [0]
+
+
 @pytest.mark.parametrize("slow", ["port_reachable", "find_node"])
 def test_a_portal_that_answers_late_does_not_use_the_time_kept_for_the_add(monkeypatch, tmp_path, slow) -> None:
     """5 s left on the token are 1 s for the wait, and one answer of the portal takes 9 s: the add goes out without it."""

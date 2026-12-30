@@ -289,7 +289,8 @@ def _check_gpu_driver(compute_dir: Path) -> None:
     message = ""
     gpus = filter(_nvidia_gpu, _PCI_DEVICES.glob("*"))
     if no_devices or (check_pci and all(map(_vfio_bound, gpus))):
-        message = "nvidia-smi: No devices were found." if no_devices else "No NVIDIA device found on the PCI bus."
+        message = "nvidia-smi: No devices were found." if no_devices else (
+            "No NVIDIA GPU is available to this system (missing, or bound to vfio-pci for a VM).")
         message += " Check that the machine has an NVIDIA GPU. On a VM, check GPU passthrough first."
         if not has_smi:
             raise Exception(message)
@@ -303,7 +304,9 @@ def _check_gpu_driver(compute_dir: Path) -> None:
         if not fix:
             raise Exception(message)
         fix = f"{message}\nOnly try this driver repair if the operating system can see the GPU:\n{fix}"
-    raise Exception(f"{fix or problem}\nAfter the reboot run the same command again.")
+    if not fix:   # no advice, so no reboot to talk about: a rental may be running
+        raise Exception(problem)
+    raise Exception(f"{fix}\nAfter the reboot run the same command again.")
 
 
 def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
@@ -750,22 +753,20 @@ def _containerd_address() -> str:
     return address
 
 
-def _image_store_root(address: str, plugin_selector: str = "") -> str:
-    """Where containerd unpacks the images (or the root of `plugin_selector`); "" when it doesn't say."""
+def _image_store_root(address: str) -> str:
+    """Where containerd unpacks the images; "" when it doesn't say."""
     if not address:
         return ""
-    driver = ""
-    if not plugin_selector:
-        driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
+    driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     plugin = _run(f"{sudo}ctr --address {shlex.quote(address)} plugins ls -d "
-                  + shlex.quote(plugin_selector or f"type==io.containerd.snapshotter.v1,id=={driver}"),
+                  + shlex.quote(f"type==io.containerd.snapshotter.v1,id=={driver}"),
                   check=False, timeout=_QUICK_CHECK_SECS)[0]
     root = re.search(r"^\s*root\s+(/.*\S)", plugin, re.MULTILINE)
     if not root:
         return ""
     # overlayfs unpacks one folder below its root, and that folder can be a disk of its own
-    return root[1] + ("/snapshots" if driver == "overlayfs" and not plugin_selector else "")
+    return root[1] + ("/snapshots" if driver == "overlayfs" else "")
 
 
 _GROW_UBUNTU_VOLUME = "sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv"
@@ -819,30 +820,8 @@ def _check_free_disk(executor_dir: Path):
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
-    # the node is listed by the least free of its disks, and the downloaded layers can sit on another one than the images
-    listing_floor_gib = 50
-    content = _image_store_root(address, "type==io.containerd.content.v1,id==content")
-    if content:
-        content_free = free_on(content)
-        if content_free < listing_floor_gib * GIB:
-            # On Docker's own filesystem the check below accounts for a running node's reclaimable cache.
-            sudo = "" if os.geteuid() == 0 else "sudo -n "
-            devices = _run(f"{sudo}stat -Lc %d -- {shlex.quote(content)} {shlex.quote(docker_root)}",
-                           check=False, timeout=_QUICK_CHECK_SECS)[0].split()
-            if len(devices) != 2 or devices[0] != devices[1]:
-                raise Exception(f"Not enough free disk on {content}: {listing_floor_gib} GiB needed for the node to be listed.")
-        full_pull_gib = listing_floor_gib + NODE_IMAGES_GIB
-        if not cached and content_free < full_pull_gib * GIB:
-            console.warning(f"Allow about {full_pull_gib} GiB free on {content} for a full download. Some layers may already "
-                            f"be there. The node needs {listing_floor_gib} GiB free after the download to be listed.")
-    docker_free = free_on(docker_root)
-    if docker_free < GIB:
-        raise Exception(f"Not enough free disk on {docker_root}: 1 GiB needed for Docker to write its data.")
-    if docker_free < listing_floor_gib * GIB:
-        if not _compose_project_running(executor_dir):
-            raise Exception(f"Not enough free disk on {docker_root}: {listing_floor_gib} GiB needed for the node to be listed.")
-        console.warning(f"Less than {listing_floor_gib} GiB free on {docker_root}. The node can still meet the listing "
-                        "minimum if it has enough reclaimable cache there.")
+    if free_on(docker_root) < 50 * GIB:
+        console.warning(f"Less than 50 GiB free on {docker_root}, Docker's own directory. The node may not be listed.")
 
 
 def _settle_sudo():
@@ -1881,7 +1860,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         _show_setup_summary(register=bool(register_token))   # keep the banner only when asked
 
     token: Optional[reg.RegisterToken] = None
-    ask_storage = False
+    ask_storage = short_token = False
     if not register_token:
         # typed on the command line only: LIUM_PORTAL_URL in the environment (the `lium provider` group's
         # variable) must not turn a plain `lium mine` into a usage error
@@ -1919,7 +1898,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         hotkey = token.node_hotkey
         ask_storage, auto = not auto, True
         left = token.seconds_left()
-        if left is not None and left < 15 * 60:
+        short_token = left is not None and left < 15 * 60
+        if short_token:
             console.warning(
                 f"The register token expires in {left // 60} min; the install alone takes 5–10 min. "
                 "If registration fails with an expired token, copy a fresh command from the portal."
@@ -1971,7 +1951,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     try:
         _settle_sudo()
         closed_service = os.environ.get("LIUM_MINE_DOCKER_GROUP_RERUN")
-        if token and not closed_service:
+        if token and not closed_service and not short_token:   # the early check can take the time the add needs
             closed_service = _warn_closed_ports(reg.build_http(portal_url, token.token), ip,
                                                 int(answers["external_port"]), int(answers["ssh_port"]), int(public_ssh))
             ctx.meta["mine_closed_service"] = closed_service
