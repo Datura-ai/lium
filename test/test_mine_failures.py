@@ -213,10 +213,11 @@ SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker
 @pytest.mark.parametrize("store, images_gib, docker_gib, cached, socket, stops, running", [
     ("io.containerd.snapshotter.v1", 46, 190, False, SERVICE_SOCKET, True, False),   # the images fill the system disk, the big disk stays empty
     ("io.containerd.snapshotter.v1", 46, 105, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
-    ("io.containerd.snapshotter.v1", 190, 50, False, SERVICE_SOCKET, False, False),  # 46 GiB at the plugin's root, 190 on its snapshots disk
+    ("io.containerd.snapshotter.v1", 190, 50, False, SERVICE_SOCKET, False, False),  # 50 GiB at the plugin's root, 190 on its snapshots disk
     ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, True, False),   # little room in Docker's own directory
     ("io.containerd.snapshotter.v1", 190, 46, False, SERVICE_SOCKET, False, True),  # the node runs, its cache can be freed: a warning
     ("io.containerd.snapshotter.v1", 190, 0, False, SERVICE_SOCKET, True, True),    # it runs, but Docker can't write
+    ("io.containerd.snapshotter.v1", 46, 46, True, SERVICE_SOCKET, True, True),     # it runs, images there, one disk for all: 100 GiB
     ("io.containerd.snapshotter.v1", 46, 190, False, OWN_SOCKET, True, False),       # Docker's own containerd: a folder only root may open
     ("overlay2", 46, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
     ("overlay2", 46, 135, False, SERVICE_SOCKET, False, False),                      # images to pull: 130 GiB are enough
@@ -250,7 +251,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     def disk_usage(path):
         if path == "/images/snapshots" and socket == OWN_SOCKET:
             raise PermissionError(path)
-        free_gib = {"/images": 46, "/images/snapshots": images_gib, "/docker": docker_gib}
+        free_gib = {"/images": 50, "/images/snapshots": images_gib, "/docker": docker_gib}
         return SimpleNamespace(free=free_gib[path] * 1024**3)
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
@@ -271,6 +272,29 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         mine._check_free_disk(tmp_path)
         assert any("50 GiB free on /docker," in text for text in warnings) == (docker_gib < 50)
     assert len(lookups) == (0 if store == "overlay2" else 2)
+
+
+@pytest.mark.parametrize("plugin_gib, running, needed_gib", [
+    (46, False, 50),
+    (46, True, None),   # the node runs: a warning
+    (0, True, 1),
+])
+def test_a_separate_disk_at_the_image_stores_own_directory_is_checked(monkeypatch, tmp_path, plugin_gib, running, needed_gib):
+    answers = {".DriverStatus": '[["driver-type","io.containerd.snapshotter.v1"]]', ".Driver}": "overlayfs\n",
+               ".Containerd.Address": f"{SERVICE_SOCKET}\n", ".DockerRootDir": "/docker\n",
+               "ctr --address": "Exports:\n      root      /images\n"}
+    free_gib, warnings = {"/images": plugin_gib, "/images/snapshots": 190, "/docker": 190}, []
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
+    monkeypatch.setattr(mine, "_compose_project_running", lambda d: running)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next(v for part, v in answers.items() if part in cmd), ""))
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(free=free_gib[path] * 1024**3))
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    if needed_gib:
+        with pytest.raises(Exception, match=f"{plugin_gib}.0 GiB free on /images, .*, {needed_gib} GiB needed"):
+            mine._check_free_disk(tmp_path)
+    else:
+        mine._check_free_disk(tmp_path)
+    assert len(warnings) == (0 if needed_gib else 1)
 
 
 @pytest.mark.parametrize("source, unused_gib, offered", [

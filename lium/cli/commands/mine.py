@@ -756,10 +756,10 @@ def _containerd_address() -> str:
     return address
 
 
-def _image_store_root(address: str) -> str:
-    """Where containerd unpacks the images; "" when it doesn't say."""
+def _image_store_root(address: str) -> tuple[str, str]:
+    """The image store's own directory and where it unpacks the images; empty when containerd doesn't say."""
     if not address:
-        return ""
+        return "", ""
     driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     plugin = _run(f"{sudo}ctr --address {shlex.quote(address)} plugins ls -d "
@@ -767,9 +767,9 @@ def _image_store_root(address: str) -> str:
                   check=False, timeout=_QUICK_CHECK_SECS)[0]
     root = re.search(r"^\s*root\s+(/.*\S)", plugin, re.MULTILINE)
     if not root:
-        return ""
+        return "", ""
     # overlayfs unpacks one folder below its root, and that folder can be a disk of its own
-    return root[1] + ("/snapshots" if driver == "overlayfs" else "")
+    return root[1], root[1] + ("/snapshots" if driver == "overlayfs" else "")
 
 
 _GROW_UBUNTU_VOLUME = "sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv"
@@ -803,7 +803,7 @@ def _check_free_disk(executor_dir: Path):
     # Docker 29's image store keeps the images and the containers' files there, whatever Docker's own directory is
     containerd_store = "io.containerd.snapshotter" in _run("docker info --format '{{json .DriverStatus}}'", check=False)[0]
     address = _containerd_address() if containerd_store else ""
-    store_root = _image_store_root(address) if containerd_store else docker_root
+    plugin_root, store_root = _image_store_root(address) if containerd_store else (docker_root, docker_root)
     root = store_root or docker_root
     cached = _node_images_present(executor_dir)
     needed_gib = NODE_FREE_DISK_GIB + (0 if cached else NODE_IMAGES_GIB)
@@ -823,14 +823,17 @@ def _check_free_disk(executor_dir: Path):
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
-    docker_free = free_on(docker_root)
-    if docker_free < 50 * GIB:
+    # the listing counts the tightest of these; one that shares the images' disk has passed the higher limit above
+    directories = {plugin_root: "the directory of Docker's image store", docker_root: "Docker's own directory"}
+    for directory, name in directories.items():
+        if not directory or free_on(directory) >= 50 * GIB:
+            continue
         # a running node's reclaimable cache counts as free for the listing, but Docker still has to write there
         minimum_gib = 1 if _compose_project_running(executor_dir) else 50
-        if docker_free < minimum_gib * GIB:
-            raise Exception(f"Not enough free disk: {docker_free / GIB:.1f} GiB free on {docker_root}, Docker's own "
-                            f"directory, {minimum_gib} GiB needed.")
-        console.warning(f"Less than 50 GiB free on {docker_root}, Docker's own directory. The node may not be listed.")
+        if free_on(directory) < minimum_gib * GIB:
+            raise Exception(f"Not enough free disk: {free_on(directory) / GIB:.1f} GiB free on {directory}, {name}, "
+                            f"{minimum_gib} GiB needed.")
+        console.warning(f"Less than 50 GiB free on {directory}, {name}. The node may not be listed.")
 
 
 def _settle_sudo():
