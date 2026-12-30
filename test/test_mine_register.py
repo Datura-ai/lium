@@ -393,10 +393,27 @@ def _stub_host(
     return target, executor_dir
 
 
-@pytest.mark.parametrize("policy, lookups", [("DROP", 0), ("ACCEPT", 1)])
-def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(monkeypatch, policy, lookups) -> None:
+_INPUT_CHAIN = "table {} {{\n\tchain {} {{\n\t\ttype filter hook input priority filter; policy accept;\n\t}}\n}}\n"
+
+
+@pytest.mark.parametrize("policy, nft, lookups", [
+    ("DROP", "", 0),
+    ("ACCEPT", "", 1),
+    ("timeout", "", 0),
+    ("ACCEPT", "timeout", 0),
+    ("ACCEPT", _INPUT_CHAIN.format("inet filter", "input"), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("ip filter", "INPUT") + _INPUT_CHAIN.format("ip6 filter", "INPUT"), 1),   # iptables' own
+])
+def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(monkeypatch, policy, nft, lookups) -> None:
     asked = []
-    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (f"-P INPUT {policy}\n", ""))
+
+    def run(cmd, **k):
+        answer = nft if "nft list chains" in cmd else policy
+        if answer == "timeout":
+            raise RuntimeError("firewall check timed out")
+        return (nft if "nft list chains" in cmd else f"-P INPUT {policy}\n"), ""
+
+    monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine, "_get_public_ip", lambda: asked.append(1) or "Unable to determine")
     monkeypatch.setattr(reg, "port_reachable", lambda *a: pytest.fail("no address to check"))
     mine._warn_closed_ports(None, None, {8080: 8080})
@@ -411,17 +428,6 @@ def test_a_name_lookup_that_hangs_does_not_stop_the_install_at_the_early_port_ch
     mine._warn_closed_ports(None, "203.0.113.7", {18080: 18080, 12200: 12200})
     assert not answered   # both ports together: back before the first lookup ends
     lookup.set()
-
-
-def test_a_hung_firewall_check_does_not_stop_the_install(monkeypatch) -> None:
-    def run(cmd, **kwargs):
-        if "iptables -S INPUT" in cmd:
-            raise RuntimeError("firewall check timed out")
-        raise AssertionError(cmd)
-
-    monkeypatch.setattr(mine, "_run", run)
-    monkeypatch.setattr(reg, "port_reachable", lambda *args: pytest.fail("firewall check did not skip probing"))
-    mine._warn_closed_ports(None, "203.0.113.7", {18080: 18080})
 
 
 def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_is_open(monkeypatch, tmp_path) -> None:

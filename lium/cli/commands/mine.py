@@ -230,6 +230,7 @@ def _has_blackwell_gpu() -> bool:
     """By PCI id (NVIDIA, 0x2900 and up), so without a driver or lspci: Ubuntu's PCI name list can predate Blackwell."""
     return any((card / "vendor").read_text().strip() == "0x10de"
                and (card / "class").read_text().strip().startswith(("0x0300", "0x0302"))
+               and (card / "driver").resolve().name != "vfio-pci"
                and int((card / "device").read_text(), 16) >= 0x2900
                for card in _PCI_DEVICES.glob("*"))
 
@@ -676,8 +677,12 @@ def _image_store_root(plugin_selector: str = "") -> str:
     `plugin_selector`); "" when it doesn't say."""
     driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
     address = _run("docker info --format '{{.Containerd.Address}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
-    if not address:
-        return ""
+    if not address:   # Docker before 27 doesn't say: its service's command line does
+        dockerd = _run('ps -o args= -p "$(cat /var/run/docker.pid)"', check=False, timeout=_QUICK_CHECK_SECS)[0]
+        flag = re.search(r"\s--containerd[= ](\S+)", dockerd)
+        if not flag:
+            return ""
+        address = flag[1]
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     plugin = _run(f"{sudo}ctr --address {shlex.quote(address)} plugins ls -d "
                   + shlex.quote(plugin_selector or f"type==io.containerd.snapshotter.v1,id=={driver}"),
@@ -717,13 +722,15 @@ def _check_free_disk(executor_dir: Path):
             return int(blocks) * int(size)
 
     docker_root = _run("docker info --format '{{.DockerRootDir}}'", check=False)[0].strip() or "/var/lib/docker"
-    root = docker_root
     # Docker 29's image store keeps the images and the containers' files there, whatever Docker's own directory is
     containerd_store = "io.containerd.snapshotter" in _run("docker info --format '{{json .DriverStatus}}'", check=False)[0]
-    if containerd_store:
-        root = _image_store_root() or docker_root
+    store_root = _image_store_root() if containerd_store else docker_root
+    root = store_root or docker_root
     cached = _node_images_present(executor_dir)
     needed_gib = NODE_FREE_DISK_GIB + (0 if cached else NODE_IMAGES_GIB)
+    if not store_root:
+        console.warning(f"Could not find out which disk Docker keeps its images on, so only {docker_root} was checked. "
+                        f"The disk with the images needs {needed_gib} GiB free, or the node does not pass validation.")
     if free_on(root) < needed_gib * GIB:
         fix = f"Free space on {root} until it has at least {needed_gib} GiB available, then run the same command again."
         # moved there, the images have to be pulled again
@@ -983,10 +990,15 @@ def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
     # firewall rules on this host stop this listener, but not the ports Docker publishes: a "closed" would say nothing
     try:
         firewall = _run(f"{sudo}iptables -S INPUT", check=False, timeout=_FIREWALL_CHECK_SECS)[0].strip()
+        nft = _run(f"[ ! -e /usr/sbin/nft ] || {sudo}nft list chains", timeout=_FIREWALL_CHECK_SECS)[0]
     except RuntimeError:
         return
     if firewall != "-P INPUT ACCEPT":
         return
+    # the INPUT chains of the "ip" tables are iptables' own, read above
+    for family, chains in re.findall(r"^table (ip|inet) \S+ \{(.*?)^\}", nft, re.MULTILINE | re.DOTALL):
+        if "hook input" in (re.sub(r"chain INPUT \{.*?\}", "", chains, flags=re.DOTALL) if family == "ip" else chains):
+            return
     ip = ip or _get_public_ip()
     if ip == "Unable to determine":   # step 7 asks again
         return

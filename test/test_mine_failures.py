@@ -117,20 +117,27 @@ def test_failed_step_probes_do_not_send_netrc_credentials(monkeypatch):
     assert all("Authorization" not in request.headers for request in sent)
 
 
-def test_a_missing_containerd_address_keeps_the_docker_root_fallback(monkeypatch):
-    calls = []
-
-    def run(cmd, **kwargs):
-        calls.append(cmd)
-        if ".Driver" in cmd:
-            return "overlayfs\n", ""
-        if ".Containerd.Address" in cmd:
-            return "\n", ""
-        raise AssertionError(cmd)
-
-    monkeypatch.setattr(mine, "_run", run)
-    assert mine._image_store_root() == ""
-    assert not any("ctr --address" in call for call in calls)
+@pytest.mark.parametrize("dockerd, images_gib, stops", [
+    ("/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock", 46, True),
+    ("/usr/bin/dockerd -H fd://", 30, False),   # its own containerd: the system's one is not asked
+])
+def test_docker_26_names_no_containerd_so_its_command_line_or_a_warning_does(monkeypatch, tmp_path, dockerd, images_gib, stops):
+    answers = {".DriverStatus": '[["driver-type","io.containerd.snapshotter.v1"]]', ".Driver}": "overlayfs\n",
+               ".DockerRootDir": "/docker\n", "docker.pid": f"{dockerd}\n",
+               "ctr --address /run/containerd/containerd.sock ": "Exports:\n      root      /images\n"}
+    warnings = []
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        free={"/docker": 135, "/images/snapshots": images_gib}[path] * 1024**3))
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    if stops:
+        with pytest.raises(Exception, match="46.0 GiB free on /images/snapshots, 130 GiB needed"):
+            mine._check_free_disk(tmp_path)
+        assert not warnings
+    else:
+        mine._check_free_disk(tmp_path)
+        assert "only /docker was checked" in warnings[0] and "130 GiB" in warnings[0]
 
 
 def test_a_failed_step_shows_its_error_before_a_name_lookup_that_hangs(monkeypatch, tmp_path):
@@ -314,17 +321,22 @@ def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(mon
                               "After the reboot run the same command again.")
 
 
-@pytest.mark.parametrize("pci_id, closed, opened, told", [
-    ("0x2901", "580.126.09", "580.190.01", "install -y nvidia-driver-580-server-open && sudo reboot"),   # B200
-    ("0x2901", "580.190.01", "580.126.09", "from your vendor (apt's nvidia-driver-580-server-open is 580.126.09 here)"),
-    ("0x2330", "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # H100
+@pytest.mark.parametrize("pci_id, pci_class, module, closed, opened, told", [
+    ("0x2901", "0x030000", None, "580.126.09", "580.190.01", "install -y nvidia-driver-580-server-open && sudo reboot"),   # B200
+    ("0x2901", "0x030000", None, "580.190.01", "580.126.09", "from your vendor (apt's nvidia-driver-580-server-open is 580.126.09 here)"),
+    ("0x2330", "0x030000", None, "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # H100
+    ("0x2901", "0x040300", None, "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # an audio function
+    ("0x2901", "0x030200", "vfio-pci", "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),
 ])
-def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(monkeypatch, tmp_path, pci_id, closed, opened, told):
+def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(
+        monkeypatch, tmp_path, pci_id, pci_class, module, closed, opened, told):
     card = tmp_path / "pci" / "0000:01:00.0"
     card.mkdir(parents=True)
     (card / "vendor").write_text("0x10de\n")
     (card / "device").write_text(f"{pci_id}\n")
-    (card / "class").write_text("0x030000\n")
+    (card / "class").write_text(f"{pci_class}\n")
+    if module:
+        (card / "driver").symlink_to(tmp_path / "drivers" / module)
     script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
     script.parent.mkdir(parents=True)
     # as in lium-io: the package first, then what apt has of it; without lspci the script picks the closed one
@@ -342,16 +354,6 @@ def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(monk
         mine._check_gpu_driver(tmp_path)
     assert told in str(err.value)
     assert ("sudo apt-get update" in str(err.value)) is ("vendor" in told)
-
-
-def test_an_audio_function_does_not_select_the_blackwell_driver(monkeypatch, tmp_path):
-    card = tmp_path / "pci" / "0000:01:00.1"
-    card.mkdir(parents=True)
-    (card / "vendor").write_text("0x10de\n")
-    (card / "device").write_text("0x2901\n")
-    (card / "class").write_text("0x040300\n")
-    monkeypatch.setattr(mine, "_PCI_DEVICES", card.parent)
-    assert not mine._has_blackwell_gpu()
 
 
 @pytest.mark.parametrize("kernel, sign", [
