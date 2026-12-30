@@ -257,7 +257,10 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
                ".Containerd.Address": f"{socket}\n",
                "id==content": "  root  /content" if download else "", "id==bolt": "  path  /bolt/meta.db" if download else "",
                "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S' /images/snapshots": f"{images_gib * 1024**2} 1024\n",
-               "docker system df": f"pod_data 900GB\njob_cache_a {cache_gib * 1.074:.3f}GB\nengy_cache_b 12.5MB\ndphn_cache_c 0B\n",
+               # liumd counts cache_gib and 1 GB of these: not a provider's volume, nor a job's cache over its limit
+               "docker ps -a": "filler_a dphn_cache_c,/etc/hosts\nprovider_job /data,engy_cache_held\n",
+               "docker system df": f"pod_data 900GB\nengy_cache_held 90GB\njob_cache_mydata 90GB\ndphn_cache_c {cache_gib * 1.074:.3f}GB\n"
+                                   "job_cache_1gb_0123456789ab 90GB\nengy_cache_b 12.5MB\n",
                "df --output=source": "Filesystem\n/dev/sda1\n"}
 
     def run(cmd, **k):

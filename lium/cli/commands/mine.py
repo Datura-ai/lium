@@ -794,14 +794,23 @@ def _unused_ubuntu_volume(path: str) -> int:
 
 def _job_cache_bytes() -> int:
     """The volumes that hold the idle jobs' downloads: a rental removes them, so the listing counts them as free."""
-    # shortcut: counts a volume a rental still mounts, and a job cache over its limit; measure both if that warning is too weak
     try:
-        volumes = _run("docker system df -v --format '{{range .Volumes}}{{println .Name .Size}}{{end}}'",
-                       check=False, timeout=120)[0]
-    except RuntimeError:   # not done in time
+        containers = _run("docker ps -a --no-trunc --format '{{.Names}} {{.Mounts}}'", timeout=_QUICK_CHECK_SECS)[0]
+        volumes = _run("docker system df -v --format '{{range .Volumes}}{{println .Name .Size}}{{end}}'", timeout=120)[0]
+    except Exception:   # not known: no cache
         return 0
-    sizes = re.findall(r"^(?:engy|job|dphn)_cache_\S* ([\d.]+)([kMGTP]?)B$", volumes, re.MULTILINE)
-    return sum(int(float(size) * 1000 ** " kMGTP".index(unit or " ")) for size, unit in sizes)
+    # as liumd's machine_specs.rs counts it: not what another container mounts, a job's cache up to the size in its name
+    in_use = set()
+    for names, _, mounts in (line.partition(" ") for line in containers.splitlines()):
+        if not all(name.startswith("filler_") for name in names.split(",")):
+            in_use.update(mounts.split(","))
+    total = 0
+    for name, limit_gb, size, unit in re.findall(
+            r"^((?:engy|dphn)_cache_\S*|job_cache_(\d+)gb_[0-9a-f]{12}) ([\d.]+)([kMGTP]?)B$", volumes, re.MULTILINE):
+        if name not in in_use:
+            size = int(float(size) * 1000 ** " kMGTP".index(unit or " "))
+            total += min(size, int(limit_gb) * 1000 ** 3) if limit_gb else size
+    return total
 
 
 def _check_free_disk(executor_dir: Path, pulled: bool = False):
