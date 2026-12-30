@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -222,8 +223,12 @@ SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker
 ])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
         monkeypatch, tmp_path, store, images_gib, docker_gib, cached, socket, stops, names_docker):
+    lookups = []
+
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
     def run(cmd, **k):
+        if ".Containerd.Address" in cmd or ".Driver}" in cmd:
+            lookups.append(cmd)
         if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
             assert f"--address {socket} " in cmd
             if "type==io.containerd.content.v1,id==content" in cmd:
@@ -263,6 +268,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
     else:
         mine._check_free_disk(tmp_path)
+    assert len(lookups) == (0 if store == "overlay2" else 2)
 
 
 @pytest.mark.parametrize("source, unused_gib, offered", [
@@ -351,20 +357,33 @@ def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(mon
     ("0x2901", "0x040300", None, "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # an audio function
     ("0x2901", "0x030200", "vfio-pci", "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),
 ])
-def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(
+def test_driver_advice_checks_the_apt_candidate_for_host_gpus(
         monkeypatch, tmp_path, pci_id, pci_class, module, closed, opened, told):
     card = tmp_path / "pci" / "0000:01:00.0"
     card.mkdir(parents=True)
     (card / "vendor").write_text("0x10de\n")
     (card / "device").write_text(f"{pci_id}\n")
     (card / "class").write_text(f"{pci_class}\n")
+    selector = "nvidia_driver_package() { echo nvidia-driver-580-server; }\n"
     if module:
         (card / "driver").symlink_to(tmp_path / "drivers" / module)
+        p100 = card.parent / "0000:02:00.0"
+        p100.mkdir()
+        (p100 / "vendor").write_text("0x10de\n")
+        (p100 / "device").write_text("0x15f8\n")
+        (p100 / "class").write_text("0x030200\n")
+        lspci = tmp_path / "lspci"
+        lspci.write_text('#!/bin/sh\n[ "$1" = -D ] && domain=0000:\n'
+                         'echo "${domain}01:00.0 NVIDIA B200"\necho "${domain}02:00.0 NVIDIA Tesla P100"\n')
+        lspci.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+        selector = ("nvidia_driver_package() { case $(lspci) in *B200*) echo nvidia-driver-580-server-open ;; "
+                    "*P100*) echo nvidia-driver-580-server ;; esac; }\n")
     script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
     script.parent.mkdir(parents=True)
     # as in lium-io: the package first, then what apt has of it; without lspci the script picks the closed one
     script.write_text(
-        "nvidia_driver_package() { echo nvidia-driver-580-server; }\n"
+        f"{selector}"
         "check_nvidia_driver() {\n  local pkg version; pkg=$(nvidia_driver_package)\n"
         f"  case $pkg in *-open) version={opened} ;; *) version={closed} ;; esac\n"
         "  echo '  FIX  no driver'\n"
@@ -372,7 +391,7 @@ def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(
         "  else echo \"         Install it from your vendor (apt's $pkg is $version here)\"; fi\n}\n"
     )
     monkeypatch.setattr(mine, "_PCI_DEVICES", card.parent)
-    monkeypatch.setattr(mine, "_exists", lambda cmd: False)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: bool(module) and cmd == "lspci")
     with pytest.raises(Exception) as err:
         mine._check_gpu_driver(tmp_path)
     assert told in str(err.value)
@@ -492,15 +511,19 @@ def _docker_group_host(monkeypatch, members):
     return execs
 
 
-def test_a_session_without_the_new_docker_group_reruns_the_same_command_under_it(monkeypatch):
+@pytest.mark.parametrize("closed_service", [None, "203.0.113.7:8080"])
+def test_a_session_without_the_new_docker_group_reruns_the_same_command_under_it(monkeypatch, closed_service):
     # the installer just added the user to the group; `sg docker` gives it to the re-run, no re-login by hand
     execs = _docker_group_host(monkeypatch, ["provider"])
     monkeypatch.setattr("sys.argv", ["/home/provider/.local/bin/lium", "mine", "--register", "tok en"])
-    with pytest.raises(SystemExit):
+    context = mine.click.Context(mine.mine_command) if closed_service else nullcontext()
+    with context as ctx, pytest.raises(SystemExit):
+        if ctx:
+            ctx.meta["mine_closed_service"] = closed_service
         mine._check_prereqs(Path("/tmp/compute"))
     (file, args, env), = execs
     assert args == ["sg", "docker", "-c", "/home/provider/.local/bin/lium mine --register 'tok en'"]
-    assert env["LIUM_MINE_DOCKER_GROUP_RERUN"] == "1"
+    assert env["LIUM_MINE_DOCKER_GROUP_RERUN"] == (closed_service or "1")
     # the binary's re-run must redo its library setup: setuid sg drops LD_LIBRARY_PATH but keeps _PYI_*
     assert env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
 
@@ -539,6 +562,8 @@ def test_a_config_file_permission_warning_does_not_stop_a_working_docker(monkeyp
 @pytest.mark.parametrize("said, told", [
     ("Failed to initialize NVML: Driver/library version mismatch", "Restart this machine"),
     ("No devices were found", r"(?s)No devices were found.*GPU passthrough.*rebuild DKMS"),
+    ("NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.",
+     r"(?s)No NVIDIA device found on the PCI bus.*GPU passthrough.*rebuild DKMS"),
 ])
 def test_the_driver_check_distinguishes_an_old_driver_from_a_missing_gpu(monkeypatch, tmp_path, said, told):
     def nvidia_smi(cmd, **kw):
@@ -546,6 +571,7 @@ def test_the_driver_check_distinguishes_an_old_driver_from_a_missing_gpu(monkeyp
 
     monkeypatch.setattr(mine, "_exists", lambda cmd: True)
     monkeypatch.setattr(mine, "_run", nvidia_smi)
+    monkeypatch.setattr(mine, "_PCI_DEVICES", tmp_path)
     monkeypatch.setattr(mine, "_setup_advice", lambda *args: "  FIX  rebuild DKMS")
     with pytest.raises(Exception, match=told):
         mine._check_gpu_driver(tmp_path)
@@ -1544,9 +1570,11 @@ def test_host_tuning_turns_on_ntp_and_holds_only_installed_packages(monkeypatch)
     assert ran[-1] == "apt-mark hold nvidia-driver-580 docker-ce containerd.io"
 
 
-def test_an_invalid_hotkey_is_not_repeated_in_the_error(tmp_path):
+def test_an_invalid_hotkey_is_not_repeated_in_the_error(monkeypatch, tmp_path):
     # providers send us this error: a pasted API key or seed phrase must not be in it
     (tmp_path / ".env.template").write_text("")
+    monkeypatch.setattr(mine.Prompt, "ask", lambda label, default: default)
+    answers = mine._gather_inputs("pasted secret", auto=False)
     with pytest.raises(Exception, match="Invalid hotkey format") as error:
-        mine._setup_executor_env(tmp_path, hotkey="pasted secret")
+        mine._setup_executor_env(tmp_path, hotkey=answers["hotkey"])
     assert "pasted secret" not in str(error.value)

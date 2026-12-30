@@ -385,7 +385,7 @@ def _stub_host(
     monkeypatch.setattr(
         mine,
         "_run",
-        lambda cmd, **k: (nvidia_smi, "") if "nvidia-smi" in cmd else ("", ""),
+        lambda cmd, **k: (nvidia_smi, "") if "nvidia-smi" in cmd else (":INPUT DROP [0:0]" if "iptables" in cmd else "", ""),
     )
     monkeypatch.setattr(mine, "_get_public_ip", lambda: "203.0.113.7")
     monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: None)   # the port check gets no answer
@@ -419,7 +419,7 @@ def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(mo
         answer = nft if "nft list ruleset" in cmd else policy
         if answer == "timeout":
             raise RuntimeError("firewall check timed out")
-        return (nft if "nft list ruleset" in cmd else f"-P INPUT {policy}\n"), ""
+        return (nft if "nft list ruleset" in cmd else f":INPUT {policy} [0:0]\n"), ""
 
     monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine, "_get_public_ip", lambda: asked.append(1) or "Unable to determine")
@@ -433,7 +433,7 @@ def test_no_early_warning_for_a_port_the_user_cannot_bind(monkeypatch) -> None:
         raise PermissionError(mine.errno.EACCES, "Permission denied")
 
     monkeypatch.setattr(mine.os, "geteuid", lambda: 1000)
-    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: ("-P INPUT ACCEPT\n", ""))
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (":INPUT ACCEPT [0:0]\n", ""))
     monkeypatch.setattr(socket.socket, "bind", deny)
     monkeypatch.setattr(reg, "port_reachable", lambda *args: pytest.fail("no listener"))
     assert mine._warn_closed_ports(None, "203.0.113.7", 443, 22, 22) is None
@@ -445,7 +445,7 @@ def test_only_a_detected_address_gets_the_cgnat_diagnosis(monkeypatch, override)
     monkeypatch.setattr(mine.console, "warning", warnings.append)
     monkeypatch.setattr(mine, "_get_public_ip", lambda: "203.0.113.7")
     monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (
-        "Time to live exceeded" if cmd.startswith("ping") else "-P INPUT ACCEPT", ""))
+        "Time to live exceeded" if cmd.startswith("ping") else ":INPUT ACCEPT [0:0]", ""))
     monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: port != 18080)
     mine._warn_closed_ports(None, override, 18080, 12200, 12200)
     assert (override or "203.0.113.7") in warnings[0] and "18080" in warnings[0]
@@ -454,7 +454,7 @@ def test_only_a_detected_address_gets_the_cgnat_diagnosis(monkeypatch, override)
 
 def test_a_name_lookup_that_hangs_does_not_stop_the_install_at_the_early_port_check(monkeypatch) -> None:
     lookup, answered = threading.Event(), []
-    monkeypatch.setattr(mine, "_run", lambda cmd, **k: ("-P INPUT ACCEPT\n", ""))
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (":INPUT ACCEPT [0:0]\n", ""))
     monkeypatch.setattr(mine, "_EARLY_PORT_CHECK_SECS", 0.2)
     monkeypatch.setattr(reg, "port_reachable", lambda *a: lookup.wait(9) or answered.append(1))
     mine._warn_closed_ports(None, "203.0.113.7", 18080, 12200, 12200)
@@ -466,7 +466,7 @@ def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_
     """Owners read "port 8080 can't be reached" only after the whole install, as the portal's refusal of the node."""
     target, _ = _stub_host(monkeypatch, tmp_path)
     plain = mine._run
-    monkeypatch.setattr(mine, "_run", lambda cmd, **k: ("-P INPUT ACCEPT\n", "") if "iptables" in cmd else plain(cmd, **k))
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (":INPUT ACCEPT [0:0]\n", "") if "iptables" in cmd else plain(cmd, **k))
     warnings: list[tuple[str, bool]] = []
     monkeypatch.setattr(mine.console, "warning", lambda text: warnings.append((text, target.exists())))
     monkeypatch.setattr(mine.time, "sleep", lambda s: None)
@@ -497,26 +497,29 @@ def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_
     assert [port for port, _ in listening[2:]] == [18080] * 3 and portal.calls[1]["method"] == "POST"
 
 
-def test_a_502_after_setup_keeps_the_early_service_port_result(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("rule", ["", "-A INPUT -p tcp -m tcp --dport 8080 -j DROP\n"])
+def test_a_502_after_setup_keeps_the_early_service_port_result(monkeypatch, tmp_path, rule) -> None:
     probe = reg.port_reachable
     target, _ = _stub_host(monkeypatch, tmp_path)
     plain = mine._run
-    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: ("-P INPUT ACCEPT", "") if "iptables" in cmd else plain(cmd, **kw))
+    tables = f"*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n*mangle\n:INPUT ACCEPT [0:0]\n{rule}COMMIT\n"
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (tables, "") if "iptables-save" in cmd else plain(cmd, **kw))
     monkeypatch.setattr(reg, "port_reachable", probe)
     slept = []
     monkeypatch.setattr(mine, "time", SimpleNamespace(monotonic=lambda: sum(slept), sleep=slept.append))
     portal = _Portal()
-    portal.on("POST", "/executors/port-check", _Resp(200, {"reachable": False}), _Resp(200, {"reachable": True}),
-              _Resp(502, {}), _Resp(200, {"reachable": True}))
-    portal.on("GET", "/executors", _Resp(200, {"data": []}), _listing())
+    early = [] if rule else [_Resp(200, {"reachable": False}), _Resp(200, {"reachable": True})]
+    portal.on("POST", "/executors/port-check", *early, _Resp(502, {}), _Resp(200, {"reachable": True}))
+    portal.on("GET", "/executors", _listing() if rule else _Resp(200, {"data": []}), _listing())
     portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
     portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
     monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
 
     result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=int(time.time()) + 3600), "--dir", str(target)])
 
-    assert result.exit_code == 0 and slept == [15], result.output
-    assert [call["json"]["port"] for call in portal.calls if call["method"] == "POST"] == [8080, 2200, 8080, 8080, 8080]
+    assert result.exit_code == 0 and slept == ([] if rule else [15]), result.output
+    ports = [call["json"]["port"] for call in portal.calls if call["method"] == "POST"]
+    assert ports == ([8080, 8080] if rule else [8080, 2200, 8080, 8080, 8080])
 
 
 @pytest.mark.parametrize("seconds_left, retry_after", [(60, None), (5, "7")])

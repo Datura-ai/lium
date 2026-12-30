@@ -226,13 +226,20 @@ def _clone_or_update_repo(target_dir: Path, branch: str):
 _PCI_DEVICES = Path("/sys/bus/pci/devices")
 
 
-def _has_blackwell_gpu() -> bool:
-    """By PCI id (NVIDIA, 0x2900 and up), so without a driver or lspci: Ubuntu's PCI name list can predate Blackwell."""
-    return any((card / "vendor").read_text().strip() == "0x10de"
-               and (card / "class").read_text().strip().startswith(("0x0300", "0x0302"))
-               and (card / "driver").resolve().name != "vfio-pci"
-               and int((card / "device").read_text(), 16) >= 0x2900
-               for card in _PCI_DEVICES.glob("*"))
+def _driver_selector() -> str:
+    """Detect Blackwell by PCI id even with old pciutils, and omit guest GPUs from the script's lspci fallback."""
+    guest_slots = []
+    for card in _PCI_DEVICES.glob("*"):
+        if ((card / "vendor").read_text().strip() == "0x10de"
+                and (card / "class").read_text().strip().startswith(("0x0300", "0x0302"))):
+            if (card / "driver").resolve().name == "vfio-pci":
+                guest_slots.append(re.escape(card.name))
+            elif int((card / "device").read_text(), 16) >= 0x2900:
+                return "nvidia_driver_package() { echo nvidia-driver-580-server-open; }; "
+    if guest_slots and _exists("lspci"):
+        slots = shlex.quote("^(" + "|".join(guest_slots) + ")[[:space:]]")
+        return f'lspci() {{ command lspci -D "$@" | grep -Ev {slots}; }}; '
+    return ""
 
 
 def _check_gpu_driver(compute_dir: Path) -> None:
@@ -263,9 +270,11 @@ def _check_gpu_driver(compute_dir: Path) -> None:
         fix += "\n         Or try `sudo apt-get update` first and run the same command again."
     if fix:
         fix = f"If a rental is running, wait until it ends.\n{fix}"
-    if "no devices were found" in problem.lower():
-        message = ("nvidia-smi: No devices were found. Check that the machine has an NVIDIA GPU. "
-                   "On a VM, check GPU passthrough first.")
+    no_devices = "no devices were found" in problem.lower()
+    if no_devices or ("couldn't communicate with the nvidia driver" in problem.lower() and not any(
+            (card / "vendor").read_text().strip() == "0x10de" for card in _PCI_DEVICES.glob("*"))):
+        message = "nvidia-smi: No devices were found." if no_devices else "No NVIDIA device found on the PCI bus."
+        message += " Check that the machine has an NVIDIA GPU. On a VM, check GPU passthrough first."
         if not fix:
             raise Exception(message)
         fix = f"{message}\nOnly try this driver repair if the operating system can see the GPU:\n{fix}"
@@ -378,8 +387,7 @@ def _setup_advice(compute_dir: Path, *names: str) -> str:
         return ""
     # Blackwell runs only the open module, and without a driver the script can't always tell the card: name the package
     # before the script asks apt for its version
-    package = "nvidia_driver_package() { echo nvidia-driver-580-server-open; }; " if _has_blackwell_gpu() else ""
-    checks = f". {shlex.quote(str(script))}; {package}" + "; ".join(f"{name} || true" for name in names)
+    checks = f". {shlex.quote(str(script))}; {_driver_selector()}" + "; ".join(f"{name} || true" for name in names)
     cmd = ["env", "SYSBOX_SETUP_LIB=1", "bash", "-c", checks]
     try:
         out, _ = _run(cmd, check=False, timeout=_QUICK_CHECK_SECS)
@@ -684,10 +692,8 @@ def _node_images_present(executor_dir: Path) -> bool:
     return True
 
 
-def _image_store_root(plugin_selector: str = "") -> str:
-    """Where the containerd that Docker uses unpacks the images and keeps the containers' files (or the root of
-    `plugin_selector`); "" when it doesn't say."""
-    driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
+def _containerd_address() -> str:
+    """The socket of Docker's containerd, or an empty string if unknown."""
     address = _run("docker info --format '{{.Containerd.Address}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
     if not address:   # Docker before 27 doesn't say: its service's command line does
         dockerd = _run('ps -o args= -p "$(cat /var/run/docker.pid)"', check=False, timeout=_QUICK_CHECK_SECS)[0]
@@ -716,6 +722,16 @@ def _image_store_root(plugin_selector: str = "") -> str:
             address = configured.get("containerd") if isinstance(configured, dict) else None
             if not isinstance(address, str) or not address.strip() or "\0" in address:
                 return ""
+    return address
+
+
+def _image_store_root(address: str, plugin_selector: str = "") -> str:
+    """Where containerd unpacks the images (or the root of `plugin_selector`); "" when it doesn't say."""
+    if not address:
+        return ""
+    driver = ""
+    if not plugin_selector:
+        driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     plugin = _run(f"{sudo}ctr --address {shlex.quote(address)} plugins ls -d "
                   + shlex.quote(plugin_selector or f"type==io.containerd.snapshotter.v1,id=={driver}"),
@@ -757,7 +773,8 @@ def _check_free_disk(executor_dir: Path):
     docker_root = _run("docker info --format '{{.DockerRootDir}}'", check=False)[0].strip() or "/var/lib/docker"
     # Docker 29's image store keeps the images and the containers' files there, whatever Docker's own directory is
     containerd_store = "io.containerd.snapshotter" in _run("docker info --format '{{json .DriverStatus}}'", check=False)[0]
-    store_root = _image_store_root() if containerd_store else docker_root
+    address = _containerd_address() if containerd_store else ""
+    store_root = _image_store_root(address) if containerd_store else docker_root
     root = store_root or docker_root
     cached = _node_images_present(executor_dir)
     needed_gib = NODE_FREE_DISK_GIB + (0 if cached else NODE_IMAGES_GIB)
@@ -778,8 +795,8 @@ def _check_free_disk(executor_dir: Path):
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
     # the downloaded layers can sit on another disk than the unpacked images
-    if containerd_store and not cached:
-        content = _image_store_root("type==io.containerd.content.v1,id==content")
+    if address and not cached:
+        content = _image_store_root(address, "type==io.containerd.content.v1,id==content")
         if content and free_on(content) < NODE_IMAGES_GIB * GIB:
             raise Exception(f"Not enough free disk on {content}: {NODE_IMAGES_GIB} GiB needed to download the images.")
     # the containers' settings and named volumes stay in Docker's own directory, wherever the images go
@@ -1021,11 +1038,13 @@ def _warn_closed_ports(http, ip_override: str | None, service_port: int, ssh_por
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     # firewall rules on this host stop this listener, but not the ports Docker publishes: a "closed" would say nothing
     try:
-        firewall = _run(f"{sudo}iptables -S INPUT", check=False, timeout=_FIREWALL_CHECK_SECS)[0].strip()
+        firewall, warnings = _run(f"{sudo}iptables-save", timeout=_FIREWALL_CHECK_SECS)
+        if "iptables-legacy" in warnings:
+            firewall += _run(f"{sudo}iptables-legacy-save", timeout=_FIREWALL_CHECK_SECS)[0]
         nft = _run(f"[ ! -e /usr/sbin/nft ] || {sudo}nft list ruleset", timeout=_FIREWALL_CHECK_SECS)[0]
     except RuntimeError:
         return
-    if firewall != "-P INPUT ACCEPT":
+    if re.search(r"^(?:-A INPUT |:INPUT (?!ACCEPT ))", firewall, re.MULTILINE):
         return
     # an input chain that only says "policy accept" stops nothing, whichever table it is in
     for table in re.findall(r"^table (?:ip|inet) [^\n]+ \{(.*?)^\}", nft, re.MULTILINE | re.DOTALL):
