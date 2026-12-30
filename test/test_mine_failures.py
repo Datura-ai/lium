@@ -257,7 +257,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         free.update({"/content": 190, "/content/blobs/sha256": 190, "/bolt/meta.db": 190, download: free_gib})
 
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
-    answers = {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}": "overlayfs\n", ".DockerRootDir": "/docker\n",
+    answers = {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}}'": "overlayfs\n", ".DockerRootDir": "/docker\n",
                ".Containerd.Address": f"{socket}\n",
                "id==content": "  root  /content" if download else "", "id==bolt": "  path  /bolt/meta.db" if download else "",
                "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S %b %f' /images/snapshots": f"{images_gib * 1024**2} 1024 {1024**3} {1024**3}\n",
@@ -271,7 +271,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
                "df --output=source": "Filesystem\n/dev/sda1\n"}
 
     def run(cmd, **k):
-        if ".Containerd.Address" in cmd or ".Driver}" in cmd:
+        if ".Containerd.Address" in cmd or ".Driver}}'" in cmd:
             lookups.append(cmd)
         if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
             assert f"--address {socket} " in cmd
