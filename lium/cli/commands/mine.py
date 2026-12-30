@@ -1045,7 +1045,8 @@ def _warn_closed_ports(http, ip_override: str | None, service_port: int, ssh_por
         firewall, warnings = _run(f"{sudo}iptables-save", timeout=_FIREWALL_CHECK_SECS)
         if "iptables-legacy" in warnings:
             firewall += _run(f"{sudo}iptables-legacy-save", timeout=_FIREWALL_CHECK_SECS)[0]
-        nft = _run(f"if command -v nft >/dev/null || [ -e /usr/sbin/nft ]; then {sudo}nft list ruleset; fi",
+        nft = _run(f"if command -v nft >/dev/null || [ -e /usr/sbin/nft ]; then {sudo}nft list ruleset; "
+                   f"else {sudo}sh -c 'if command -v nft >/dev/null; then nft list ruleset; fi'; fi",
                    timeout=_FIREWALL_CHECK_SECS)[0]
     except RuntimeError:
         return

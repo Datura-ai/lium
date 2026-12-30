@@ -428,12 +428,13 @@ def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(mo
     assert len(asked) == lookups
 
 
+@pytest.mark.parametrize("uid", [0, 1000])
 @pytest.mark.parametrize("rules, lookups", [
     (_INPUT_CHAIN.format("inet filter", "input", "filter", "accept", "\t\ttcp dport 8080 drop\n"), 0),
     (None, 0),
     ("", 1),
 ])
-def test_early_check_reads_nft_on_path_or_skips_an_unreadable_ruleset(monkeypatch, tmp_path, rules, lookups) -> None:
+def test_early_check_reads_nft_on_path_or_skips_an_unreadable_ruleset(monkeypatch, tmp_path, uid, rules, lookups) -> None:
     asked = []
     sbin = tmp_path / "usr/local/sbin"
     sbin.mkdir(parents=True)
@@ -442,8 +443,16 @@ def test_early_check_reads_nft_on_path_or_skips_an_unreadable_ruleset(monkeypatc
         tool = sbin / name
         tool.write_text(f"#!/bin/sh\n{body}\n")
         tool.chmod(0o755)
-    monkeypatch.setenv("PATH", str(sbin), prepend=":")
-    monkeypatch.setattr(mine.os, "geteuid", lambda: 0)
+    if uid:
+        sudo = tmp_path / "sudo"
+        sudo.write_text('#!/bin/sh\nshift\nexport PATH="${0%/*}/usr/local/sbin:$PATH"\nexec "$@"\n')
+        sudo.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+        run = mine._run
+        monkeypatch.setattr(mine, "_run", lambda cmd, **kw: run(cmd.replace("/usr/sbin/nft", "/dev/null/nft"), **kw))
+    else:
+        monkeypatch.setenv("PATH", str(sbin), prepend=":")
+    monkeypatch.setattr(mine.os, "geteuid", lambda: uid)
     monkeypatch.setattr(mine, "_get_public_ip", lambda: asked.append(1) or "Unable to determine")
     mine._warn_closed_ports(None, None, 8080, 2200, 2200)
     assert len(asked) == lookups
