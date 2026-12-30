@@ -424,8 +424,32 @@ def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(mo
     monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine, "_get_public_ip", lambda: asked.append(1) or "Unable to determine")
     monkeypatch.setattr(reg, "port_reachable", lambda *a: pytest.fail("no address to check"))
-    mine._warn_closed_ports(None, None, {8080: 8080})
+    mine._warn_closed_ports(None, None, 8080, 2200, 2200)
     assert len(asked) == lookups
+
+
+def test_no_early_warning_for_a_port_the_user_cannot_bind(monkeypatch) -> None:
+    def deny(listener, address):
+        raise PermissionError(mine.errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(mine.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: ("-P INPUT ACCEPT\n", ""))
+    monkeypatch.setattr(socket.socket, "bind", deny)
+    monkeypatch.setattr(reg, "port_reachable", lambda *args: pytest.fail("no listener"))
+    assert mine._warn_closed_ports(None, "203.0.113.7", 443, 22, 22) is None
+
+
+@pytest.mark.parametrize("override", [None, "198.51.100.8"])
+def test_only_a_detected_address_gets_the_cgnat_diagnosis(monkeypatch, override) -> None:
+    warnings = []
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    monkeypatch.setattr(mine, "_get_public_ip", lambda: "203.0.113.7")
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (
+        "Time to live exceeded" if cmd.startswith("ping") else "-P INPUT ACCEPT", ""))
+    monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: port != 18080)
+    mine._warn_closed_ports(None, override, 18080, 12200, 12200)
+    assert (override or "203.0.113.7") in warnings[0] and "18080" in warnings[0]
+    assert ("CGNAT" in warnings[0]) == (override is None)
 
 
 def test_a_name_lookup_that_hangs_does_not_stop_the_install_at_the_early_port_check(monkeypatch) -> None:
@@ -433,7 +457,7 @@ def test_a_name_lookup_that_hangs_does_not_stop_the_install_at_the_early_port_ch
     monkeypatch.setattr(mine, "_run", lambda cmd, **k: ("-P INPUT ACCEPT\n", ""))
     monkeypatch.setattr(mine, "_EARLY_PORT_CHECK_SECS", 0.2)
     monkeypatch.setattr(reg, "port_reachable", lambda *a: lookup.wait(9) or answered.append(1))
-    mine._warn_closed_ports(None, "203.0.113.7", {18080: 18080, 12200: 12200})
+    mine._warn_closed_ports(None, "203.0.113.7", 18080, 12200, 12200)
     assert not answered   # both ports together: back before the first lookup ends
     lookup.set()
 
@@ -471,6 +495,28 @@ def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_
     assert "can't reach TCP port 18080 of this machine at 203.0.113.7" in text and "12200" not in text and not cloned
     assert listening[:2] == [(18080, True), (12200, True)]   # something answered while the portal dialled
     assert [port for port, _ in listening[2:]] == [18080] * 3 and portal.calls[1]["method"] == "POST"
+
+
+def test_a_502_after_setup_keeps_the_early_service_port_result(monkeypatch, tmp_path) -> None:
+    probe = reg.port_reachable
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    plain = mine._run
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: ("-P INPUT ACCEPT", "") if "iptables" in cmd else plain(cmd, **kw))
+    monkeypatch.setattr(reg, "port_reachable", probe)
+    slept = []
+    monkeypatch.setattr(mine, "time", SimpleNamespace(monotonic=lambda: sum(slept), sleep=slept.append))
+    portal = _Portal()
+    portal.on("POST", "/executors/port-check", _Resp(200, {"reachable": False}), _Resp(200, {"reachable": True}),
+              _Resp(502, {}), _Resp(200, {"reachable": True}))
+    portal.on("GET", "/executors", _Resp(200, {"data": []}), _listing())
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=int(time.time()) + 3600), "--dir", str(target)])
+
+    assert result.exit_code == 0 and slept == [15], result.output
+    assert [call["json"]["port"] for call in portal.calls if call["method"] == "POST"] == [8080, 2200, 8080, 8080, 8080]
 
 
 @pytest.mark.parametrize("seconds_left, retry_after", [(60, None), (5, "7")])

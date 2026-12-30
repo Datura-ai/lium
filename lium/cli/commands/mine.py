@@ -244,9 +244,11 @@ def _check_gpu_driver(compute_dir: Path) -> None:
         return   # WSL gets its driver from Windows and a native one can break dpkg: step 2's install script answers there
     try:
         if _exists("nvidia-smi"):
-            _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
-            return
-        problem = "NVIDIA GPU driver not found (nvidia-smi missing)"
+            problem, _ = _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
+            if problem.strip() != "No devices were found":
+                return
+        else:
+            problem = "NVIDIA GPU driver not found (nvidia-smi missing)"
     except RuntimeError as exc:
         if "driver/library version mismatch" in str(exc).lower():
             raise Exception(
@@ -261,6 +263,12 @@ def _check_gpu_driver(compute_dir: Path) -> None:
         fix += "\n         Or try `sudo apt-get update` first and run the same command again."
     if fix:
         fix = f"If a rental is running, wait until it ends.\n{fix}"
+    if "no devices were found" in problem.lower():
+        message = ("nvidia-smi: No devices were found. Check that the machine has an NVIDIA GPU. "
+                   "On a VM, check GPU passthrough first.")
+        if not fix:
+            raise Exception(message)
+        fix = f"{message}\nOnly try this driver repair if the operating system can see the GPU:\n{fix}"
     raise Exception(f"{fix or problem}\nAfter the reboot run the same command again.")
 
 
@@ -309,6 +317,7 @@ def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
 def _rerun_in_docker_group() -> None:
     """Re-run this same command with the docker group (`sg docker`) when the user is in it but this session started
     before the installer added them: the provider no longer runs `newgrp docker` and the command again by hand.
+    The re-run skips the early probe, so its marker carries the closed service endpoint when there was one.
     Returns only when that cannot help (not in the group, no `sg`, or already re-run once)."""
     import getpass
     import grp
@@ -322,9 +331,12 @@ def _rerun_in_docker_group() -> None:
     except (KeyError, OSError):
         return
     console.warning("Docker was just set up for this user; continuing with the docker group (no re-login needed).")
+    ctx = click.get_current_context(silent=True)
+    closed_service = ctx.meta.get("mine_closed_service") if ctx else None
     # setuid sg drops LD_LIBRARY_PATH but keeps _PYI_*: the binary must redo its library setup in the re-run
     os.execvpe("sg", ["sg", "docker", "-c", shlex.join(sys.argv)],
-               {**_subprocess_env(), "LIUM_MINE_DOCKER_GROUP_RERUN": "1", "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+               {**_subprocess_env(), "LIUM_MINE_DOCKER_GROUP_RERUN": closed_service or "1",
+                "PYINSTALLER_RESET_ENVIRONMENT": "1"})
 
 
 _QUICK_CHECK_SECS = 60        # nvidia-smi and docker info answer in seconds; a hung GPU or daemon never does
@@ -1002,9 +1014,8 @@ _EARLY_PORT_CHECK_SECS = 30   # all ports together, name lookup included
 _FIREWALL_CHECK_SECS = 5
 
 
-def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
-    """Before any download: listen on the node's ports ({port on this host: port outside}) and have the portal dial
-    them, so a missing port forward shows in the first minute, not when the node is added. The install goes on."""
+def _warn_closed_ports(http, ip_override: str | None, service_port: int, ssh_port: int, public_ssh: int) -> str | None:
+    """Have the portal dial the node's ports before any download. Return the service endpoint if confirmed closed."""
     from . import mine_register as reg
 
     sudo = "" if os.geteuid() == 0 else "sudo -n "
@@ -1022,12 +1033,12 @@ def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
             chain = re.sub(r'^[ \t]*comment "(?:[^"\\\n]|\\.)*";?[ \t]*$', "", chain, flags=re.MULTILINE)
             if "hook input" in chain and not re.fullmatch(r"\s*type \w+ hook input priority [^;]+; policy accept;\s*", chain):
                 return
-    ip = ip or _get_public_ip()
+    ip = ip_override or _get_public_ip()
     if ip == "Unable to determine":   # step 7 asks again
         return
     closed = []
     deadline = time.monotonic() + _EARLY_PORT_CHECK_SECS
-    for inside, outside in ports.items():
+    for inside, outside in ((service_port, service_port), (ssh_port, public_ssh)):
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -1047,10 +1058,13 @@ def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
     text = (f"The internet can't reach TCP port {names} of this machine at {ip}. That can keep the node from being "
             f"validated and listed.\nWhile the install runs, open {names} and the renting ports in your router or cloud firewall and "
             "forward them to this machine.")
-    if "exceeded" in _run(f"ping -c 1 -W 2 -t 1 {ip}", check=False, timeout=_QUICK_CHECK_SECS)[0].lower():
+    if not ip_override and "exceeded" in _run(
+            f"ping -c 1 -W 2 -t 1 {ip}", check=False, timeout=_QUICK_CHECK_SECS)[0].lower():
         text += (f"\nOn a home line: your router does not hold the address {ip} (CGNAT or a second router), so a rule "
                  "there can't open a port. Ask your internet provider for a public IPv4 address.")
     console.warning(text)
+    if service_port in closed:
+        return f"{ip}:{service_port}"
 
 
 def _compose_project_running(executor_dir: Path) -> bool:
@@ -1888,10 +1902,11 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
 
     try:
         _settle_sudo()
-        if token and not os.environ.get("LIUM_MINE_DOCKER_GROUP_RERUN"):
-            _warn_closed_ports(reg.build_http(portal_url, token.token), ip,
-                               {int(answers["external_port"]): int(answers["external_port"]),
-                                int(answers["ssh_port"]): int(public_ssh)})
+        closed_service = os.environ.get("LIUM_MINE_DOCKER_GROUP_RERUN")
+        if token and not closed_service:
+            closed_service = _warn_closed_ports(reg.build_http(portal_url, token.token), ip,
+                                                int(answers["external_port"]), int(answers["ssh_port"]), int(public_ssh))
+            ctx.meta["mine_closed_service"] = closed_service
         with timed_step_status(1, TOTAL_STEPS, "Ensuring repository"):
             _clone_or_update_repo(target_dir, branch)
 
@@ -2002,6 +2017,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
             wait_minutes=wait_minutes,
             total_steps=TOTAL_STEPS,
             ip_override=ip,
+            closed_service=closed_service,
         ))
 
     # Get executor details for summary
@@ -2080,6 +2096,7 @@ def _register_and_wait(
     wait_minutes: int,
     total_steps: int,
     ip_override: str | None = None,
+    closed_service: str | None = None,
 ) -> int:
     """Steps 7–8 of `lium mine --register`: add the node to the account, then watch its status. Returns the exit code."""
     from rich.markup import escape
@@ -2102,7 +2119,8 @@ def _register_and_wait(
             if left is not None and left > 0:
                 wait_s = min(wait_s, left - 4)
             deadline = time.monotonic() + wait_s
-            checked_address = closed = False
+            checked_address = False
+            closed = closed_service == f"{ip}:{port}"
             while time.monotonic() < deadline:
                 retry_delays = []
                 try:

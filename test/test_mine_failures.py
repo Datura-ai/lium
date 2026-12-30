@@ -538,14 +538,15 @@ def test_a_config_file_permission_warning_does_not_stop_a_working_docker(monkeyp
 
 @pytest.mark.parametrize("said, told", [
     ("Failed to initialize NVML: Driver/library version mismatch", "Restart this machine"),
-    ("No devices were found", "No devices were found"),
+    ("No devices were found", r"(?s)No devices were found.*GPU passthrough.*rebuild DKMS"),
 ])
-def test_the_driver_check_asks_for_a_restart_when_the_old_driver_is_still_loaded(monkeypatch, tmp_path, said, told):
+def test_the_driver_check_distinguishes_an_old_driver_from_a_missing_gpu(monkeypatch, tmp_path, said, told):
     def nvidia_smi(cmd, **kw):
         raise RuntimeError(f"Command failed (18): {cmd}\n--- stdout ---\n{said}\n")
 
     monkeypatch.setattr(mine, "_exists", lambda cmd: True)
     monkeypatch.setattr(mine, "_run", nvidia_smi)
+    monkeypatch.setattr(mine, "_setup_advice", lambda *args: "  FIX  rebuild DKMS")
     with pytest.raises(Exception, match=told):
         mine._check_gpu_driver(tmp_path)
 
