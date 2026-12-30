@@ -751,23 +751,32 @@ def test_mine_register_never_formats_a_disk_for_the_storage_limit(
     assert "gpu-splitting setup --device" in " ".join(result.output.split())   # wrapped at 80 columns
 
 
-def test_mine_register_adds_no_node_whose_disk_the_downloads_filled(monkeypatch, tmp_path):
+@pytest.mark.parametrize("rentals", [[], ["pod_1"]])
+def test_mine_register_rechecks_the_disk_after_the_pull_only_with_local_validation(monkeypatch, tmp_path, rentals):
     target, _ = _stub_host(monkeypatch, tmp_path)
     portal, steps = _Portal(), []
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors", _listing())
+    pull = SimpleNamespace(poll=lambda: None, wait=lambda: steps.append("images") or 0)
 
     def check(executor_dir, pulled=False):
-        steps.append(f"disk, pulled={pulled}")
-        if pulled:
-            raise Exception("Not enough free disk: 45.0 GiB free on /content")
+        free = 49.6 if "images" in steps else 50.5
+        steps.append((pulled, free))
+        if free < 50:
+            raise Exception(f"Not enough free disk: {free} GiB free on /content")
 
-    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+    monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
+    monkeypatch.setattr(mine, "_start_preflight_pull", lambda: pull)
     monkeypatch.setattr(mine, "_check_free_disk", check)
-    monkeypatch.setattr(mine, "_finish_preflight_pull", lambda pull: steps.append("images"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
     monkeypatch.setattr(mine, "_blocked_downloads", lambda: "")
     result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "0"])
-    assert result.exit_code == 1 and "45.0 GiB free on /content" in result.output
-    assert steps == ["disk, pulled=False", "images", "disk, pulled=True"]
-    assert not portal.calls
+    if rentals:
+        assert result.exit_code == 0 and portal.calls[0]["method"] == "POST"
+        assert steps == [(False, 50.5), (True, 50.5)]
+    else:
+        assert result.exit_code == 1 and "49.6 GiB free on /content" in result.output
+        assert steps == [(False, 50.5), "images", (True, 49.6)] and not portal.calls
 
 
 def test_mine_register_continues_when_setup_advice_times_out(monkeypatch, tmp_path):

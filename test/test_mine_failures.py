@@ -210,7 +210,7 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
 SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker/containerd/containerd.sock"
 
 
-@pytest.mark.parametrize("store, images_gib, docker_gib, plugin_gib, cached, socket, stops, running", [
+_IMAGE_DISKS = [
     ("io.containerd.snapshotter.v1", 46, 190, 50, False, SERVICE_SOCKET, True, False),   # the images fill the system disk, the big disk stays empty
     ("io.containerd.snapshotter.v1", 46, 105, 50, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
     ("io.containerd.snapshotter.v1", 190, 50, 50, False, SERVICE_SOCKET, False, False),  # 50 GiB at the plugin's root, 190 on its snapshots disk
@@ -226,50 +226,63 @@ SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker
     ("overlay2", 46, 190, None, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
     ("overlay2", 46, 135, None, False, SERVICE_SOCKET, False, False),                      # images to pull: 130 GiB are enough
     ("overlay2", 46, 105, None, True, SERVICE_SOCKET, False, False),                       # images there: 100 GiB are enough
-])
+]
+_DOWNLOAD_DISKS = [
+    ("/content", 46, False, True),
+    ("/content/blobs/sha256", 46, False, True),
+    ("/bolt/meta.db", 46, False, True),
+    ("/content", 55, False, False),   # room now, but 30 GiB of images are still to come: a warning
+    ("/content", 45, True, True),     # and that is what they left
+    ("/content", 55, True, False),
+]
+
+
+@pytest.mark.parametrize("store, images_gib, docker_gib, plugin_gib, cached, socket, stops, running, download, free_gib, pulled",
+    [(*case, None, 190, False) for case in _IMAGE_DISKS] +
+    [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, stops, True, path, free, pulled)
+     for path, free, pulled, stops in _DOWNLOAD_DISKS])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
-        monkeypatch, tmp_path, store, images_gib, docker_gib, plugin_gib, cached, socket, stops, running):
+        monkeypatch, tmp_path, store, images_gib, docker_gib, plugin_gib, cached, socket, stops, running, download, free_gib, pulled):
     lookups, warnings = [], []
     monkeypatch.setattr(mine.console, "warning", warnings.append)
+    stat = f"1 /docker\n{1 if plugin_gib is None else 2} /images\n"
+    free = {"/images": docker_gib if plugin_gib is None else plugin_gib, "/images/snapshots": images_gib, "/docker": docker_gib}
+    if download:   # /content/ingest is not there yet, and the running node's cache frees nothing on these disks
+        stat += "3 /content\n4 /content/blobs/sha256\n5 /bolt/meta.db\n"
+        free.update({"/content": 190, "/content/blobs/sha256": 190, "/bolt/meta.db": 190, download: free_gib})
 
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
+    answers = {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}": "overlayfs\n", ".DockerRootDir": "/docker\n",
+               ".Containerd.Address": f"{socket}\n", "--status running executor": "executor-id" if running else "",
+               "id==content": "  root  /content" if download else "", "id==bolt": "  path  /bolt/meta.db" if download else "",
+               "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S' /images/snapshots": f"{images_gib * 1024**2} 1024\n",
+               "df --output=source": "Filesystem\n/dev/sda1\n"}
+
     def run(cmd, **k):
-        if "--status running executor" in cmd:
-            return ("executor-id" if running else ""), ""
         if ".Containerd.Address" in cmd or ".Driver}" in cmd:
             lookups.append(cmd)
         if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
             assert f"--address {socket} " in cmd
-            if "id==overlayfs" not in cmd:   # the downloads: the next test
-                return "", ""
-            assert "type==io.containerd.snapshotter.v1,id==overlayfs" in cmd
-            return "Type:  io.containerd.snapshotter.v1\nExports:\n               root      /images\nCapabilities: rebase\n", ""
-        if "stat -f" in cmd and cmd.endswith(" /images/snapshots"):
-            return f"{images_gib * 1024**2} 1024\n", ""
-        if "df --output=source" in cmd:
-            return "Filesystem\n/dev/sda1\n", ""
-        for field, value in {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}": "overlayfs\n",
-                             "stat -Lc '%d %n' -- /docker /images": f"1 /docker\n{1 if plugin_gib is None else 2} /images\n",
-                             ".Containerd.Address": f"{socket}\n", ".DockerRootDir": "/docker\n"}.items():
-            if field in cmd:
-                return value, ""
-        raise AssertionError(cmd)
+            if "id==overlayfs" in cmd:
+                assert "type==io.containerd.snapshotter.v1,id==overlayfs" in cmd
+                return "Type:  io.containerd.snapshotter.v1\nExports:\n               root      /images\nCapabilities: rebase\n", ""
+        return next(value for part, value in answers.items() if part in cmd), ""
 
     def disk_usage(path):
         if path == "/images/snapshots" and socket == OWN_SOCKET:
             raise PermissionError(path)
-        free_gib = {"/images": docker_gib if plugin_gib is None else plugin_gib, "/images/snapshots": images_gib, "/docker": docker_gib}
-        return SimpleNamespace(free=free_gib[path] * 1024**3)
+        return SimpleNamespace(free=free[path] * 1024**3)
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
     monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine.shutil, "disk_usage", disk_usage)
     if stops:
-        needed_gib = 100 if cached else 130
+        needed_gib = 100 if cached or pulled else 130
         with pytest.raises(Exception, match="Not enough free disk") as err:
-            mine._check_free_disk(tmp_path)
-        assert not warnings
-        if images_gib < needed_gib:
+            mine._check_free_disk(tmp_path, pulled=pulled)
+        if download:
+            assert f"{free_gib}.0 GiB free on {download}, where Docker's image store keeps the downloads, 50 GiB needed" in str(err.value)
+        elif images_gib < needed_gib:
             assert f"46.0 GiB free on /images/snapshots, {needed_gib} GiB needed" in str(err.value)
             assert f"Free space on /images/snapshots until it has at least {needed_gib} GiB available" in str(err.value)
             assert "160 GB" not in str(err.value)
@@ -280,38 +293,13 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
             assert f"{docker_gib}.0 GiB free on /docker, Docker's own directory, {1 if running else 50} GiB needed" in str(err.value)
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
     else:
-        mine._check_free_disk(tmp_path)
-        assert any("50 GiB free on /docker," in text for text in warnings) == (docker_gib < 50)
-    assert len(lookups) == (0 if store == "overlay2" else 2)
-
-
-@pytest.mark.parametrize("path, free_gib, pulled, stops", [
-    ("/content", 46, False, True),
-    ("/content/blobs/sha256", 46, False, True),
-    ("/bolt/meta.db", 46, False, True),
-    ("/content", 55, False, False),   # room now, but 30 GiB of images are still to come: a warning
-    ("/content", 45, True, True),     # and that is what they left
-    ("/content", 55, True, False),
-])
-def test_the_disk_check_reads_every_disk_a_download_fills(monkeypatch, tmp_path, path, free_gib, pulled, stops):
-    warnings = []
-    # /content/ingest is not there yet, and the running node's cache frees nothing on these disks
-    stat = "1 /docker\n2 /images\n3 /content\n4 /content/blobs/sha256\n5 /bolt/meta.db\n"
-    answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".Driver}": "overlayfs", ".DockerRootDir": "/docker",
-               ".Containerd.Address": SERVICE_SOCKET, "id==overlayfs": "  root  /images", "id==content": "  root  /content",
-               "id==bolt": "  path  /bolt/meta.db", "stat -Lc": stat, "--status running": "executor-id"}
-    free = {"/docker": 190, "/images": 190, "/images/snapshots": 190, "/content": 190, "/content/blobs/sha256": 190,
-            "/bolt/meta.db": 190, path: free_gib}
-    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
-    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next(v for part, v in answers.items() if part in cmd), ""))
-    monkeypatch.setattr(mine.shutil, "disk_usage", lambda p: SimpleNamespace(free=free[p] * 1024**3))
-    monkeypatch.setattr(mine.console, "warning", warnings.append)
-    if stops:
-        with pytest.raises(Exception, match=f"{free_gib}.0 GiB free on {path}, .* 50 GiB needed"):
-            mine._check_free_disk(tmp_path, pulled=pulled)
-    else:
         mine._check_free_disk(tmp_path, pulled=pulled)
-        assert [f"downloaded to {path} too" in text for text in warnings] == ([] if pulled else [True])
+    if download:
+        warns = not pulled and download.startswith("/content")
+        assert [f"downloaded to {download} too" in text for text in warnings] == ([True] if warns else [])
+    else:
+        assert ["50 GiB free on /docker," in text for text in warnings] == ([True] if not stops and docker_gib < 50 else [])
+    assert len(lookups) == (0 if store == "overlay2" else 2)
 
 
 @pytest.mark.parametrize("source, unused_gib, offered", [
