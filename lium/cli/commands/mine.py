@@ -1011,15 +1011,16 @@ def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
     # firewall rules on this host stop this listener, but not the ports Docker publishes: a "closed" would say nothing
     try:
         firewall = _run(f"{sudo}iptables -S INPUT", check=False, timeout=_FIREWALL_CHECK_SECS)[0].strip()
-        nft = _run(f"[ ! -e /usr/sbin/nft ] || {sudo}nft list chains", timeout=_FIREWALL_CHECK_SECS)[0]
+        nft = _run(f"[ ! -e /usr/sbin/nft ] || {sudo}nft list ruleset", timeout=_FIREWALL_CHECK_SECS)[0]
     except RuntimeError:
         return
     if firewall != "-P INPUT ACCEPT":
         return
-    # chain INPUT of table "ip filter" is iptables' own, read above; no other table's chain was read
-    for table, chains in re.findall(r"^table ((?:ip|inet) \S+) \{(.*?)^\}", nft, re.MULTILINE | re.DOTALL):
-        if "hook input" in (re.sub(r"chain INPUT \{.*?\}", "", chains, flags=re.DOTALL) if table == "ip filter" else chains):
-            return
+    # an input chain that only says "policy accept" stops nothing, whichever table it is in
+    for table in re.findall(r"^table (?:ip|inet) \S+ \{(.*?)^\}", nft, re.MULTILINE | re.DOTALL):
+        for chain in re.findall(r"^\tchain \S+ \{(.*?)^\t\}", table, re.MULTILINE | re.DOTALL):
+            if "hook input" in chain and not re.fullmatch(r"\s*type \w+ hook input priority [^;]+; policy accept;\s*", chain):
+                return
     ip = ip or _get_public_ip()
     if ip == "Unable to determine":   # step 7 asks again
         return

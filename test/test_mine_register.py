@@ -393,7 +393,8 @@ def _stub_host(
     return target, executor_dir
 
 
-_INPUT_CHAIN = "table {} {{\n\tchain {} {{\n\t\ttype filter hook input priority filter; policy accept;\n\t}}\n}}\n"
+_INPUT_CHAIN = "table {} {{\n\tchain {} {{\n\t\ttype {} hook input priority 0; policy {};\n{}\t}}\n}}\n"
+_RULE = "\t\ttcp dport { 22, 80 } drop\n"
 
 
 @pytest.mark.parametrize("policy, nft, lookups", [
@@ -401,18 +402,22 @@ _INPUT_CHAIN = "table {} {{\n\tchain {} {{\n\t\ttype filter hook input priority 
     ("ACCEPT", "", 1),
     ("timeout", "", 0),
     ("ACCEPT", "timeout", 0),
-    ("ACCEPT", _INPUT_CHAIN.format("inet filter", "input"), 0),
-    ("ACCEPT", _INPUT_CHAIN.format("ip hostfw", "INPUT"), 0),   # iptables -S does not read this table
-    ("ACCEPT", _INPUT_CHAIN.format("ip filter", "INPUT") + _INPUT_CHAIN.format("ip6 filter", "INPUT"), 1),   # iptables' own
+    ("ACCEPT", _INPUT_CHAIN.format("inet filter", "input", "filter", "accept", _RULE), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("inet filter", "input", "filter", "drop", ""), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("ip hostfw", "INPUT", "filter", "accept", _RULE), 0),   # iptables -S does not read this table
+    ("ACCEPT", _INPUT_CHAIN.format("ip nat", "INPUT", "nat", "accept", _RULE), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("ip filter", "INPUT", "filter", "accept", "")
+     + _INPUT_CHAIN.format("ip nat", "INPUT", "nat", "accept", "")   # empty: stops nothing
+     + _INPUT_CHAIN.format("ip6 filter", "INPUT", "filter", "drop", _RULE), 1),
 ])
 def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(monkeypatch, policy, nft, lookups) -> None:
     asked = []
 
     def run(cmd, **k):
-        answer = nft if "nft list chains" in cmd else policy
+        answer = nft if "nft list ruleset" in cmd else policy
         if answer == "timeout":
             raise RuntimeError("firewall check timed out")
-        return (nft if "nft list chains" in cmd else f"-P INPUT {policy}\n"), ""
+        return (nft if "nft list ruleset" in cmd else f"-P INPUT {policy}\n"), ""
 
     monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine, "_get_public_ip", lambda: asked.append(1) or "Unable to determine")
