@@ -2969,6 +2969,48 @@ class Lium:
         self._release_ssh(pod)
         return result
 
+    def move_targets(self, pod: PodInfo) -> Dict[str, Any]:
+        """Where :meth:`move` can put a pod.
+
+        Returns:
+            ``targets``: up to 10 of the cheapest free machines with the pod's GPUs (``executor_id``, ``machine_name``,
+            ``gpu_count``, ``price_per_gpu``, ``hourly_price``, ...), and ``backup_completed_at``: when the backup a move
+            restores was made (UTC), None without a backup.
+        """
+        return self._request("GET", f"/pods/{pod.id}/move-targets").json()
+
+    def move(
+        self,
+        pod: PodInfo,
+        executor_id: str,
+        *,
+        expected_price_per_gpu_hour: Optional[float] = None,
+        allow_empty: bool = False,
+    ) -> Dict[str, Any]:
+        """Rent another machine for a pod whose machine is down, restore its latest backup there and delete the old pod.
+        The API refuses it (409) while the pod's machine is up, unless its reboot failed or it was stopped for low balance.
+
+        A repeat for the same pod answers with the same new pod, so a call that got no answer can be sent again.
+
+        Args:
+            pod: Pod to move.
+            executor_id: A machine from :meth:`move_targets`.
+            expected_price_per_gpu_hour: The API refuses the move when the machine now costs more.
+            allow_empty: Move a pod that has no backup; its files are lost.
+
+        Returns:
+            The new pod's row from the API (``id``, ``pod_name``, ``status``, ...).
+        """
+        payload = {
+            "executor_id": executor_id,
+            "expected_price_per_gpu_hour": expected_price_per_gpu_hour,
+            "allow_empty": allow_empty,
+        }
+        # the rent and the old pod's delete can take longer than the default 30 s
+        result = self._request("POST", f"/pods/{pod.id}/move", json=payload, timeout=120).json()
+        self._release_ssh(pod)
+        return result
+
     def reset_gpu(
         self,
         pod: PodInfo,
