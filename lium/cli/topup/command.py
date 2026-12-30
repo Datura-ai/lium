@@ -293,9 +293,9 @@ def link_command(amount: float, wait: float | None, json_output: bool):
     For an agent with no card of its own: it hands the printed `url` (Stripe Checkout) to
     a person, who enters a card there — and passes the bank's 3-D Secure check if it asks.
     The balance is credited by Stripe's webhook seconds after the payment. The card is
-    not saved for `lium topup card`. The key must hold the `billing` scope:
-    LIUM_BILLING_API_KEY, else `[api] billing_api_key` (written by
-    `lium signup --billing-key`), else the usual key.
+    not saved for `lium topup card`. A default key is enough (`rent`, `manage` or `billing`
+    scope); a billing key goes first when one is set: LIUM_BILLING_API_KEY, else
+    `[api] billing_api_key` (written by `lium signup --billing-key`).
 
     With `--wait SECONDS` the command waits for the credit: the link is printed first (on
     stderr under --json, as one JSON line with `"event": "handoff"`), and the final document
