@@ -93,13 +93,17 @@ def test_pack_leaves_out_credential_files_by_default_unless_re_included(tmp_path
     defaults = [".env", f"{nested}/.env.local", ".git/HEAD", f"{nested}/.ssh/config", ".aws/credentials", "tls.pem",
                 ".lium/config.ini", f"{nested}/.lium/provider-portal-token.json",
                 f"{nested}/tls.key", "id_ed25519", f"{nested}/id_rsa", ".netrc", f"{nested}/.npmrc",
+                ".kube/config", f"{nested}/.docker/config.json", ".azure/accessTokens.json", ".config/gh/hosts.yml",
+                f"{nested}/.config/gcloud/credentials.db", ".git-credentials", f"{nested}/.pypirc", ".cache/huggingface/token",
+                ".cache/huggingface/stored_tokens",
                 f"{nested}/.env.example.bak", ".env.example\n", f"{nested}/.env.template\n"]
     kept = [".env.example", f"{nested}/.env.example", f"{nested}/main.py", "id_map.json", f"{nested}/id_map.json",
             "assets/sample\n01.txt", "assets/run\n02/manifest.json"]
     _tree(tmp_path, {**{name: "x" for name in defaults + kept + ["assets/sample02.txt"]},
                      ".dockerignore": "assets/**\nassets/**/manifest.json\n"})
 
-    assert _names(build_context.pack(tmp_path)) == sorted(kept + [".dockerignore", nested, "assets", "assets/run\n02"])
+    assert _names(build_context.pack(tmp_path)) == sorted(
+        kept + [".dockerignore", nested, "assets", "assets/run\n02", ".config", ".cache", ".cache/huggingface", f"{nested}/.docker", f"{nested}/.config"])
     (tmp_path / ".dockerignore").write_text("assets/**\n!tls.pem\n")
     assert "tls.pem" in _names(build_context.pack(tmp_path))
 
