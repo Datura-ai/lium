@@ -33,6 +33,16 @@ def test_the_file_says_what_an_approved_key_may_do_and_leaves_provider_commands_
     assert node.commands["notify-added"].short_help == "Mail the renter that this node fits their request."
 
 
+def test_topup_scopes_in_guide_and_signup_help():
+    text = runpy.run_path(str(ROOT / "scripts" / "build_llms_full.py"))["build"]()
+    guide = text.split("## Balance and top-up\n")[1].split("\n## ")[0]
+    signup = text.split("### lium signup\n")[1].split("\n### ")[0]
+    signup = " ".join(signup.replace("`", "").split())
+    assert "a default personal API key works" in guide
+    assert "already works with lium topup link and lium topup create" in signup
+    assert "fund --gamma needs billing on the login key" in signup
+
+
 def test_reboot_explains_which_files_survive_in_the_guide_help_and_sdk():
     text = runpy.run_path(str(ROOT / "scripts" / "build_llms_full.py"))["build"]()
     guide = text.split("## Lifetime and restart\n")[1].split("\n## ")[0]

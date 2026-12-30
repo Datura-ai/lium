@@ -67,7 +67,7 @@ To rent, the balance must cover 15 minutes of the node's price plus 15 minutes o
 lium balance --json                                                # {"balance": ..., "balance_usd": ...}
 lium topup currencies --json                                       # stablecoins and networks
 lium topup create -a 10 -c USDC -n base --json                     # any API key: send exactly crypto_amount to deposit_address
-lium topup link -a 10 --wait 900 --json                            # card page for a person; a default API key is enough
+lium topup link -a 10 --wait 900 --json                            # card page: a default personal API key works; team keys do not (ask the billing owner)
 lium topup card -a 10 --yes --wait 60 --json                        # charges a card saved on the account; needs the billing scope
 lium topup wait --above 0 --timeout 900 --json                     # wait for a payment that is on its way
 lium fund -w default -a 1.5 -y                                     # from a TAO wallet; -a is TAO (USD with --alpha or --gamma)
@@ -75,7 +75,7 @@ lium fund -w default -a 1.5 -y                                     # from a TAO 
 
 - Give the payment details to the user. Charge their saved card only when they asked for it.
 - A card payment costs 3% more than the credit it adds. A person saves a card with **Add card** on https://lium.io/billing; paying through a `topup link` page does not save it. The bank may still ask for a confirmation: the answer then holds a `next_action_url` for the cardholder.
-- `topup card` needs the `billing` scope, from `lium signup --billing-key` or `LIUM_BILLING_API_KEY`. An ordinary key gets `missing_scope`.
+- `topup card` and `transfer` need the `billing` scope. An ordinary key gets `missing_scope`. Outside a workspace, use `lium signup --billing-key` or `LIUM_BILLING_API_KEY`. `fund --gamma` needs `billing` on the login key itself.
 - `--wait` prints the invoice or link on stderr first. When time runs out it exits 3 with `credit_not_seen`: resume with `topup wait`, do not pay again.
 - To cap an agent, set a budget on its key at https://lium.io/api-keys (a key from `lium init` too). A new approval makes a new key: set the budget again. At the budget its pods are deleted and rents fail with `API_KEY_BUDGET_EXCEEDED`.
 

@@ -294,8 +294,16 @@ def link_command(amount: float, wait: float | None, json_output: bool):
     a person, who enters a card there — and passes the bank's 3-D Secure check if it asks.
     The balance is credited by Stripe's webhook seconds after the payment. The card is
     not saved for `lium topup card`. A default key is enough (`rent`, `manage` or `billing`
-    scope); a billing key goes first when one is set: LIUM_BILLING_API_KEY, else
-    `[api] billing_api_key` (written by `lium signup --billing-key`).
+    scope) for a personal account. A team workspace key cannot open the page; ask the
+    team's billing owner to top up.
+
+    With a workspace selected, the CLI ignores both billing key settings. `-w` or
+    LIUM_WORKSPACE uses the workspace's own key. An exported login key overrides a
+    workspace saved by `lium workspaces use`.
+
+    Without a workspace, LIUM_BILLING_API_KEY takes precedence. If unset, the CLI uses
+    `[api] billing_api_key` only if it was issued with the saved login key and neither
+    LIUM_API_KEY nor LIUM_API_API_KEY is set. Otherwise it uses the login key.
 
     With `--wait SECONDS` the command waits for the credit: the link is printed first (on
     stderr under --json, as one JSON line with `"event": "handoff"`), and the final document

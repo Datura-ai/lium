@@ -243,6 +243,18 @@ def test_link_prints_the_page_the_baseline_and_the_handoff(fake_lium):
     assert "credited" not in out
 
 
+def test_link_help_explains_workspace_and_exported_key_precedence():
+    result = CliRunner().invoke(cli, ["topup", "link", "--help"])
+
+    assert result.exit_code == 0, result.output
+    words = " ".join(result.output.split())
+    assert "A team workspace key cannot open the page" in words
+    assert "With a workspace selected, the CLI ignores both billing key settings" in words
+    assert "Without a workspace, LIUM_BILLING_API_KEY takes precedence" in words
+    assert "only if it was issued with the saved login key" in words
+    assert "neither LIUM_API_KEY nor LIUM_API_API_KEY is set" in words
+
+
 def test_link_uses_the_billing_key_from_the_environment(fake_lium, monkeypatch):
     monkeypatch.setenv("LIUM_BILLING_API_KEY", "sk_billing_only")
 
