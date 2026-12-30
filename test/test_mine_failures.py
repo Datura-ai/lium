@@ -157,10 +157,10 @@ def test_docker_26_uses_the_daemons_containerd_socket_or_warns(monkeypatch, tmp_
     monkeypatch.setattr(mine.console, "warning", warnings.append)
     if stops:
         with pytest.raises(Exception, match="46.0 GiB free on /images/snapshots, 130 GiB needed"):
-            mine._check_free_disk(tmp_path)
+            mine._check_free_disk(tmp_path, False)
         assert not warnings
     else:
-        mine._check_free_disk(tmp_path)
+        mine._check_free_disk(tmp_path, False)
         assert "only /docker was checked" in warnings[0] and "130 GiB" in warnings[0]
 
 
@@ -253,7 +253,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
 
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
     answers = {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}": "overlayfs\n", ".DockerRootDir": "/docker\n",
-               ".Containerd.Address": f"{socket}\n", "--status running executor": "executor-id" if running else "",
+               ".Containerd.Address": f"{socket}\n",
                "id==content": "  root  /content" if download else "", "id==bolt": "  path  /bolt/meta.db" if download else "",
                "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S' /images/snapshots": f"{images_gib * 1024**2} 1024\n",
                "df --output=source": "Filesystem\n/dev/sda1\n"}
@@ -279,7 +279,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     if stops:
         needed_gib = 100 if cached or pulled else 130
         with pytest.raises(Exception, match="Not enough free disk") as err:
-            mine._check_free_disk(tmp_path, pulled=pulled)
+            mine._check_free_disk(tmp_path, running, pulled=pulled)
         if download:
             assert f"{free_gib}.0 GiB free on {download}, where Docker's image store keeps the downloads, 50 GiB needed" in str(err.value)
         elif images_gib < needed_gib:
@@ -293,7 +293,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
             assert f"{docker_gib}.0 GiB free on /docker, Docker's own directory, {1 if running else 50} GiB needed" in str(err.value)
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
     else:
-        mine._check_free_disk(tmp_path, pulled=pulled)
+        mine._check_free_disk(tmp_path, running, pulled=pulled)
     if download:
         warns = not pulled and download.startswith("/content")
         assert [f"downloaded to {download} too" in text for text in warnings] == ([True] if warns else [])
@@ -317,7 +317,7 @@ def test_a_disk_ubuntus_installer_left_unused_is_named_first(monkeypatch, tmp_pa
     monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
     monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(free=93 * 1024**3))
     with pytest.raises(Exception, match="93.0 GiB free on /docker") as err:
-        mine._check_free_disk(tmp_path)
+        mine._check_free_disk(tmp_path, False)
     assert ("left 400 GiB of this disk unused" in str(err.value)) is offered
     assert ("sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv" in str(err.value)) is offered
 

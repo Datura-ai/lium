@@ -663,6 +663,29 @@ def test_a_slow_nvlink_query_does_not_use_the_time_kept_for_the_add(monkeypatch,
     assert result.exit_code == 2 and added == [5], result.output   # 2: added, not in the node list yet
 
 
+def test_a_token_that_ends_during_the_setup_does_not_wait_for_the_port(monkeypatch, tmp_path) -> None:
+    """Port 8080 was closed at the start, the setup outlasts the token, the portal answers 502: the add goes out at once."""
+    probe = reg.port_reachable
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    spent, portal = [], _Portal()
+    clock = SimpleNamespace(time=lambda: NOW + sum(spent), monotonic=lambda: sum(spent), sleep=spent.append)
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
+    monkeypatch.setattr(reg, "port_reachable", probe)
+    monkeypatch.setattr(mine, "_warn_closed_ports", lambda *a: "203.0.113.7:8080")
+    monkeypatch.setattr(mine, "_start_executor", lambda *a, **k: spent.append(1000))
+    portal.on("POST", "/executors/port-check", _Resp(502, {}))
+    portal.on("GET", "/executors", _Resp(200, {"data": []}))
+    portal.on("POST", "/executors", _Resp(401, {"detail": "Invalid or expired token"}))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=NOW + 960), "--dir", str(target)])
+
+    assert result.exit_code == 1 and spent == [1000], result.output
+    assert [call["url"].rsplit("/", 1)[1] for call in portal.calls] == ["executors"]
+    assert "Open the Add Node page again" in " ".join(result.output.split())
+
+
 def test_a_short_token_skips_the_early_port_check(monkeypatch, tmp_path) -> None:
     """20 s left on a rerun and an early check that stalls for 30 s: the add still goes out with a valid token."""
     target, _ = _stub_host(monkeypatch, tmp_path)
@@ -759,7 +782,7 @@ def test_mine_register_rechecks_the_disk_after_the_pull_only_with_local_validati
     portal.on("GET", "/executors", _listing())
     pull = SimpleNamespace(poll=lambda: None, wait=lambda: steps.append("images") or 0)
 
-    def check(executor_dir, pulled=False):
+    def check(executor_dir, running, pulled=False):
         free = 49.6 if "images" in steps else 50.5
         steps.append((pulled, free))
         if free < 50:
@@ -777,6 +800,45 @@ def test_mine_register_rechecks_the_disk_after_the_pull_only_with_local_validati
     else:
         assert result.exit_code == 1 and "49.6 GiB free on /content" in result.output
         assert steps == [(False, 50.5), "images", (True, 49.6)] and not portal.calls
+
+
+@pytest.mark.parametrize("was_running", [False, True])
+def test_a_first_install_gets_no_running_node_exception_after_the_pull(monkeypatch, tmp_path, was_running):
+    """55 GiB free on the disk of Docker's directory and the content store, 45 after the pull: step 5 started the node."""
+    real_check = mine._check_free_disk
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    host_run, portal, steps = mine._run, _Portal(), ["node"] if was_running else []
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors", _listing())
+    answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker",
+               "stat -Lc": "1 /docker\n1 /content\n1 /content/blobs/sha256\n"}
+
+    def run(cmd, **k):
+        if "--status running executor" in cmd:
+            return "executor-id" if "node" in steps else "", ""
+        return next(((out, "") for part, out in answers.items() if part in cmd), None) or host_run(cmd, **k)
+
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine, "_check_free_disk", real_check)
+    monkeypatch.setattr(mine, "_containerd_address", lambda: "/run/containerd/containerd.sock")
+    monkeypatch.setattr(mine, "_image_store_root", lambda address: ("", "/snapshots"))
+    monkeypatch.setattr(mine, "_plugin_export", lambda address, plugin: "/content" if "id==content" in plugin else "")
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        free=(190 if path == "/snapshots" else 45 if "images" in steps else 55) * 1024**3))
+    monkeypatch.setattr(mine, "_start_executor", lambda *a, **k: steps.append("node"))
+    monkeypatch.setattr(mine, "_rental_pods", lambda: [])
+    monkeypatch.setattr(mine, "_start_preflight_pull",
+                        lambda: SimpleNamespace(poll=lambda: None, wait=lambda: steps.append("images") or 0))
+    monkeypatch.setattr(mine, "_blocked_downloads", lambda: "")
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "0"])
+
+    assert result.exit_code == (0 if was_running else 1), result.output
+    assert bool(portal.calls) is was_running
+    assert ("45.0 GiB free on /docker" in " ".join(result.output.split())) is not was_running
 
 
 def test_mine_register_continues_when_setup_advice_times_out(monkeypatch, tmp_path):
