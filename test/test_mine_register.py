@@ -793,15 +793,18 @@ def test_mine_register_never_formats_a_disk_for_the_storage_limit(
     assert "gpu-splitting setup --device" in " ".join(result.output.split())   # wrapped at 80 columns
 
 
-@pytest.mark.parametrize("rentals", [[], ["pod_1"]])
-def test_mine_register_rechecks_the_disk_after_the_pull_only_with_local_validation(monkeypatch, tmp_path, rentals):
+@pytest.mark.parametrize("rentals, portal_args, floor", [
+    ([], [], 50), (["pod_1"], ["--portal-url", "https://provider-api.example"], 1)])   # its listing limit isn't known
+def test_mine_register_rechecks_the_disk_after_the_pull_only_with_local_validation(
+        monkeypatch, tmp_path, rentals, portal_args, floor):
     target, _ = _stub_host(monkeypatch, tmp_path)
     portal, steps = _Portal(), []
     portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
     portal.on("GET", "/executors", _listing())
     pull = SimpleNamespace(poll=lambda: None, wait=lambda: steps.append("images") or 0)
 
-    def check(executor_dir, pulled=False):
+    def check(executor_dir, pulled=False, listing_gib=None):
+        assert listing_gib == floor
         free = 49.6 if "images" in steps else 50.5
         steps.append((pulled, free))
         if free < 50:
@@ -812,7 +815,8 @@ def test_mine_register_rechecks_the_disk_after_the_pull_only_with_local_validati
     monkeypatch.setattr(mine, "_check_free_disk", check)
     monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
     monkeypatch.setattr(mine, "_blocked_downloads", lambda: "")
-    result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "0"])
+    result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "0",
+                                                    *portal_args])
     if rentals:
         assert result.exit_code == 0 and portal.calls[0]["method"] == "POST"
         assert steps == [(False, 50.5), (True, 50.5)]
@@ -1100,6 +1104,8 @@ def test_a_dev_stack_token_starts_the_dev_runner_and_a_plain_rerun_keeps_it(monk
     target, _ = _stub_host(monkeypatch, tmp_path)
     monkeypatch.setattr(mine, "_RUNNER_FILE_OPT", "")   # restored after the test; the command sets it
     started: list[str] = []
+    floors: list[int] = []   # GiB: that stack's listing limit isn't known, so 50 is no reason to stop
+    monkeypatch.setattr(mine, "_check_free_disk", lambda d, pulled=False, listing_gib=50: floors.append(listing_gib))
     monkeypatch.setattr(mine, "_start_executor", lambda d, recreate=False: started.append(mine._RUNNER_FILE_OPT))
     portal = _Portal()
     portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {"message": "queued"}}))
@@ -1117,6 +1123,7 @@ def test_a_dev_stack_token_starts_the_dev_runner_and_a_plain_rerun_keeps_it(monk
     result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", HOTKEY, "--dir", str(target)])
     assert result.exit_code == 0, result.output
     assert started == ["-f docker-compose.dev.yml "] * 2
+    assert floors == [1, 1, 1]
 
 
 def _listing_with_gpus(gpu_type: str, gpu_count: int) -> _Resp:

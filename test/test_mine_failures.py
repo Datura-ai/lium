@@ -218,6 +218,7 @@ _IMAGE_DISKS = [
     ("io.containerd.snapshotter.v1", 46, 190, 50, False, SERVICE_SOCKET, True, 0),   # the images fill the system disk, the big disk stays empty
     ("io.containerd.snapshotter.v1", 46, 105, 50, True, SERVICE_SOCKET, True, 0),    # moved there, the images are pulled again: no room
     ("io.containerd.snapshotter.v1", 190, 50, 50, False, SERVICE_SOCKET, False, 0),  # 50 GiB at the plugin's root, 190 on its snapshots disk
+    ("io.containerd.snapshotter.v1", 190, 190, 80, False, SERVICE_SOCKET, False, 0),  # the native snapshotter: the same two disks
     ("io.containerd.snapshotter.v1", 190, 46, 50, False, SERVICE_SOCKET, True, 0),   # little room in Docker's own directory
     ("io.containerd.snapshotter.v1", 190, 46, 50, False, SERVICE_SOCKET, False, 4),   # with the idle jobs' cache it is 50: a warning
     ("io.containerd.snapshotter.v1", 190, 45, 50, False, SERVICE_SOCKET, True, 4),    # not even with it
@@ -242,13 +243,18 @@ _DOWNLOAD_DISKS = [
 ]
 
 
-@pytest.mark.parametrize("store, images_gib, docker_gib, plugin_gib, cached, socket, stops, cache_gib, download, free_gib, pulled",
-    [(*case, None, 190, False) for case in _IMAGE_DISKS] +
-    [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, stops, 50, path, free, pulled)
-     for path, free, pulled, stops in _DOWNLOAD_DISKS])
+@pytest.mark.parametrize("store, images_gib, docker_gib, plugin_gib, cached, socket, stops, cache_gib, download, free_gib, pulled, listing_gib",
+    [(*case, None, 190, False, 50) for case in _IMAGE_DISKS] +
+    [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, stops, 50, path, free, pulled, 50)
+     for path, free, pulled, stops in _DOWNLOAD_DISKS] +
+    # a portal whose listing limit isn't known: a warning in both checks, until Docker can't write
+    [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, stops, 50, "/content", free, pulled, 1)
+     for free, pulled, stops in ((40, False, False), (40, True, False), (0, True, True))])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
-        monkeypatch, tmp_path, store, images_gib, docker_gib, plugin_gib, cached, socket, stops, cache_gib, download, free_gib, pulled):
+        monkeypatch, tmp_path, store, images_gib, docker_gib, plugin_gib, cached, socket, stops, cache_gib, download, free_gib, pulled,
+        listing_gib):
     lookups, warnings = [], []
+    driver = "native" if plugin_gib == 80 else "overlayfs"
     monkeypatch.setattr(mine.console, "warning", warnings.append)
     stat = f"1 /docker\n{1 if plugin_gib is None else 2} /images\n"
     free = {"/images": docker_gib if plugin_gib is None else plugin_gib, "/images/snapshots": images_gib, "/docker": docker_gib}
@@ -257,7 +263,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         free.update({"/content": 190, "/content/blobs/sha256": 190, "/bolt/meta.db": 190, download: free_gib})
 
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
-    answers = {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}}'": "overlayfs\n", ".DockerRootDir": "/docker\n",
+    answers = {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}}'": f"{driver}\n", ".DockerRootDir": "/docker\n",
                ".Containerd.Address": f"{socket}\n",
                "id==content": "  root  /content" if download else "", "id==bolt": "  path  /bolt/meta.db" if download else "",
                "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S %b %f' /images/snapshots": f"{images_gib * 1024**2} 1024 {1024**3} {1024**3}\n",
@@ -275,8 +281,8 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
             lookups.append(cmd)
         if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
             assert f"--address {socket} " in cmd
-            if "id==overlayfs" in cmd:
-                assert "type==io.containerd.snapshotter.v1,id==overlayfs" in cmd
+            if f"id=={driver}" in cmd:
+                assert f"type==io.containerd.snapshotter.v1,id=={driver}" in cmd
                 return "Type:  io.containerd.snapshotter.v1\nExports:\n               root      /images\nCapabilities: rebase\n", ""
         return next(value for part, value in answers.items() if part in cmd), ""
 
@@ -291,9 +297,9 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     if stops:
         needed_gib = 100 if cached or pulled else 130
         with pytest.raises(Exception, match="Not enough free disk") as err:
-            mine._check_free_disk(tmp_path, pulled=pulled)
+            mine._check_free_disk(tmp_path, pulled=pulled, listing_gib=listing_gib)
         if download:
-            assert f"{free_gib}.0 GiB free on {download}, where Docker's image store keeps the downloads, 50 GiB needed" in str(err.value)
+            assert f"{free_gib}.0 GiB free on {download}, where Docker's image store keeps the downloads, {listing_gib} GiB needed" in str(err.value)
         elif images_gib < needed_gib:
             assert f"46.0 GiB free on /images/snapshots, {needed_gib} GiB needed" in str(err.value)
             assert f"Free space on /images/snapshots until it has at least {needed_gib} GiB available" in str(err.value)
@@ -305,10 +311,11 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
             assert f"{docker_gib}.0 GiB free on /docker, Docker's own directory, {1 if cache_gib == 50 else 50} GiB needed" in str(err.value)
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
     else:
-        mine._check_free_disk(tmp_path, pulled=pulled)
+        mine._check_free_disk(tmp_path, pulled=pulled, listing_gib=listing_gib)
     if download:
         warns = not pulled and download.startswith("/content")
-        assert [f"downloaded to {download} too" in text for text in warnings] == ([True] if warns else [])
+        assert sum(f"downloaded to {download} too" in text for text in warnings) == warns
+        assert sum(f"Less than 50 GiB free on {download}," in text for text in warnings) == (not stops and free_gib < 50)
     else:
         assert ["50 GiB free on /docker," in text for text in warnings] == ([True] if not stops and docker_gib < 50 else [])
     assert len(lookups) == (0 if store == "overlay2" else 2)
@@ -331,7 +338,7 @@ def test_a_disk_over_90_percent_full_stops_an_idle_node(
     monkeypatch.setattr(mine, "_containerd_address", lambda: SERVICE_SOCKET)
     monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
     monkeypatch.setattr(mine, "_plugin_export", lambda address, selector: "/content" if "content" in selector else "")
-    monkeypatch.setattr(mine, "_job_volume_bytes", lambda docker_root: cache_gib * gib)
+    monkeypatch.setattr(mine, "_job_volume_bytes", lambda docker_root, enough: cache_gib * gib)
     monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
     monkeypatch.setattr(mine.console, "warning", warnings.append)
     monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
@@ -346,24 +353,30 @@ def test_a_disk_over_90_percent_full_stops_an_idle_node(
         assert ["94.1% full" in text for text in warnings] == ([True] if rentals else [])
 
 
-@pytest.mark.parametrize("data_dir, folder, disk, stops", [
+@pytest.mark.parametrize("data_dir, folder, disk, stops, free_gib, used_gib", [
     # the Sysbox setup's plugin: no mount of it covers its folder, so the volumes are in the plugin's own files
-    ("/docker/loopback", "/docker/plugins/bb/rootfs/docker/loopback", 1, False),
-    ("/srv/data/volumes", "/old store/volumes", 1, False),
-    ("/srv/data/volumes", "/old store/volumes", None, True),   # Docker did not say in time which containers mount them
-    ("/srv/data/volumes", "/old store/volumes", 2, True),    # on another disk than Docker's
+    ("/docker/loopback", "/docker/plugins/bb/rootfs/docker/loopback", 1, False, 46, 0),
+    ("/srv/data/volumes", "/old store/volumes", 1, False, 46, 0),
+    ("/srv/data/volumes", "/old store/volumes", None, True, 46, 0),   # Docker did not say in time which containers mount them
+    ("/srv/data/volumes", "/old store/volumes", 2, True, 46, 0),    # on another disk than Docker's
+    ("/srv/data/volumes", "/old store/volumes", 1, False, 180, 1868),   # 91 % full, 89 % without the volume
 ])
-def test_the_disk_check_reads_the_volume_plugins_own_folder(monkeypatch, tmp_path, data_dir, folder, disk, stops):
-    # 46 GiB free, and 20 GiB in an idle job's volume
+def test_the_disk_check_reads_the_volume_plugins_own_folder(
+        monkeypatch, tmp_path, data_dir, folder, disk, stops, free_gib, used_gib):
+    # 50 GiB in an idle job's volume: enough, so the slow sizes of the caches are not asked for
     plugin = {"Id": "bb", "Name": "vloopback:latest", "Settings": {"Env": [f"DATA_DIR={data_dir}"], "Mounts": [
         {"Source": "/", "Destination": "/srv"}, {"Source": "/old store", "Destination": "/srv/data"}]}}
     answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker\n",
                "stat -Lc '%d %n'": "1 /docker\n2 /images\n3 /images/snapshots\n",
                "docker plugin inspect": json.dumps([V3_PLUGIN, plugin]),
-               f"stat -Lc '%d %b' -- /docker {shlex.quote(f'{folder}/volume_a')}": f"1 8\n{disk} {20 * 1024**2 * 2}\n",
+               f"stat -Lc '%d %b' -- /docker {shlex.quote(f'{folder}/volume_a')}": f"1 8\n{disk} {50 * 1024**2 * 2}\n",
                "docker volume ls": "vloopback:latest volume_a\n", "docker ps -a": "filler_a volume_a\n"}
 
+    cache_queries = []
+
     def run(cmd, **k):
+        if "docker system df" in cmd:
+            cache_queries.append(cmd)
         if "docker system df" in cmd or (disk is None and "docker ps -a" in cmd):
             raise RuntimeError("did not finish in time")
         return next((v for part, v in answers.items() if part in cmd), ""), ""
@@ -374,14 +387,15 @@ def test_the_disk_check_reads_the_volume_plugins_own_folder(monkeypatch, tmp_pat
     monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
     monkeypatch.setattr(mine.console, "warning", warnings.append)
     monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
-        total=1024 * gib, used=0, free=(46 if path == "/docker" else 190) * gib))
+        total=2048 * gib, used=used_gib * gib if path == "/docker" else 0, free=(free_gib if path == "/docker" else 190) * gib))
     if stops:
         with pytest.raises(Exception, match="46.0 GiB free on /docker, Docker's own directory, 50 GiB needed"):
             mine._check_free_disk(tmp_path, pulled=True)
     else:
-        assert mine._job_volume_bytes("/docker") == 20 * gib
         mine._check_free_disk(tmp_path, pulled=True)
-        assert ["50 GiB free on /docker," in text for text in warnings] == [True]
+        assert ["50 GiB free on /docker," in text for text in warnings] == ([True] if free_gib < 50 else [])
+        assert not cache_queries
+        assert mine._job_volume_bytes("/docker", 51 * gib) == 50 * gib and cache_queries   # more is needed: asked, no answer
 
 
 @pytest.mark.parametrize("source, unused_gib, offered", [

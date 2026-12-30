@@ -774,8 +774,8 @@ def _image_store_root(address: str) -> tuple[str, str]:
     root = _plugin_export(address, f"type==io.containerd.snapshotter.v1,id=={driver}")
     if not root:
         return "", ""
-    # overlayfs unpacks one folder below its root, and that folder can be a disk of its own
-    return root, root + ("/snapshots" if driver == "overlayfs" else "")
+    # these two unpack one folder below their root, and that folder can be a disk of its own
+    return root, root + ("/snapshots" if driver in ("overlayfs", "native") else "")
 
 
 _GROW_UBUNTU_VOLUME = "sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv"
@@ -809,8 +809,9 @@ def _volume_plugin_dirs(docker_root: str) -> dict[str, Path]:
     return dirs
 
 
-def _job_volume_bytes(docker_root: str) -> int:
-    """The idle jobs' volumes on Docker's own filesystem: a rental removes them, so the listing counts them as free."""
+def _job_volume_bytes(docker_root: str, enough: float) -> int:
+    """The idle jobs' volumes on Docker's own filesystem: a rental removes them, so the listing counts them as free.
+    The caches are left out when the working volumes alone take `enough` bytes."""
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     try:
         containers = _run("docker ps -a --no-trunc --format '{{.Names}} {{.Mounts}}'", timeout=_QUICK_CHECK_SECS)[0]
@@ -833,6 +834,8 @@ def _job_volume_bytes(docker_root: str) -> int:
         total = sum(int(line.split()[1]) * 512 for line in files if line.split()[0] == root.split()[0])
     except Exception:   # not known: only the caches count
         pass
+    if total >= enough:
+        return total
     try:   # slow with many files in a container
         volumes = _run("docker system df -v --format '{{range .Volumes}}{{println .Name .Size}}{{end}}'", timeout=120)[0]
     except Exception:   # not known: only the working volumes count
@@ -845,8 +848,9 @@ def _job_volume_bytes(docker_root: str) -> int:
     return total
 
 
-def _check_free_disk(executor_dir: Path, pulled: bool = False):
-    """`pulled`: this run has just downloaded the images, so nothing more is to come."""
+def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int = 50):
+    """`pulled`: this run has just downloaded the images, so nothing more is to come. `listing_gib`: the free space
+    without which the portal does not list a node; 1, the room Docker needs to write, where that isn't known."""
     from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
     def usage_on(path: str) -> SimpleNamespace:
@@ -915,9 +919,10 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False):
         if free >= 50 * GIB and not full:
             continue
         # the idle jobs' volumes are Docker's, so removing them makes room on Docker's own filesystem only
-        cache = _job_volume_bytes(docker_root) if directory == docker_root else 0
+        enough = max(listing_gib * GIB - free, usage.used - 0.9 * usage.total)
+        cache = _job_volume_bytes(docker_root, enough) if directory == docker_root else 0
         if free < 50 * GIB:
-            minimum_gib = 1 if free + cache >= 50 * GIB else 50
+            minimum_gib = 1 if free + cache >= listing_gib * GIB else listing_gib
             if free < minimum_gib * GIB:
                 raise Exception(f"Not enough free disk: {free / GIB:.1f} GiB free on {directory}, {name}, "
                                 f"{minimum_gib} GiB needed.")
@@ -1961,6 +1966,9 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
                 f"Unexpected {arg!r} in the command: it is not a value of any option. Node-check options "
                 "go as `--name value`, e.g. `--gpu-utilization-limit 100`."
             )
+    from lium.provider.portal_http import DEFAULT_PORTAL_URL
+    from lium.provider.token_store import DEFAULT_PORTAL_ORIGIN, portal_origin
+
     from . import mine_register as reg
 
     if verbose:
@@ -2052,6 +2060,9 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     global _RUNNER_FILE_OPT
     dev_stack = token.dev_stack if token else _env_value(target_dir / "neurons" / "executor" / ".env", _DEV_STACK_KEY) == "1"
     _RUNNER_FILE_OPT = "-f docker-compose.dev.yml " if dev_stack else ""
+    # only production's listing limit is known here: another portal sets its own
+    production = not dev_stack and portal_origin(portal_url or DEFAULT_PORTAL_URL) == DEFAULT_PORTAL_ORIGIN
+    listing_gib = 50 if production else 1
 
     TOTAL_STEPS = 8 if token else 6
 
@@ -2087,7 +2098,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
                             soft_wrap=True)   # a hard wrap cuts the command the owner copies
         if host_tuning:
             _host_tuning()
-        _check_free_disk(target_dir / "neurons" / "executor")
+        _check_free_disk(target_dir / "neurons" / "executor", listing_gib=listing_gib)
 
         # Docker is confirmed; fetch the preflight image while steps 4–5 run.
         preflight_pull = _start_preflight_pull()
@@ -2151,7 +2162,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
                 _validate_executor(ctx.args if ctx.args else None, on_check=_show_check)
 
         if token:   # the node is listed by what the downloads left free
-            _check_free_disk(executor_dir, pulled=True)
+            _check_free_disk(executor_dir, pulled=True, listing_gib=listing_gib)
 
     except Exception as e:
         # the message carries tool output verbatim (compose `ps -a`, log tails, a stderr tail): escaped, or a
