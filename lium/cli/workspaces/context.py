@@ -1,17 +1,20 @@
 """The workspace a command acts in, as one line under its output (lium-platform DAH-3030)."""
 
 import shlex
+from functools import partial
 
 import requests
 from rich.markup import escape
 
-from lium.cli import ui
+from lium.cli import ui, utils
 from lium.cli.utils import CliFailure, EXIT_CONFIGURATION_ERROR
 from lium.sdk import Lium
 from lium.sdk.client import _without_repeat_advice
 from lium.sdk.exceptions import LiumError
 from lium.sdk.models import WorkspaceInfo
 from lium.sdk.workspaces import acts_elsewhere, has_workspace_key, no_saved_id
+
+ensure_config = partial(utils.ensure_config, workspace=True)
 
 
 def context_line(workspace: WorkspaceInfo) -> str:

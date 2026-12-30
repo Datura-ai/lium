@@ -20,7 +20,7 @@ from lium.sdk import build_context
 from lium.sdk.client import BUILD_CONTEXT, pod_ssh_command
 from lium.sdk.models import SPOT_OFFER_SUFFIX
 from lium.cli import ui
-from lium.cli.workspaces.context import show_workspace
+from lium.cli.workspaces.context import ensure_config, show_workspace
 from lium.cli.utils import (
     CliFailure,
     EXIT_API_ERROR,
@@ -28,7 +28,6 @@ from lium.cli.utils import (
     EXIT_GENERAL_ERROR,
     EXIT_SSH_ERROR,
     _api_error_data,
-    ensure_config,
     handle_errors,
     narrate_on_stderr_under_json,
     sdk_error_failure,

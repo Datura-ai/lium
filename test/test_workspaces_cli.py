@@ -306,6 +306,28 @@ def test_a_stored_default_the_key_does_not_act_in_is_a_warning_under_the_table(h
     assert "lium keys create <name> --workspace ops --save" in text
 
 
+@pytest.mark.parametrize("flag, active", [(("--workspace", "research"), ""), ((), "[workspaces]\nactive = research\n")])
+@responses.activate
+def test_headless_dockerfile_up_sends_rent_with_only_the_saved_workspace_key(home, monkeypatch, flag, active):
+    write_config(home, f"{active}[workspace.research]\nid = {RESEARCH}\napi_key = sk_test_research\n")
+    monkeypatch.setenv("LIUM_SSH_KEY_PATH", str(home / "key"))
+    (home / "key.pub").write_text("ssh-ed25519 fixture\n")
+    monkeypatch.setattr(Lium, "_ensure_ssh_keys_registered", lambda *args, **kwargs: None)
+    dockerfile = home / "Dockerfile"
+    dockerfile.write_text("FROM python:3.12-slim\n")
+    me()
+    responses.add(responses.GET, f"{API}/executors", json=[{"id": "node-a", "machine_name": "H100", "price_per_gpu": 1}])
+    responses.add(responses.GET, f"{API}/pods", json=[])
+    responses.add(responses.POST, f"{API}/executors/node-a/rent", status=409, json={"detail": "Node taken"})
+
+    result = run(*flag, "up", "node-a", "--dockerfile", str(dockerfile), "--no-ssh", "-y", env={"LIUM_NONINTERACTIVE": "1"})
+
+    assert result.exit_code == EXIT_API_ERROR and _endpoints(responses.calls)[-1] == "rent", result.output
+    assert all(call.request.headers["X-API-KEY"] == "sk_test_research" for call in responses.calls)
+    payload = json.loads(responses.calls[-1].request.body)
+    assert payload["dockerfile_content"] == dockerfile.read_text() and payload["user_public_key"] == ["ssh-ed25519 fixture"]
+
+
 @responses.activate
 def test_an_explicit_workspace_whose_saved_key_acts_elsewhere_stops_up_and_rm(home):
     write_config(

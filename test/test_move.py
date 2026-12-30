@@ -8,6 +8,7 @@ import sys
 import warnings
 from contextlib import redirect_stdout
 from io import TextIOWrapper
+from pathlib import Path
 
 import pytest
 import requests
@@ -647,6 +648,22 @@ def test_cli_empty_move_prints_the_new_pod_id_for_cleanup(api, monkeypatch):
     assert both.exit_code == EXIT_CONFIGURATION_ERROR and removed == []
     by_name = CliRunner().invoke(cli, ["rm", RECOVERY_ID, "--yes"])
     assert by_name.exit_code == 0 and removed == ["pod-other"], by_name.output
+
+
+def test_agent_cleanup_trap_removes_only_the_moved_pod(api, monkeypatch):
+    guide = (Path(__file__).parents[1] / "docs" / "agents.md").read_text()
+    (trap,) = {line for line in guide.splitlines() if line.startswith("trap 'lium rm ")}
+    replacement = {**NEW, "id": RECOVERY_ID}
+    api.answers = [_Resp(replacement)]
+    moved = CliRunner().invoke(cli, ["move", "pod-old", "--yes", "--json"])
+    assert moved.exit_code == 0, moved.output
+    pod_id = json.loads(moved.stdout)["id"]
+    api.pods = [{**POD, "id": "pod-other", "pod_name": pod_id}, {**replacement, "status": "RUNNING"}]
+    removed = []
+    monkeypatch.setattr(Lium, "rm", lambda self, pod: removed.append(pod.id))
+    command = shlex.split(trap)[1].split(">")[0].replace("$POD_ID", pod_id)
+    cleanup = CliRunner().invoke(cli, shlex.split(command)[1:])
+    assert cleanup.exit_code == 0 and removed == [pod_id], cleanup.output
 
 
 def test_cli_a_pod_without_a_template_is_sent_to_a_new_pod_and_its_backup(api):

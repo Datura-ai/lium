@@ -1397,13 +1397,11 @@ def get_pytorch_template_id() -> Optional[str]:
     return newest_template.id
 
 
-def ensure_config(ssh: bool = True):
+def ensure_config(ssh: bool = True, *, workspace: bool = False):
     from .init.actions import SetupApiKeyAction, SetupSshKeyAction
     from lium.cli.settings import config
 
-    has_key = config.get('api.api_key')
-    if not ssh:  # `ps` only reads: there a key saved only for the named or active workspace is enough
-        has_key = has_key or Config.load(key_for_workspace=False, require_key=False).api_key
+    has_key = Config.load(require_key=False).api_key if workspace else config.get('api.api_key')
     if not has_key:
         if not is_interactive():
             # The browser login needs a person at the keyboard. Without one it

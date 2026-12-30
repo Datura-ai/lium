@@ -15,11 +15,10 @@ from lium.cli.utils import (
     EXIT_POD_NOT_FOUND,
     console,
     handle_errors,
-    ensure_config,
     store_pod_selection,
     resolve_output_format,
 )
-from lium.cli.workspaces.context import show_workspace
+from lium.cli.workspaces.context import ensure_config, show_workspace
 from lium.cli.keys.resolve import UNSTAMPED, key_id_for, rented_through, say_unfiltered
 from . import display, selection
 from .actions import GetPodsAction

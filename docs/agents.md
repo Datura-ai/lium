@@ -120,7 +120,9 @@ lium ls --gpu H100 --count 1 --format json | jq -r '.[0].id'
 `lium up --json` prints the ready pod as one JSON document on stdout, `{"pod": {…}}` with the keys of one `lium ps --format json` row (plus `termination_time` when `--ttl`, `--until` or `--budget` set one, and `gpu_verification` with `--verify-gpus`), and returns instead of opening a shell; progress lines go to stderr:
 
 ```bash
-POD=$(lium up "$NODE" -c 1 --ttl 4h --yes --json | jq -r '.pod.huid')
+RENT=$(lium up "$NODE" -c 1 --ttl 4h --yes --json)
+POD_ID=$(jq -er '.pod.id' <<<"$RENT")
+POD=$(jq -r '.pod.huid' <<<"$RENT")
 ```
 
 Without `-c` the rent takes, and bills, every GPU free on the node. `--yes` skips the price confirmation (behind a pipe it cannot be asked, and `up` fails with `confirmation_required` before renting), `--json` implies `--no-ssh`, `--ttl` is the safety net. `up` waits until SSH is reachable before printing. When `up` fails after the rent landed (`pod_not_ready`, `api_timeout`, …), the envelope's `data.pod_id` / `data.pod_name` name the pod that bills: `lium ps <pod_name>` shows when it is RUNNING, `lium rm` removes it, do not run `up` again. Check the GPU count yourself before spending on the job:
@@ -189,21 +191,21 @@ lium exec "$POD" --json "tar czf /root/out.tgz -C /root out" >/dev/null && lium 
 ### Remove the pod
 
 ```bash
-lium rm "$POD" --yes
+lium rm --id "$POD_ID" --yes
 ```
 
-When `$POD` is a full pod ID, such as `id` from `lium move --json`, add `--id`: a pod that has this ID as its name is then never removed.
-
-Do this in a trap so it runs on any exit path:
+Use the full ID with `--id` so cleanup never matches a pod by name. Install this trap after renting:
 
 ```bash
-trap 'lium rm "$POD" --yes >/dev/null 2>&1 || true' EXIT
+trap 'lium rm --id "$POD_ID" --yes >/dev/null 2>&1 || true' EXIT
 ```
+
+**Before `lium move`, run `trap - EXIT`** to disable cleanup. On failure, leave it off and follow §2. On success, set `POD_ID` to `.id` and `POD` to `.huid` from the `lium move --json` response. Reinstall the trap only after confirming the replacement is running and any restore has completed (`lium bk restore-logs "$POD_ID"`).
 
 Tell us how the node went in the same call, when it was bad or good — it is recorded and reaches Lium support, and never blocks the removal:
 
 ```bash
-lium rm "$POD" --yes --rating 2 --feedback "disk throughput ~50 MB/s, training stalled"
+lium rm --id "$POD_ID" --yes --rating 2 --feedback "disk throughput ~50 MB/s, training stalled"
 ```
 
 From Python: `Lium().down(pod, rating=2, feedback="...")`. Over the API: send the feedback object (`{"rating": 1-5, "feedback_text": "...", "reason": "..."}`) as the body of `DELETE /pods/{id}`. Use `POST /pods/{id}/feedback` to leave feedback without removing the pod.
@@ -244,8 +246,10 @@ From Python: `Lium().down(pod, rating=2, feedback="...")`. Over the API: send th
 set -euo pipefail
 
 NODE=$(lium ls --gpu H100 --count 1 --format json | jq -r '.[0].id')
-POD=$(lium up "$NODE" -c 1 --ttl 4h --yes --json | jq -r '.pod.huid')
-trap 'lium rm "$POD" --yes >/dev/null 2>&1 || true' EXIT
+RENT=$(lium up "$NODE" -c 1 --ttl 4h --yes --json)
+POD_ID=$(jq -er '.pod.id' <<<"$RENT")
+trap 'lium rm --id "$POD_ID" --yes >/dev/null 2>&1 || true' EXIT
+POD=$(jq -r '.pod.huid' <<<"$RENT")
 
 lium rsync "$POD" ./project /root/project
 lium exec "$POD" --json "cd /root/project && python -m venv .venv && . .venv/bin/activate && pip install -q -r requirements.txt" >/dev/null
