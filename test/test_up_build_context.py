@@ -91,6 +91,7 @@ def test_pack_prefers_the_dockerfiles_own_ignore_file(tmp_path):
 @pytest.mark.parametrize("nested", ["app", "app\nnotes"])
 def test_pack_leaves_out_credential_files_by_default_unless_re_included(tmp_path, nested):
     defaults = [".env", f"{nested}/.env.local", ".git/HEAD", f"{nested}/.ssh/config", ".aws/credentials", "tls.pem",
+                ".lium/config.ini", f"{nested}/.lium/provider-portal-token.json",
                 f"{nested}/tls.key", "id_ed25519", f"{nested}/id_rsa", ".netrc", f"{nested}/.npmrc",
                 f"{nested}/.env.example.bak", ".env.example\n", f"{nested}/.env.template\n"]
     kept = [".env.example", f"{nested}/.env.example", f"{nested}/main.py", "id_map.json", f"{nested}/id_map.json",
@@ -292,7 +293,7 @@ def test_rent_pod_action_passes_the_build_context_to_up():
     assert calls["build_context_sha256"] == "ab" * 32
 
 
-@pytest.mark.parametrize("answer", ["--yes", "declined", "expired", "slow-upload", "stalled-upload"])
+@pytest.mark.parametrize("answer", ["--yes", "declined", "declined-home", "expired", "slow-upload", "stalled-upload"])
 def test_up_command_uploads_the_dockerfiles_directory_when_the_backend_takes_it(monkeypatch, tmp_path, answer):
     # Arrange: a declined confirmation or a spent --timeout must send nothing; an upload that
     # finishes after the budget ran out does not rent, and says the context was uploaded; the
@@ -335,7 +336,9 @@ def test_up_command_uploads_the_dockerfiles_directory_when_the_backend_takes_it(
     monkeypatch.setattr(up_command, "RentPodAction", _FakeRentPod)
     prompts: list[str] = []
     monkeypatch.setattr(up_command.ui, "confirm", lambda msg, *a, **k: prompts.append(msg) or False)
-    args = ["brave-fox-3a", "--dockerfile", str(dockerfile)] + (["--yes"] if answer != "declined" else [])
+    args = ["brave-fox-3a", "--dockerfile", str(dockerfile)] + (["--yes"] if not answer.startswith("declined") else [])
+    if answer == "declined-home":
+        monkeypatch.setenv("HOME", str(tmp_path))
     if answer in ("expired", "slow-upload", "stalled-upload"):
         # deadline = 0 + 1; the clock then reads 2 before the upload, or 0 before and 2 after it
         clock = iter([0, 2] if answer == "expired" else [0, 0])
@@ -348,9 +351,10 @@ def test_up_command_uploads_the_dockerfiles_directory_when_the_backend_takes_it(
     result = CliRunner().invoke(up_command.up_command, args)
 
     # Assert
-    if answer == "declined":
+    if answer.startswith("declined"):
         assert uploads == [] and "ctx" not in captured
         assert f"Uploads {tmp_path.resolve()} as the build context" in prompts[0]
+        assert ("this is your home folder" in prompts[0]) == (answer == "declined-home")
         return
     if answer == "expired":
         assert uploads == [] and "ctx" not in captured
