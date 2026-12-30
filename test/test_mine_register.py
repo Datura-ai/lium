@@ -413,6 +413,17 @@ def test_a_name_lookup_that_hangs_does_not_stop_the_install_at_the_early_port_ch
     lookup.set()
 
 
+def test_a_hung_firewall_check_does_not_stop_the_install(monkeypatch) -> None:
+    def run(cmd, **kwargs):
+        if "iptables -S INPUT" in cmd:
+            raise RuntimeError("firewall check timed out")
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(reg, "port_reachable", lambda *args: pytest.fail("firewall check did not skip probing"))
+    mine._warn_closed_ports(None, "203.0.113.7", {18080: 18080})
+
+
 def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_is_open(monkeypatch, tmp_path) -> None:
     """Owners read "port 8080 can't be reached" only after the whole install, as the portal's refusal of the node."""
     target, _ = _stub_host(monkeypatch, tmp_path)

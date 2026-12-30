@@ -228,7 +228,9 @@ _PCI_DEVICES = Path("/sys/bus/pci/devices")
 
 def _has_blackwell_gpu() -> bool:
     """By PCI id (NVIDIA, 0x2900 and up), so without a driver or lspci: Ubuntu's PCI name list can predate Blackwell."""
-    return any((card / "vendor").read_text().strip() == "0x10de" and int((card / "device").read_text(), 16) >= 0x2900
+    return any((card / "vendor").read_text().strip() == "0x10de"
+               and (card / "class").read_text().strip().startswith(("0x0300", "0x0302"))
+               and int((card / "device").read_text(), 16) >= 0x2900
                for card in _PCI_DEVICES.glob("*"))
 
 
@@ -674,8 +676,10 @@ def _image_store_root(plugin_selector: str = "") -> str:
     `plugin_selector`); "" when it doesn't say."""
     driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
     address = _run("docker info --format '{{.Containerd.Address}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
+    if not address:
+        return ""
     sudo = "" if os.geteuid() == 0 else "sudo -n "
-    plugin = _run(f"{sudo}ctr --address {shlex.quote(address or '/run/containerd/containerd.sock')} plugins ls -d "
+    plugin = _run(f"{sudo}ctr --address {shlex.quote(address)} plugins ls -d "
                   + shlex.quote(plugin_selector or f"type==io.containerd.snapshotter.v1,id=={driver}"),
                   check=False, timeout=_QUICK_CHECK_SECS)[0]
     root = re.search(r"^\s*root\s+(/.*\S)", plugin, re.MULTILINE)
@@ -967,6 +971,7 @@ def _host_ports_from_answers(answers: dict) -> dict[str, int]:
 
 
 _EARLY_PORT_CHECK_SECS = 30   # all ports together, name lookup included
+_FIREWALL_CHECK_SECS = 5
 
 
 def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
@@ -976,7 +981,11 @@ def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
 
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     # firewall rules on this host stop this listener, but not the ports Docker publishes: a "closed" would say nothing
-    if _run(f"{sudo}iptables -S INPUT", check=False, timeout=_QUICK_CHECK_SECS)[0].strip() != "-P INPUT ACCEPT":
+    try:
+        firewall = _run(f"{sudo}iptables -S INPUT", check=False, timeout=_FIREWALL_CHECK_SECS)[0].strip()
+    except RuntimeError:
+        return
+    if firewall != "-P INPUT ACCEPT":
         return
     ip = ip or _get_public_ip()
     if ip == "Unable to determine":   # step 7 asks again

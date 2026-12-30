@@ -117,6 +117,22 @@ def test_failed_step_probes_do_not_send_netrc_credentials(monkeypatch):
     assert all("Authorization" not in request.headers for request in sent)
 
 
+def test_a_missing_containerd_address_keeps_the_docker_root_fallback(monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if ".Driver" in cmd:
+            return "overlayfs\n", ""
+        if ".Containerd.Address" in cmd:
+            return "\n", ""
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(mine, "_run", run)
+    assert mine._image_store_root() == ""
+    assert not any("ctr --address" in call for call in calls)
+
+
 def test_a_failed_step_shows_its_error_before_a_name_lookup_that_hangs(monkeypatch, tmp_path):
     import threading
 
@@ -308,6 +324,7 @@ def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(monk
     card.mkdir(parents=True)
     (card / "vendor").write_text("0x10de\n")
     (card / "device").write_text(f"{pci_id}\n")
+    (card / "class").write_text("0x030000\n")
     script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
     script.parent.mkdir(parents=True)
     # as in lium-io: the package first, then what apt has of it; without lspci the script picks the closed one
@@ -325,6 +342,16 @@ def test_a_blackwell_card_without_nvidia_smi_and_lspci_gets_the_open_driver(monk
         mine._check_gpu_driver(tmp_path)
     assert told in str(err.value)
     assert ("sudo apt-get update" in str(err.value)) is ("vendor" in told)
+
+
+def test_an_audio_function_does_not_select_the_blackwell_driver(monkeypatch, tmp_path):
+    card = tmp_path / "pci" / "0000:01:00.1"
+    card.mkdir(parents=True)
+    (card / "vendor").write_text("0x10de\n")
+    (card / "device").write_text("0x2901\n")
+    (card / "class").write_text("0x040300\n")
+    monkeypatch.setattr(mine, "_PCI_DEVICES", card.parent)
+    assert not mine._has_blackwell_gpu()
 
 
 @pytest.mark.parametrize("kernel, sign", [
