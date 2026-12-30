@@ -366,6 +366,30 @@ def test_a_disk_over_90_percent_full_stops_an_idle_node(
         assert ["94.1% full" in text for text in warnings] == ([True] if rentals else [])
 
 
+@pytest.mark.parametrize("total_gib, free_gib, rentals, reads", [
+    (2048, 180, ["pod_a"], 0),   # 91 % full, but rented: a warning whatever the idle jobs' volumes take
+    (2048, 180, [], 2),          # idle: 89 % without them
+    (1024, 46, ["pod_a"], 2),    # rented, but the 50 GiB are there only with them
+])
+def test_the_idle_jobs_volumes_are_sized_only_where_they_decide(monkeypatch, tmp_path, total_gib, free_gib, rentals, reads):
+    answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker\n"}
+    sized, warnings, gib = [], [], 1024**3
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine, "_containerd_address", lambda: "")
+    monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: True)
+    monkeypatch.setattr(mine, "_job_volume_bytes", lambda docker_root: sized.append(docker_root) or 50 * gib)
+    monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        total=total_gib * gib, used=(total_gib - free_gib) * gib, free=free_gib * gib) if path == "/docker"
+        else SimpleNamespace(total=1024 * gib, used=0, free=1024 * gib))
+    mine._check_free_disk(tmp_path)
+    mine._check_free_disk(tmp_path, pulled=True)
+    assert len(sized) == reads
+    assert sum("91.2% full" in text and "volumes are included here" in text for text in warnings) == (0 if reads else 2)
+
+
 @pytest.mark.parametrize("data_dir, folder, disk, stops, free_gib, used_gib", [
     # the Sysbox setup's plugin: no mount of it covers its folder, so the volumes are in the plugin's own files
     ("/docker/loopback", "/docker/plugins/bb/rootfs/docker/loopback", 1, False, 46, 100),

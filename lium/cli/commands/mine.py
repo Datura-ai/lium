@@ -916,9 +916,11 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
                             f"With less than {advised_gib + NODE_IMAGES_GIB} GiB free now, it can get too full.")
         if free >= advised_gib * GIB and not full:
             continue
+        # with enough free space, a rental makes the 90 % below a warning: the idle jobs' volumes decide nothing
+        unsized = directory == docker_root and free >= listing_gib * GIB and bool(_rental_pods())
         # the idle jobs' volumes are Docker's, so removing them makes room on Docker's own filesystem only
         # a sparse cache can be reported larger than what is used; liumd credits no more than that
-        cache = min(_job_volume_bytes(docker_root), usage.used) if directory == docker_root else 0
+        cache = min(_job_volume_bytes(docker_root), usage.used) if directory == docker_root and not unsized else 0
         if free < advised_gib * GIB:
             minimum_gib = 1 if free + cache >= listing_gib * GIB else listing_gib
             if free < minimum_gib * GIB:
@@ -929,7 +931,9 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
         if used > 0.9 * usage.total:   # the listing hides an idle node above 90 %, however much is free
             text = (f"{directory}, {name}, is {100 * used / usage.total:.1f}% full. An idle node is listed only up to 90%: "
                     f"free at least {(used - 0.9 * usage.total) / GIB:.1f} GiB there.")
-            if not _rental_pods():
+            if unsized:
+                text += " The idle jobs' volumes are included here; the listing counts them as free."
+            elif not _rental_pods():
                 raise Exception(f"Not enough free disk: {text}")
             console.warning(text)   # a renter's files may fill it, and a rented node keeps running
 
