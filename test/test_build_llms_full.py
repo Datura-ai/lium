@@ -39,6 +39,7 @@ def test_topup_scopes_in_guide_and_signup_help():
     signup = text.split("### lium signup\n")[1].split("\n### ")[0]
     signup = " ".join(signup.replace("`", "").split())
     assert "a default personal API key works" in guide
+    assert "`LIUM_API_KEY` skips the saved billing key from `lium signup --billing-key`" in guide
     assert "already works with lium topup link and lium topup create" in signup
     assert "fund --gamma needs billing on the login key" in signup
 

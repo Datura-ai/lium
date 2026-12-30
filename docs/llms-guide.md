@@ -75,7 +75,7 @@ lium fund -w default -a 1.5 -y                                     # from a TAO 
 
 - Give the payment details to the user. Charge their saved card only when they asked for it.
 - A card payment costs 3% more than the credit it adds. A person saves a card with **Add card** on https://lium.io/billing; paying through a `topup link` page does not save it. The bank may still ask for a confirmation: the answer then holds a `next_action_url` for the cardholder.
-- `topup card` and `transfer` need the `billing` scope. An ordinary key gets `missing_scope`. Outside a workspace, use `lium signup --billing-key` or `LIUM_BILLING_API_KEY`. `fund --gamma` needs `billing` on the login key itself.
+- `topup card` and `transfer` need the `billing` scope. An ordinary key gets `missing_scope`. Outside a workspace, `LIUM_BILLING_API_KEY` wins. Otherwise, exporting `LIUM_API_API_KEY` or `LIUM_API_KEY` skips the saved billing key from `lium signup --billing-key`. `fund --gamma` needs `billing` on the login key itself.
 - `--wait` prints the invoice or link on stderr first. When time runs out it exits 3 with `credit_not_seen`: resume with `topup wait`, do not pay again.
 - To cap an agent, set a budget on its key at https://lium.io/api-keys (a key from `lium init` too). A new approval makes a new key: set the budget again. At the budget its pods are deleted and rents fail with `API_KEY_BUDGET_EXCEEDED`.
 

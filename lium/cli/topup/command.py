@@ -297,8 +297,20 @@ def link_command(amount: float, wait: float | None, json_output: bool):
     scope) for a personal account. A team workspace key cannot open the page; ask the
     team's billing owner to top up.
 
-    The credit goes to the account of the key used. Outside a workspace, set
-    LIUM_BILLING_API_KEY to choose that key; with a workspace selected it is ignored.
+    The credit goes to the account of the key used. A billing key can belong to a
+    different account than the login key.
+
+    A selected workspace bypasses both billing key settings. `-w` or LIUM_WORKSPACE
+    requires the workspace's key. An exported login key takes priority over a
+    `lium workspaces use` default.
+
+    Outside a workspace, LIUM_BILLING_API_KEY wins. Otherwise, exporting
+    LIUM_API_API_KEY or LIUM_API_KEY skips the saved billing key.
+
+    If none of these three keys is set, the CLI compares the saved login key's tag
+    with api.billing_key_for (overridden by LIUM_API_BILLING_KEY_FOR). On a match
+    it uses api.billing_api_key (overridden by LIUM_API_BILLING_API_KEY). With no
+    match or no billing key, it uses the login key.
 
     With `--wait SECONDS` the command waits for the credit: the link is printed first (on
     stderr under --json, as one JSON line with `"event": "handoff"`), and the final document
