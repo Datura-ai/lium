@@ -226,21 +226,30 @@ def _clone_or_update_repo(target_dir: Path, branch: str):
 _PCI_DEVICES = Path("/sys/bus/pci/devices")
 
 
-def _host_nvidia_gpu(card: Path) -> bool:
+def _nvidia_gpu(card: Path) -> bool:
     return ((card / "vendor").read_text().strip() == "0x10de"
-            and (card / "class").read_text().strip().startswith(("0x0300", "0x0302"))
-            and (card / "driver").resolve().name != "vfio-pci")
+            and (card / "class").read_text().strip().startswith(("0x0300", "0x0302")))
+
+
+def _vfio_bound(card: Path) -> bool:
+    return (card / "driver").resolve().name == "vfio-pci"
 
 
 def _driver_selector() -> str:
     """Detect Blackwell by PCI id even with old pciutils, and omit guest GPUs from the script's lspci fallback."""
     cards = list(_PCI_DEVICES.glob("*"))
     host_slots = []
-    for card in cards:
-        if _host_nvidia_gpu(card):
-            if int((card / "device").read_text(), 16) >= 0x2900:
-                return "nvidia_driver_package() { echo nvidia-driver-580-server-open; }; "
+    guest_blackwell = False
+    for card in filter(_nvidia_gpu, cards):
+        blackwell = int((card / "device").read_text(), 16) >= 0x2900
+        if _vfio_bound(card):
+            guest_blackwell |= blackwell
+        elif blackwell:
+            return "nvidia_driver_package() { echo nvidia-driver-580-server-open; }; "
+        else:
             host_slots.append(re.escape(card.name))
+    if guest_blackwell and host_slots:   # the setup script also reads sysfs directly, bypassing the lspci filter
+        return "nvidia_driver_package() { echo nvidia-driver-580-server; }; "
     if cards and _exists("lspci"):
         if not host_slots:
             return "lspci() { :; }; "
@@ -275,7 +284,8 @@ def _check_gpu_driver(compute_dir: Path) -> None:
     check_pci = not has_smi or "couldn't communicate with the nvidia driver" in problem.lower()
     no_devices = "no devices were found" in problem.lower()
     message = ""
-    if no_devices or (check_pci and not any(map(_host_nvidia_gpu, _PCI_DEVICES.glob("*")))):
+    gpus = filter(_nvidia_gpu, _PCI_DEVICES.glob("*"))
+    if no_devices or (check_pci and all(map(_vfio_bound, gpus))):
         message = "nvidia-smi: No devices were found." if no_devices else "No NVIDIA device found on the PCI bus."
         message += " Check that the machine has an NVIDIA GPU. On a VM, check GPU passthrough first."
         if not has_smi:
@@ -812,7 +822,12 @@ def _check_free_disk(executor_dir: Path):
     if content:
         content_free = free_on(content)
         if content_free < listing_floor_gib * GIB:
-            raise Exception(f"Not enough free disk on {content}: {listing_floor_gib} GiB needed for the node to be listed.")
+            # On Docker's own filesystem the check below accounts for a running node's reclaimable cache.
+            sudo = "" if os.geteuid() == 0 else "sudo -n "
+            devices = _run(f"{sudo}stat -Lc %d -- {shlex.quote(content)} {shlex.quote(docker_root)}",
+                           check=False, timeout=_QUICK_CHECK_SECS)[0].split()
+            if len(devices) != 2 or devices[0] != devices[1]:
+                raise Exception(f"Not enough free disk on {content}: {listing_floor_gib} GiB needed for the node to be listed.")
         full_pull_gib = listing_floor_gib + NODE_IMAGES_GIB
         if not cached and content_free < full_pull_gib * GIB:
             console.warning(f"Allow about {full_pull_gib} GiB free on {content} for a full download. Some layers may already "

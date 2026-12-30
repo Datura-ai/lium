@@ -216,6 +216,8 @@ SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker
     ("io.containerd.snapshotter.v1", 190, 190, 50, False, SERVICE_SOCKET, False, False),  # 46 GiB at the plugin's root, 190 on its snapshots disk
     ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, False),
     ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, False, True),
+    ("io.containerd.snapshotter.v1", 190, None, 46, True, SERVICE_SOCKET, False, True),   # shared: 46 raw + 20 reclaimable = 66 GiB
+    ("io.containerd.snapshotter.v1", 190, 46, 46, True, SERVICE_SOCKET, True, True),      # same free space, different devices
     ("overlay2", 46, 190, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
     ("overlay2", 46, 135, 135, False, SERVICE_SOCKET, False, False),                      # images to pull: 130 GiB are enough
     ("overlay2", 46, 105, 105, True, SERVICE_SOCKET, False, False),                       # images there: 100 GiB are enough
@@ -231,6 +233,9 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         monkeypatch, tmp_path, store, images_gib, content_gib, docker_gib, cached, socket, stops, running):
     lookups, warnings = [], []
     monkeypatch.setattr(mine.console, "warning", warnings.append)
+    shared = content_gib is None
+    if shared:
+        content_gib = docker_gib
 
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
     def run(cmd, **k):
@@ -247,6 +252,9 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
             return "Type:  io.containerd.snapshotter.v1\nExports:\n               root      /images\nCapabilities: rebase\n", ""
         if "stat -f" in cmd and cmd.endswith(" /images/snapshots"):
             return f"{images_gib * 1024**2} 1024\n", ""
+        if "stat -Lc %d" in cmd:
+            assert cmd.endswith(" -- /docker/content /docker")
+            return ("12\n12\n" if shared else "13\n12\n"), ""
         if "df --output=source" in cmd:
             return "Filesystem\n/dev/sda1\n", ""
         for field, value in {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}": "overlayfs\n",
@@ -279,7 +287,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     else:
         mine._check_free_disk(tmp_path)
         assert any("80 GiB free on /docker/content" in text for text in warnings) == (not cached and content_gib < 80)
-        assert any("reclaimable" in text for text in warnings) == (docker_gib < 50)
+        assert sum("reclaimable" in text for text in warnings) == (1 if docker_gib < 50 else 0)
     assert len(lookups) == (0 if store == "overlay2" else 2)
 
 
@@ -407,11 +415,14 @@ def test_driver_advice_checks_the_apt_candidate_for_host_gpus(
                          + 'echo "${domain}02:00.0 NVIDIA Tesla P100"\n')
         lspci.chmod(0o755)
         monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
-        selector = ("nvidia_driver_package() { case $(lspci) in *B200*|*GB202*) echo nvidia-driver-580-server-open ;; "
+        # Newer setup scripts can see the guest B200 directly in sysfs before trying lspci.
+        selector = (f'nvidia_driver_package() {{ if grep -q 0x2901 "{card}/device"; then '
+                    "echo nvidia-driver-580-server-open; return; fi; "
+                    "case $(lspci) in *B200*|*GB202*) echo nvidia-driver-580-server-open ;; "
                     "*P100*) echo nvidia-driver-580-server ;; esac; }\n")
     script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
     script.parent.mkdir(parents=True)
-    # as in lium-io: the package first, then what apt has of it; without lspci the script picks the closed one
+    # as in lium-io: the package first, then what apt has of it
     script.write_text(
         f"{selector}"
         "check_nvidia_driver() {\n  local pkg version; pkg=$(nvidia_driver_package)\n"
