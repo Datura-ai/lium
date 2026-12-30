@@ -228,17 +228,21 @@ _PCI_DEVICES = Path("/sys/bus/pci/devices")
 
 def _driver_selector() -> str:
     """Detect Blackwell by PCI id even with old pciutils, and omit guest GPUs from the script's lspci fallback."""
-    guest_slots = []
-    for card in _PCI_DEVICES.glob("*"):
+    cards = list(_PCI_DEVICES.glob("*"))
+    host_slots = []
+    for card in cards:
         if ((card / "vendor").read_text().strip() == "0x10de"
                 and (card / "class").read_text().strip().startswith(("0x0300", "0x0302"))):
             if (card / "driver").resolve().name == "vfio-pci":
-                guest_slots.append(re.escape(card.name))
-            elif int((card / "device").read_text(), 16) >= 0x2900:
+                continue
+            if int((card / "device").read_text(), 16) >= 0x2900:
                 return "nvidia_driver_package() { echo nvidia-driver-580-server-open; }; "
-    if guest_slots and _exists("lspci"):
-        slots = shlex.quote("^(" + "|".join(guest_slots) + ")[[:space:]]")
-        return f'lspci() {{ command lspci -D "$@" | grep -Ev {slots}; }}; '
+            host_slots.append(re.escape(card.name))
+    if cards and _exists("lspci"):
+        if not host_slots:
+            return "lspci() { :; }; "
+        slots = shlex.quote("^(" + "|".join(host_slots) + ")[[:space:]]")
+        return f'lspci() {{ command lspci -D "$@" | grep -E {slots}; }}; '
     return ""
 
 
@@ -1041,8 +1045,11 @@ def _warn_closed_ports(http, ip_override: str | None, service_port: int, ssh_por
         firewall, warnings = _run(f"{sudo}iptables-save", timeout=_FIREWALL_CHECK_SECS)
         if "iptables-legacy" in warnings:
             firewall += _run(f"{sudo}iptables-legacy-save", timeout=_FIREWALL_CHECK_SECS)[0]
-        nft = _run(f"[ ! -e /usr/sbin/nft ] || {sudo}nft list ruleset", timeout=_FIREWALL_CHECK_SECS)[0]
+        nft = _run(f"if command -v nft >/dev/null || [ -e /usr/sbin/nft ]; then {sudo}nft list ruleset; fi",
+                   timeout=_FIREWALL_CHECK_SECS)[0]
     except RuntimeError:
+        return
+    if not nft and re.search(r"^# Table .* is incompatible", firewall, re.MULTILINE):
         return
     if re.search(r"^(?:-A INPUT |:INPUT (?!ACCEPT ))", firewall, re.MULTILINE):
         return
@@ -1714,8 +1721,8 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
     type=click.IntRange(0, 24 * 60),
     default=45,
     show_default=True,
-    help="Minutes to wait for the node to be listed after registering; 0 returns right after the add. "
-    "Only with --register.",
+    help="With --register, allow this many minutes for the service port to open before adding the node and again "
+    "for the node to be listed. The port wait reserves the token's last 4 seconds for the add. 0 skips both waits.",
 )
 @click.option(
     "--ip",
@@ -1797,8 +1804,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     the portal's is written to the executor's .env) and two steps follow: the node
     is added to your account with the GPU model and count nvidia-smi reports, this host's public
     IPv4 (or --ip) and the executor's port, at --price, else the price of your last node with the same GPU and tier, else the
-    model's base price; then the node's status is polled every 15 s until it is listed (exit 0), the portal names something to fix
-    (OFFLINE or VALIDATION_FAILED, exit 1), or --wait minutes pass (exit 2). The node page URL is
+    model's base price. Unless --wait is 0, the node's status is then polled every 15 s until it is listed (exit 0),
+    the portal names something to fix (OFFLINE or VALIDATION_FAILED, exit 1), or --wait minutes pass (exit 2). The node page URL is
     printed in every case.
     """
     if ctx.args and ctx.args[0] == "status":

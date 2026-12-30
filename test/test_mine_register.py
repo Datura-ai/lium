@@ -428,6 +428,27 @@ def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(mo
     assert len(asked) == lookups
 
 
+@pytest.mark.parametrize("rules, lookups", [
+    (_INPUT_CHAIN.format("inet filter", "input", "filter", "accept", "\t\ttcp dport 8080 drop\n"), 0),
+    (None, 0),
+    ("", 1),
+])
+def test_early_check_reads_nft_on_path_or_skips_an_unreadable_ruleset(monkeypatch, tmp_path, rules, lookups) -> None:
+    asked = []
+    sbin = tmp_path / "usr/local/sbin"
+    sbin.mkdir(parents=True)
+    nft = "exit 1" if rules is None else f"echo '{rules}'"
+    for name, body in (("iptables-save", "echo ':INPUT ACCEPT [0:0]'"), ("nft", nft)):
+        tool = sbin / name
+        tool.write_text(f"#!/bin/sh\n{body}\n")
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(sbin), prepend=":")
+    monkeypatch.setattr(mine.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(mine, "_get_public_ip", lambda: asked.append(1) or "Unable to determine")
+    mine._warn_closed_ports(None, None, 8080, 2200, 2200)
+    assert len(asked) == lookups
+
+
 def test_no_early_warning_for_a_port_the_user_cannot_bind(monkeypatch) -> None:
     def deny(listener, address):
         raise PermissionError(mine.errno.EACCES, "Permission denied")
@@ -497,7 +518,8 @@ def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_
     assert [port for port, _ in listening[2:]] == [18080] * 3 and portal.calls[1]["method"] == "POST"
 
 
-@pytest.mark.parametrize("rule", ["", "-A INPUT -p tcp -m tcp --dport 8080 -j DROP\n"])
+@pytest.mark.parametrize("rule", ["", "-A INPUT -p tcp -m tcp --dport 8080 -j DROP\n",
+                                  "# Table `filter' is incompatible, use 'nft' tool.\n"])
 def test_a_502_after_setup_keeps_the_early_service_port_result(monkeypatch, tmp_path, rule) -> None:
     probe = reg.port_reachable
     target, _ = _stub_host(monkeypatch, tmp_path)
@@ -582,6 +604,29 @@ def test_a_rate_limited_port_check_is_retried_after_retry_after(
     assert result.exit_code == 0 and slept == waits, result.output
     posts = [call["url"].rsplit("/", 1)[1] for call in portal.calls if call["method"] == "POST"]
     assert posts == ["port-check"] * len(answers) + ["executors"]
+
+
+@pytest.mark.parametrize("wait, seconds_left", [("0", 3600), ("1", 4)])
+def test_wait_help_and_add_when_there_is_no_time_to_wait_for_a_closed_port(monkeypatch, tmp_path, wait, seconds_left):
+    runner = CliRunner()
+    help_text = " ".join(runner.invoke(mine.mine_command, ["--help"]).output.split())
+    assert "service port to open" in help_text and "last 4 seconds for the add" in help_text
+    assert "0 skips both waits" in help_text
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    monkeypatch.setattr(mine, "_warn_closed_ports", lambda *args: "203.0.113.7:8080")
+    monkeypatch.setattr(reg, "time", SimpleNamespace(time=lambda: NOW))
+    monkeypatch.setattr(mine, "_answer_by", lambda *args: pytest.fail("unexpected port wait"))
+    portal = _Portal()
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors", _listing())
+    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = runner.invoke(mine.mine_command, [
+        "--register", _token(exp=NOW + seconds_left), "--dir", str(target), "--wait", wait])
+
+    assert result.exit_code == 0, result.output
+    assert [call["method"] for call in portal.calls] == (["POST", "GET"] if wait == "0" else ["POST", "GET", "GET"])
 
 
 def test_a_slow_nvlink_query_does_not_use_the_time_kept_for_the_add(monkeypatch, tmp_path) -> None:

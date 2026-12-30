@@ -356,6 +356,7 @@ def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(mon
     ("0x2330", "0x030000", None, "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # H100
     ("0x2901", "0x040300", None, "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # an audio function
     ("0x2901", "0x030200", "vfio-pci", "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),
+    ("0x2b85", "0x030000", "vfio-pci", "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),
 ])
 def test_driver_advice_checks_the_apt_candidate_for_host_gpus(
         monkeypatch, tmp_path, pci_id, pci_class, module, closed, opened, told):
@@ -372,12 +373,21 @@ def test_driver_advice_checks_the_apt_candidate_for_host_gpus(
         (p100 / "vendor").write_text("0x10de\n")
         (p100 / "device").write_text("0x15f8\n")
         (p100 / "class").write_text("0x030200\n")
+        listing = 'echo "${domain}01:00.0 NVIDIA B200"\n'
+        if pci_id == "0x2b85":
+            audio = card.parent / "0000:01:00.1"
+            audio.mkdir()
+            (audio / "vendor").write_text("0x10de\n")
+            (audio / "class").write_text("0x040300\n")
+            (audio / "driver").symlink_to(tmp_path / "drivers" / module)
+            listing = ('echo "${domain}01:00.0 NVIDIA GB202 [GeForce RTX 5090]"\n'
+                       'echo "${domain}01:00.1 NVIDIA GB202 High Definition Audio Controller"\n')
         lspci = tmp_path / "lspci"
-        lspci.write_text('#!/bin/sh\n[ "$1" = -D ] && domain=0000:\n'
-                         'echo "${domain}01:00.0 NVIDIA B200"\necho "${domain}02:00.0 NVIDIA Tesla P100"\n')
+        lspci.write_text('#!/bin/sh\n[ "$1" = -D ] && domain=0000:\n' + listing
+                         + 'echo "${domain}02:00.0 NVIDIA Tesla P100"\n')
         lspci.chmod(0o755)
         monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
-        selector = ("nvidia_driver_package() { case $(lspci) in *B200*) echo nvidia-driver-580-server-open ;; "
+        selector = ("nvidia_driver_package() { case $(lspci) in *B200*|*GB202*) echo nvidia-driver-580-server-open ;; "
                     "*P100*) echo nvidia-driver-580-server ;; esac; }\n")
     script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
     script.parent.mkdir(parents=True)
