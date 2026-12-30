@@ -6624,8 +6624,9 @@ class Lium:
         Nothing is charged by this call: whoever opens ``url`` enters a card (and passes the bank's
         3-D Secure check, if it asks) and the balance is credited by Stripe's webhook once the payment
         succeeds. This is how an agent with no card of its own asks a person to pay. The card is not
-        saved for :meth:`topup_card`. The key must hold the ``billing`` scope (or be a browser
-        session); a ``read`` / ``rent`` / ``manage`` key is refused with :class:`LiumPermissionError`.
+        saved for :meth:`topup_card`. A default personal key is enough (``rent``, ``manage`` or
+        ``billing`` scope); a key with only ``read`` is refused with :class:`LiumPermissionError`.
+        A team workspace key cannot open the page; ask the team's billing owner to top up.
 
         Args:
             amount_usd: At least $10, the platform's top-up minimum.

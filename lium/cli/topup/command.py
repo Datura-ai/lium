@@ -56,7 +56,7 @@ def saved_billing_key_matches_rent_key() -> bool:
 
 def billing_client() -> Lium:
     """The client for money routes: the `billing` key when one is set (LIUM_BILLING_API_KEY, then
-    `[api] billing_api_key`, which `lium signup --billing-key` writes), else the usual key.
+    LIUM_API_BILLING_API_KEY or `[api] billing_api_key`, which `lium signup --billing-key` writes), else the usual key.
 
     A billing key belongs to one account. Under a workspace the workspace's own key pays, so the money
     lands on the balance the workspace rents from."""
@@ -293,9 +293,24 @@ def link_command(amount: float, wait: float | None, json_output: bool):
     For an agent with no card of its own: it hands the printed `url` (Stripe Checkout) to
     a person, who enters a card there — and passes the bank's 3-D Secure check if it asks.
     The balance is credited by Stripe's webhook seconds after the payment. The card is
-    not saved for `lium topup card`. The key must hold the `billing` scope:
-    LIUM_BILLING_API_KEY, else `[api] billing_api_key` (written by
-    `lium signup --billing-key`), else the usual key.
+    not saved for `lium topup card`. A default key is enough (`rent`, `manage` or `billing`
+    scope) for a personal account. A team workspace key cannot open the page; ask the
+    team's billing owner to top up.
+
+    The credit goes to the account of the key used. A billing key can belong to a
+    different account than the login key.
+
+    A selected workspace bypasses both billing key settings. `-w` or LIUM_WORKSPACE
+    requires the workspace's key. An exported login key takes priority over a
+    `lium workspaces use` default.
+
+    Outside a workspace, LIUM_BILLING_API_KEY wins. Otherwise, exporting
+    LIUM_API_API_KEY or LIUM_API_KEY skips the saved billing key.
+
+    If none of these three keys is set, the CLI compares the saved login key's tag
+    with api.billing_key_for (overridden by LIUM_API_BILLING_KEY_FOR). On a match
+    it uses api.billing_api_key (overridden by LIUM_API_BILLING_API_KEY). With no
+    match or no billing key, it uses the login key.
 
     With `--wait SECONDS` the command waits for the credit: the link is printed first (on
     stderr under --json, as one JSON line with `"event": "handoff"`), and the final document

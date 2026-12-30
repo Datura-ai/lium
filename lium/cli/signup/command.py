@@ -40,9 +40,10 @@ def signup_command(email: str | None, no_email: bool, display_name: str | None, 
     To set your own password, prefer LIUM_SIGNUP_PASSWORD over --password:
     a flag value is left behind in the shell history and in `ps` output.
 
-    --billing-key also mints a second key that holds only the `billing` scope, so an
-    agent can top up with `lium topup link` / `lium topup create` without a browser
-    login; the account's first key (read, rent, manage) never moves money. A billing
+    The first key (read, rent, manage) already works with `lium topup link` and
+    `lium topup create`. --billing-key adds a second key with only the `billing` scope
+    for `lium topup card` and `lium transfer`. `lium fund --gamma` needs `billing`
+    on the login key; it does not select the second key automatically. A billing
     key that cannot be minted is reported, not fatal: the account and its first key stand.
 
     --no-email makes an account with no e-mail and no password (the fastest path: one

@@ -6,6 +6,7 @@ started the payment has returned. `--wait` polls the balance and reports `second
 """
 
 import json
+from pathlib import Path
 
 import pytest
 import responses
@@ -241,6 +242,24 @@ def test_link_prints_the_page_the_baseline_and_the_handoff(fake_lium):
     assert out["balance_before"] == 0.0
     assert out["handoff"]["step"] == "card_payment"
     assert "credited" not in out
+
+
+def test_link_help_says_which_account_gets_the_credit():
+    result = CliRunner().invoke(cli, ["topup", "link", "--help"])
+
+    assert result.exit_code == 0, result.output
+    words = " ".join(result.output.split())
+    assert "A team workspace key cannot open the page" in words
+    assert "The credit goes to the account of the key used" in words
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "agents.md").read_text()
+    for section in (result.output, guide):
+        words = " ".join(section.replace("`", "").split())
+        assert "A selected workspace bypasses both billing key settings" in words
+        assert "Outside a workspace, LIUM_BILLING_API_KEY wins" in words
+        assert "LIUM_API_API_KEY or LIUM_API_KEY skips the saved billing key" in words
+        assert "saved login key's tag with api.billing_key_for (overridden by LIUM_API_BILLING_KEY_FOR)" in words
+        assert "On a match it uses api.billing_api_key (overridden by LIUM_API_BILLING_API_KEY)" in words
+        assert "A billing key can belong to a different account than the login key" in words
 
 
 def test_link_uses_the_billing_key_from_the_environment(fake_lium, monkeypatch):
