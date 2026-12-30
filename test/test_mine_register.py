@@ -560,14 +560,20 @@ def test_a_502_after_setup_keeps_the_early_service_port_result(monkeypatch, tmp_
     assert ports == ([8080, 8080] if rule else [8080, 2200, 8080, 8080, 8080])
 
 
-@pytest.mark.parametrize("seconds_left, retry_after, probe_secs, methods", [
-    (60, None, 0, ["POST", "GET", "POST", "GET"]),
-    (5, "7", 0, ["POST", "GET", "POST", "GET"]),
-    (5, None, 2, ["POST", "POST", "GET", "GET"]),   # the port check used up the wait: the one read is left for the add
+@pytest.mark.parametrize("seconds_left, retry_after, probe_secs, start_secs, methods", [
+    (60, None, 0, 0, ["POST", "GET", "POST", "GET"]),
+    (5, "7", 0, 0, ["POST", "GET", "POST", "GET"]),
+    (5, None, 2, 0, ["POST", "POST", "GET", "GET"]),   # the port check used up the wait: the one read is left for the add
+    (5, None, 0.997, 0.002, ["POST", "POST", "GET", "GET"]),   # it left 1 ms, and the next thread starts after that
 ])
 def test_a_port_check_does_not_cost_a_rerun_its_node_url(
-        monkeypatch, tmp_path, seconds_left, retry_after, probe_secs, methods) -> None:
+        monkeypatch, tmp_path, seconds_left, retry_after, probe_secs, start_secs, methods) -> None:
     port_reachable, passed = reg.port_reachable, []
+
+    class SlowThread(threading.Thread):
+        def start(self):
+            passed.append(start_secs)
+            super().start()
 
     def probe(*args):
         try:
@@ -576,6 +582,7 @@ def test_a_port_check_does_not_cost_a_rerun_its_node_url(
             passed.append(probe_secs)
 
     target, _ = _stub_host(monkeypatch, tmp_path)
+    monkeypatch.setattr(threading, "Thread", SlowThread)
     monkeypatch.setattr(reg, "port_reachable", probe)
     clock = SimpleNamespace(time=lambda: NOW, monotonic=lambda: sum(passed), sleep=lambda secs: secs and pytest.fail("waited for port"))
     monkeypatch.setattr(mine, "time", clock)

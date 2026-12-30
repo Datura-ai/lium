@@ -2227,11 +2227,11 @@ def _answer_by(deadline: float, ask):
     name lookup and starts again with each page. Daemon thread: a stuck request must not hold up the exit."""
     import threading
 
-    if time.monotonic() >= deadline:   # asked all the same, it would use up a rate limit the add needs
-        return None
     answers = []
 
     def run() -> None:
+        if time.monotonic() >= deadline:   # checked in the thread: it can start late
+            return
         try:
             answers.append((ask(), None))
         except Exception as exc:
