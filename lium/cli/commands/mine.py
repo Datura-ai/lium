@@ -694,12 +694,16 @@ def _image_store_root(plugin_selector: str = "") -> str:
                 elif argument.startswith("--config-file="):
                     config_path = argument.partition("=")[2]
             try:
-                configured = json.loads(Path(config_path).read_text())
-            except (OSError, ValueError):
-                configured = {}
-            address = configured.get("containerd", "") if isinstance(configured, dict) else ""
-            if not isinstance(address, str):
-                address = ""
+                try:
+                    config = Path(config_path).read_text()
+                except PermissionError:
+                    config = _run(f"sudo -n cat -- {shlex.quote(config_path)}", timeout=5)[0]
+                configured = json.loads(config)
+            except (OSError, RuntimeError, ValueError):
+                return ""
+            address = configured.get("containerd") if isinstance(configured, dict) else None
+            if not isinstance(address, str) or not address.strip() or "\0" in address:
+                return ""
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     plugin = _run(f"{sudo}ctr --address {shlex.quote(address)} plugins ls -d "
                   + shlex.quote(plugin_selector or f"type==io.containerd.snapshotter.v1,id=={driver}"),

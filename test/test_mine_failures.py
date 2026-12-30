@@ -118,16 +118,39 @@ def test_failed_step_probes_do_not_send_netrc_credentials(monkeypatch):
 
 
 @pytest.mark.parametrize("dockerd, images_gib, stops", [
-    ("/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock", 46, True),
+    ("/usr/bin/dockerd -H fd:// --containerd=/run/docker/containerd.sock", 46, True),
+    ("/usr/bin/dockerd --config-file /custom/daemon.json", 46, True),
+    ("/usr/bin/dockerd --config-file=/private/daemon.json", 46, True),
+    ("/usr/bin/dockerd --config-file /timeout/daemon.json", 46, False),
     ("/usr/bin/dockerd -H fd://", 30, False),   # its own containerd: the system's one is not asked
 ])
-def test_docker_26_names_no_containerd_so_its_command_line_or_a_warning_does(monkeypatch, tmp_path, dockerd, images_gib, stops):
+def test_docker_26_uses_the_daemons_containerd_socket_or_warns(monkeypatch, tmp_path, dockerd, images_gib, stops):
+    config = '{"containerd": "/run/docker/containerd.sock"}'
+
+    def read_text(path):
+        if path == Path("/etc/docker/daemon.json"):
+            return "{}"
+        if path == Path("/custom/daemon.json"):
+            return config
+        raise PermissionError(path)
+
+    def run(cmd, **kwargs):
+        if cmd == "sudo -n cat -- /private/daemon.json":
+            assert kwargs["timeout"] > 0
+            return config, ""
+        if cmd == "sudo -n cat -- /timeout/daemon.json":
+            raise RuntimeError("timed out")
+        if "ctr --address" in cmd:
+            assert stops
+        return next((value for part, value in answers.items() if part in cmd), ""), ""
+
     answers = {".DriverStatus": '[["driver-type","io.containerd.snapshotter.v1"]]', ".Driver}": "overlayfs\n",
                ".DockerRootDir": "/docker\n", "docker.pid": f"{dockerd}\n",
-               "ctr --address /run/containerd/containerd.sock ": "Exports:\n      root      /images\n"}
+               "ctr --address /run/docker/containerd.sock ": "Exports:\n      root      /images\n"}
     warnings = []
+    monkeypatch.setattr(Path, "read_text", read_text)
     monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
-    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
         free={"/docker": 135, "/images/snapshots": images_gib}[path] * 1024**3))
     monkeypatch.setattr(mine.console, "warning", warnings.append)
@@ -138,23 +161,6 @@ def test_docker_26_names_no_containerd_so_its_command_line_or_a_warning_does(mon
     else:
         mine._check_free_disk(tmp_path)
         assert "only /docker was checked" in warnings[0] and "130 GiB" in warnings[0]
-
-
-def test_docker_26_reads_containerd_socket_from_daemon_config(monkeypatch, tmp_path):
-    config = tmp_path / "daemon.json"
-    config.write_text('{"containerd": "/run/docker/containerd.sock"}')
-    answers = {".DriverStatus": '[["driver-type","io.containerd.snapshotter.v1"]]', ".Driver}": "overlayfs\n",
-               ".DockerRootDir": "/docker\n", "docker.pid": f"/usr/bin/dockerd --config-file {config}\n",
-               "ctr --address /run/docker/containerd.sock ": "Exports:\n      root      /images\n"}
-    warnings = []
-    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
-    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
-    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
-        free={"/docker": 135, "/images/snapshots": 46}[path] * 1024**3))
-    monkeypatch.setattr(mine.console, "warning", warnings.append)
-    with pytest.raises(Exception, match="46.0 GiB free on /images/snapshots, 130 GiB needed"):
-        mine._check_free_disk(tmp_path)
-    assert not warnings
 
 
 def test_a_failed_step_shows_its_error_before_a_name_lookup_that_hangs(monkeypatch, tmp_path):
