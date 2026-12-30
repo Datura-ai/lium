@@ -223,6 +223,7 @@ _IMAGE_DISKS = [
     ("io.containerd.snapshotter.v1", 190, 46, 50, False, SERVICE_SOCKET, False, 4),   # with the idle jobs' cache it is 50: a warning
     ("io.containerd.snapshotter.v1", 190, 45, 50, False, SERVICE_SOCKET, True, 4),    # not even with it
     ("io.containerd.snapshotter.v1", 190, 0, 50, False, SERVICE_SOCKET, True, 50),     # enough cache, but Docker can't write
+    ("io.containerd.snapshotter.v1", 190, 40, 50, False, SERVICE_SOCKET, True, 12),   # 12 GiB of sparse cache, 6 GiB used: 46
     ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, 0),
     ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, 4),    # Docker's cache is on another disk
     ("io.containerd.snapshotter.v1", 190, 190, 0, False, SERVICE_SOCKET, True, 4),
@@ -294,7 +295,8 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
             raise PermissionError(path)
         if free[path] == 14:
             return SimpleNamespace(total=128.4 * 1024**3, used=114.4 * 1024**3, free=14 * 1024**3)
-        return SimpleNamespace(total=1024**4, used=0, free=free[path] * 1024**3)
+        used = 6 if free[path] == 40 else 100
+        return SimpleNamespace(total=1024**4, used=used * 1024**3, free=free[path] * 1024**3)
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
     monkeypatch.setattr(mine, "_run", run)
@@ -362,10 +364,10 @@ def test_a_disk_over_90_percent_full_stops_an_idle_node(
 
 @pytest.mark.parametrize("data_dir, folder, disk, stops, free_gib, used_gib", [
     # the Sysbox setup's plugin: no mount of it covers its folder, so the volumes are in the plugin's own files
-    ("/docker/loopback", "/docker/plugins/bb/rootfs/docker/loopback", 1, False, 46, 0),
-    ("/srv/data/volumes", "/old store/volumes", 1, False, 46, 0),
-    ("/srv/data/volumes", "/old store/volumes", None, True, 46, 0),   # Docker did not say in time which containers mount them
-    ("/srv/data/volumes", "/old store/volumes", 2, True, 46, 0),    # on another disk than Docker's
+    ("/docker/loopback", "/docker/plugins/bb/rootfs/docker/loopback", 1, False, 46, 100),
+    ("/srv/data/volumes", "/old store/volumes", 1, False, 46, 100),
+    ("/srv/data/volumes", "/old store/volumes", None, True, 46, 100),   # Docker did not say in time which containers mount them
+    ("/srv/data/volumes", "/old store/volumes", 2, True, 46, 100),    # on another disk than Docker's
     ("/srv/data/volumes", "/old store/volumes", 1, False, 180, 1868),   # 91 % full, 89 % without the volume
 ])
 def test_the_disk_check_reads_the_volume_plugins_own_folder(

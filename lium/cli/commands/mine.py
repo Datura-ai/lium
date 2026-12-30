@@ -922,7 +922,8 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
             continue
         # the idle jobs' volumes are Docker's, so removing them makes room on Docker's own filesystem only
         enough = max(listing_gib * GIB - free, usage.used - 0.9 * usage.total)
-        cache = _job_volume_bytes(docker_root, enough) if directory == docker_root else 0
+        # a sparse cache can be reported larger than what is used; liumd credits no more than that
+        cache = min(_job_volume_bytes(docker_root, enough), usage.used) if directory == docker_root else 0
         if free < advised_gib * GIB:
             minimum_gib = 1 if free + cache >= listing_gib * GIB else listing_gib
             if free < minimum_gib * GIB:
