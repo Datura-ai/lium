@@ -571,7 +571,7 @@ def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, 
     portal = _Portal()
     portal.on("POST", "/executors/port-check",
               _rate_limited(retry_after) if retry_after else _Resp(200, {"reachable": False}))
-    portal.on("GET", "/executors", _listing_with_gpus("NVIDIA L4", 1))
+    portal.on("GET", "/executors", _listing_with_gpus("NVIDIA L4", 1), _rate_limited())   # one read left in the rate window
     portal.on("POST", "/executors", _Resp(400, {"detail": reg._ALREADY_EXISTS}))
     portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
     monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
@@ -580,7 +580,7 @@ def test_a_port_check_does_not_cost_a_rerun_its_node_url(monkeypatch, tmp_path, 
         "--register", _token(exp=NOW + seconds_left), "--dir", str(target), "--wait", "5"])
 
     assert result.exit_code == 0 and "/nodes/node-1" in result.output, result.output
-    assert [call["method"] for call in portal.calls] == ["POST", "GET", "POST", "GET", "GET"]
+    assert [call["method"] for call in portal.calls] == ["POST", "GET", "POST", "GET"]
 
 
 @pytest.mark.parametrize("seconds_left, answers, list_limit, waits", [
@@ -661,23 +661,6 @@ def test_a_slow_nvlink_query_does_not_use_the_time_kept_for_the_add(monkeypatch,
         "--register", _token(exp=NOW + 8), "--dir", str(target), "--wait", "1"])
 
     assert result.exit_code == 2 and added == [5], result.output   # 2: added, not in the node list yet
-
-
-def test_a_node_found_while_waiting_is_not_looked_up_again_after_the_add(monkeypatch, tmp_path) -> None:
-    """A rerun with a closed port and one node-list read left in the rate window: the duplicate is still their own node."""
-    target, _ = _stub_host(monkeypatch, tmp_path)
-    monkeypatch.setattr(reg, "port_reachable", lambda *a: False)
-    portal = _Portal()
-    portal.on("GET", "/executors", _listing(), _rate_limited())
-    portal.on("POST", "/executors", _Resp(400, {"detail": reg._ALREADY_EXISTS}))
-    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
-    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
-
-    result = CliRunner().invoke(mine.mine_command, [
-        "--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "1"])
-
-    assert result.exit_code == 0 and "Node already in the portal" in result.output, result.output
-    assert [call["method"] for call in portal.calls] == ["GET", "POST", "GET"]
 
 
 def test_a_token_that_ends_during_the_setup_does_not_wait_for_the_port(monkeypatch, tmp_path) -> None:
