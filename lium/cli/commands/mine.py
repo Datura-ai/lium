@@ -11,6 +11,7 @@ import signal
 import socket
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Optional, Tuple
 
 import click
@@ -792,19 +793,25 @@ def _unused_ubuntu_volume(path: str) -> int:
     return int(free) if free.isdigit() else 0
 
 
-def _job_cache_bytes() -> int:
-    """The volumes that hold the idle jobs' downloads: a rental removes them, so the listing counts them as free."""
+def _job_volume_bytes(docker_root: str) -> int:
+    """The idle jobs' volumes on Docker's own filesystem: a rental removes them, so the listing counts them as free."""
+    sudo = "" if os.geteuid() == 0 else "sudo -n "
+    # a job's working volume is a sparse file of our volume plugin: the blocks it takes, 512 bytes each
+    files = shlex.quote(f"stat -c '%b %n' {shlex.quote(docker_root)}/vloopback*/volume_*")
     try:
+        labelled = _run("docker volume ls -q --filter label=io.lium.workload=filler", timeout=_QUICK_CHECK_SECS)[0].split()
+        blocks = _run(f"{sudo}sh -c {files}", check=False, timeout=_QUICK_CHECK_SECS)[0]
         containers = _run("docker ps -a --no-trunc --format '{{.Names}} {{.Mounts}}'", timeout=_QUICK_CHECK_SECS)[0]
         volumes = _run("docker system df -v --format '{{range .Volumes}}{{println .Name .Size}}{{end}}'", timeout=120)[0]
-    except Exception:   # not known: no cache
+    except Exception:   # not known: nothing
         return 0
     # as liumd's machine_specs.rs counts it: not what another container mounts, a job's cache up to the size in its name
     in_use = set()
     for names, _, mounts in (line.partition(" ") for line in containers.splitlines()):
         if not all(name.startswith("filler_") for name in names.split(",")):
             in_use.update(mounts.split(","))
-    total = 0
+    total = sum(int(count) * 512 for count, _, path in (line.partition(" ") for line in blocks.splitlines())
+                if os.path.basename(path) in labelled and os.path.basename(path) not in in_use)
     for name, limit_gb, size, unit in re.findall(
             r"^((?:engy|dphn)_cache_\S*|job_cache_(\d+)gb_[0-9a-f]{12}) ([\d.]+)([kMGTP]?)B$", volumes, re.MULTILINE):
         if name not in in_use:
@@ -817,14 +824,18 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False):
     """`pulled`: this run has just downloaded the images, so nothing more is to come."""
     from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
-    def free_on(path: str) -> int:
+    def usage_on(path: str) -> SimpleNamespace:
         try:
-            return shutil.disk_usage(path).free
+            return shutil.disk_usage(path)
         except FileNotFoundError:
-            return shutil.disk_usage("/").free
+            return shutil.disk_usage("/")
         except PermissionError:  # only root may look below /var/lib/docker, where Docker's own containerd keeps its data
-            blocks, size = _run(f"sudo -n stat -f -c '%a %S' {shlex.quote(path)}", timeout=_QUICK_CHECK_SECS)[0].split()
-            return int(blocks) * int(size)
+            available, size, blocks, unused = map(int, _run(
+                f"sudo -n stat -f -c '%a %S %b %f' {shlex.quote(path)}", timeout=_QUICK_CHECK_SECS)[0].split())
+            return SimpleNamespace(total=blocks * size, used=(blocks - unused) * size, free=available * size)
+
+    def free_on(path: str) -> int:
+        return usage_on(path).free
 
     docker_root = _run("docker info --format '{{.DockerRootDir}}'", check=False)[0].strip() or "/var/lib/docker"
     # Docker 29's image store keeps the images and the containers' files there, whatever Docker's own directory is
@@ -850,8 +861,9 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False):
             f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
             f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
-    # the listing counts the tightest of these; one that shares the images' disk has passed the higher limit above
+    # the listing counts the tightest of these; one that shares the images' disk has passed the higher free-space limit above
     directories = {docker_root: "Docker's own directory", plugin_root: "the directory of Docker's image store"}
+    directories.setdefault(store_root, "where Docker unpacks the images")
     downloads, devices = [], {}
     if address:   # every pull also writes the packed layers and the store's index, and each folder can be a disk of its own
         content = _plugin_export(address, "type==io.containerd.content.v1,id==content")
@@ -870,18 +882,28 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False):
         if not directory or device in checked or (directory not in (docker_root, plugin_root) and directory not in devices):
             continue
         checked.add(device)
-        free = free_on(directory)
+        usage = usage_on(directory)
+        free, full = usage.free, usage.used > 0.9 * usage.total
         if not cached and free < (50 + NODE_IMAGES_GIB) * GIB and device in map(devices.get, downloads):
             console.warning(f"The node's images are downloaded to {directory} too, and it needs 50 GiB free after that. "
                             f"With less than {50 + NODE_IMAGES_GIB} GiB free now, it can get too full.")
-        if free >= 50 * GIB:
+        if free >= 50 * GIB and not full:
             continue
-        # the idle jobs' cache is in Docker's volumes, so it makes room on Docker's own filesystem only
-        minimum_gib = 1 if directory == docker_root and free + _job_cache_bytes() >= 50 * GIB else 50
-        if free < minimum_gib * GIB:
-            raise Exception(f"Not enough free disk: {free / GIB:.1f} GiB free on {directory}, {name}, "
-                            f"{minimum_gib} GiB needed.")
-        console.warning(f"Less than 50 GiB free on {directory}, {name}. The node may not be listed.")
+        # the idle jobs' volumes are Docker's, so removing them makes room on Docker's own filesystem only
+        cache = _job_volume_bytes(docker_root) if directory == docker_root else 0
+        if free < 50 * GIB:
+            minimum_gib = 1 if free + cache >= 50 * GIB else 50
+            if free < minimum_gib * GIB:
+                raise Exception(f"Not enough free disk: {free / GIB:.1f} GiB free on {directory}, {name}, "
+                                f"{minimum_gib} GiB needed.")
+            console.warning(f"Less than 50 GiB free on {directory}, {name}. The node may not be listed.")
+        used = usage.used - cache
+        if used > 0.9 * usage.total:   # the listing hides an idle node above 90 %, however much is free
+            text = (f"{directory}, {name}, is {100 * used / usage.total:.1f}% full. An idle node is listed only up to 90%: "
+                    f"free at least {(used - 0.9 * usage.total) / GIB:.1f} GiB there.")
+            if not _rental_pods():
+                raise Exception(f"Not enough free disk: {text}")
+            console.warning(text)   # a renter's files may fill it, and a rented node keeps running
 
 
 def _settle_sudo():

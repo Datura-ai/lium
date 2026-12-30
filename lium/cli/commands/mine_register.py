@@ -393,6 +393,8 @@ def register_node(
         detail = _detail(e)
         if status == 400 and _ALREADY_EXISTS in detail:
             already = True
+            if "NODE_REGISTERED_ELSEWHERE" in detail:   # the address moved to another account since the caller's read
+                listed_node = None
         elif status == 400 and _UNSUPPORTED_GPU in detail:
             raise RegisterError(
                 _unknown_gpu_message(gpu_type, _known_gpu_types())

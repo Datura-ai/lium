@@ -1574,6 +1574,17 @@ def test_a_validated_node_without_a_measured_count_keeps_its_declared_count() ->
         )
 
 
+def test_a_node_listed_before_the_add_is_not_used_once_another_account_holds_the_address(monkeypatch) -> None:
+    portal = _Portal()
+    portal.on("POST", "/executors", _Resp(400, {"detail": {
+        "code": "NODE_REGISTERED_ELSEWHERE", "message": f"A node {reg._ALREADY_EXISTS} under another account."}}))
+    monkeypatch.setattr(reg, "find_node_after_add", lambda *a, **k: None)
+    with pytest.raises(reg.RegisterError, match="not in this account's node list"):
+        reg.register_node(
+            _http(portal), miner_hotkey=HOTKEY, gpu_type="NVIDIA L4", gpu_count=1, ip_address="203.0.113.7", port=8080,
+            price_per_gpu=0.11, listed_node={"id": "node-1", "gpu_type": "NVIDIA L4", "gpu_count": 1})
+
+
 def test_a_validated_48gb_rtx_4090_rerun_is_accepted_below_the_cli_window() -> None:
     row = {
         "id": "node-1",

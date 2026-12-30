@@ -153,7 +153,7 @@ def test_docker_26_uses_the_daemons_containerd_socket_or_warns(monkeypatch, tmp_
     monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
     monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
-        free={"/docker": 135, "/images/snapshots": images_gib}[path] * 1024**3))
+        total=1024**4, used=0, free={"/docker": 135, "/images/snapshots": images_gib}[path] * 1024**3))
     monkeypatch.setattr(mine.console, "warning", warnings.append)
     if stops:
         with pytest.raises(Exception, match="46.0 GiB free on /images/snapshots, 130 GiB needed"):
@@ -256,10 +256,13 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     answers = {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}": "overlayfs\n", ".DockerRootDir": "/docker\n",
                ".Containerd.Address": f"{socket}\n",
                "id==content": "  root  /content" if download else "", "id==bolt": "  path  /bolt/meta.db" if download else "",
-               "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S' /images/snapshots": f"{images_gib * 1024**2} 1024\n",
+               "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S %b %f' /images/snapshots": f"{images_gib * 1024**2} 1024 {1024**3} {1024**3}\n",
                # liumd counts cache_gib and 1 GB of these: not a provider's volume, nor a job's cache over its limit
-               "docker ps -a": "filler_a dphn_cache_c,/etc/hosts\nprovider_job /data,engy_cache_held\n",
-               "docker system df": f"pod_data 900GB\nengy_cache_held 90GB\njob_cache_mydata 90GB\ndphn_cache_c {cache_gib * 1.074:.3f}GB\n"
+               "docker volume ls": "volume_a\nvolume_held\n",
+               "/docker/vloopback*/volume_*": f"{cache_gib * 1024**2} /docker/vloopback-v3/volume_a\n"
+                                               "190000000 /docker/vloopback-v3/volume_held\n190000000 /docker/vloopback-v3/volume_pod\n",
+               "docker ps -a": "filler_a volume_a,dphn_cache_c,/etc/hosts\nprovider_job /data,engy_cache_held,volume_held\n",
+               "docker system df": f"pod_data 900GB\nengy_cache_held 90GB\njob_cache_mydata 90GB\ndphn_cache_c {cache_gib * 0.537:.3f}GB\n"
                                    "job_cache_1gb_0123456789ab 90GB\nengy_cache_b 12.5MB\n",
                "df --output=source": "Filesystem\n/dev/sda1\n"}
 
@@ -276,7 +279,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     def disk_usage(path):
         if path == "/images/snapshots" and socket == OWN_SOCKET:
             raise PermissionError(path)
-        return SimpleNamespace(free=free[path] * 1024**3)
+        return SimpleNamespace(total=1024**4, used=0, free=free[path] * 1024**3)
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
     monkeypatch.setattr(mine, "_run", run)
@@ -305,6 +308,38 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     else:
         assert ["50 GiB free on /docker," in text for text in warnings] == ([True] if not stops and docker_gib < 50 else [])
     assert len(lookups) == (0 if store == "overlay2" else 2)
+
+
+@pytest.mark.parametrize("directory, total_gib, used_gib, cache_gib, rentals, stops", [
+    ("/docker", 1024, 964, 0, [], True),               # 60 GiB free, but 94 % used: the listing hides the idle node
+    ("/docker", 1024, 964, 50, [], False),             # 89 % without the idle jobs' cache
+    ("/docker", 1024, 964, 0, ["pod_a"], False),       # rented: a warning
+    ("/images", 1024, 964, 50, [], True),              # Docker's cache is on another disk
+    ("/images/snapshots", 4096, 3900, 50, [], True),   # 196 GiB free
+    ("/content", 1024, 964, 50, [], True),
+])
+def test_a_disk_over_90_percent_full_stops_an_idle_node(
+        monkeypatch, tmp_path, directory, total_gib, used_gib, cache_gib, rentals, stops):
+    answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker\n",
+               "stat -Lc": "1 /docker\n2 /images\n3 /images/snapshots\n4 /content\n"}
+    warnings, gib = [], 1024**3
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine, "_containerd_address", lambda: SERVICE_SOCKET)
+    monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
+    monkeypatch.setattr(mine, "_plugin_export", lambda address, selector: "/content" if "content" in selector else "")
+    monkeypatch.setattr(mine, "_job_volume_bytes", lambda docker_root: cache_gib * gib)
+    monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        total=total_gib * gib, used=used_gib * gib, free=(total_gib - used_gib) * gib) if path == directory
+        else SimpleNamespace(total=1024 * gib, used=0, free=1024 * gib))
+    if stops:
+        with pytest.raises(Exception, match=f"Not enough free disk: {directory}, .*% full"):
+            mine._check_free_disk(tmp_path, pulled=True)
+        assert not warnings
+    else:
+        mine._check_free_disk(tmp_path, pulled=True)
+        assert ["94.1% full" in text for text in warnings] == ([True] if rentals else [])
 
 
 @pytest.mark.parametrize("source, unused_gib, offered", [
