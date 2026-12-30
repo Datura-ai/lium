@@ -90,6 +90,16 @@ def test_request_machine_auto_rent_refuses_an_unknown_template_before_sending(mo
     assert sent == []
 
 
+def test_auto_rent_help_and_sdk_docs_exclude_transfers_from_administrator_accounts():
+    # the server does not count what an administrator account sends
+    result = CliRunner().invoke(cli, ["request", "--help"])
+
+    assert result.exit_code == 0, result.output
+    for text in (result.output, Lium.request_machine.__doc__ or ""):
+        plain = " ".join(text.split())
+        assert "credits from another account (not from an administrator account)" in plain
+
+
 def test_request_command_auto_rent_names_the_missing_flags(monkeypatch):
     sent = []
     _lium(monkeypatch, sent)
