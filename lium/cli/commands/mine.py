@@ -932,7 +932,8 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
             text = (f"{directory}, {name}, is {100 * used / usage.total:.1f}% full. An idle node is listed only up to 90%: "
                     f"free at least {(used - 0.9 * usage.total) / GIB:.1f} GiB there.")
             if unsized:
-                text += " The idle jobs' volumes are included here; the listing counts them as free."
+                text = (f"Docker disk usage on {directory} is {100 * used / usage.total:.1f}% before any credit for reclaimable "
+                        "idle-job volumes. An idle node needs reported utilization of 90% or less.")
             elif not _rental_pods():
                 raise Exception(f"Not enough free disk: {text}")
             console.warning(text)   # a renter's files may fill it, and a rented node keeps running
