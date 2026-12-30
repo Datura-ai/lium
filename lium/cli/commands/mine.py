@@ -680,9 +680,26 @@ def _image_store_root(plugin_selector: str = "") -> str:
     if not address:   # Docker before 27 doesn't say: its service's command line does
         dockerd = _run('ps -o args= -p "$(cat /var/run/docker.pid)"', check=False, timeout=_QUICK_CHECK_SECS)[0]
         flag = re.search(r"\s--containerd[= ](\S+)", dockerd)
-        if not flag:
-            return ""
-        address = flag[1]
+        if flag:
+            address = flag[1]
+        else:
+            config_path = "/etc/docker/daemon.json"
+            try:
+                daemon_args = shlex.split(dockerd)
+            except ValueError:
+                daemon_args = []
+            for index, argument in enumerate(daemon_args):
+                if argument == "--config-file" and index + 1 < len(daemon_args):
+                    config_path = daemon_args[index + 1]
+                elif argument.startswith("--config-file="):
+                    config_path = argument.partition("=")[2]
+            try:
+                configured = json.loads(Path(config_path).read_text())
+            except (OSError, ValueError):
+                configured = {}
+            address = configured.get("containerd", "") if isinstance(configured, dict) else ""
+            if not isinstance(address, str):
+                address = ""
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     plugin = _run(f"{sudo}ctr --address {shlex.quote(address)} plugins ls -d "
                   + shlex.quote(plugin_selector or f"type==io.containerd.snapshotter.v1,id=={driver}"),

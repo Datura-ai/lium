@@ -140,6 +140,23 @@ def test_docker_26_names_no_containerd_so_its_command_line_or_a_warning_does(mon
         assert "only /docker was checked" in warnings[0] and "130 GiB" in warnings[0]
 
 
+def test_docker_26_reads_containerd_socket_from_daemon_config(monkeypatch, tmp_path):
+    config = tmp_path / "daemon.json"
+    config.write_text('{"containerd": "/run/docker/containerd.sock"}')
+    answers = {".DriverStatus": '[["driver-type","io.containerd.snapshotter.v1"]]', ".Driver}": "overlayfs\n",
+               ".DockerRootDir": "/docker\n", "docker.pid": f"/usr/bin/dockerd --config-file {config}\n",
+               "ctr --address /run/docker/containerd.sock ": "Exports:\n      root      /images\n"}
+    warnings = []
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        free={"/docker": 135, "/images/snapshots": 46}[path] * 1024**3))
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    with pytest.raises(Exception, match="46.0 GiB free on /images/snapshots, 130 GiB needed"):
+        mine._check_free_disk(tmp_path)
+    assert not warnings
+
+
 def test_a_failed_step_shows_its_error_before_a_name_lookup_that_hangs(monkeypatch, tmp_path):
     import threading
 
