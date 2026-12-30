@@ -1016,9 +1016,9 @@ def _warn_closed_ports(http, ip: str | None, ports: dict[int, int]) -> None:
         return
     if firewall != "-P INPUT ACCEPT":
         return
-    # the INPUT chains of the "ip" tables are iptables' own, read above
-    for family, chains in re.findall(r"^table (ip|inet) \S+ \{(.*?)^\}", nft, re.MULTILINE | re.DOTALL):
-        if "hook input" in (re.sub(r"chain INPUT \{.*?\}", "", chains, flags=re.DOTALL) if family == "ip" else chains):
+    # chain INPUT of table "ip filter" is iptables' own, read above; no other table's chain was read
+    for table, chains in re.findall(r"^table ((?:ip|inet) \S+) \{(.*?)^\}", nft, re.MULTILINE | re.DOTALL):
+        if "hook input" in (re.sub(r"chain INPUT \{.*?\}", "", chains, flags=re.DOTALL) if table == "ip filter" else chains):
             return
     ip = ip or _get_public_ip()
     if ip == "Unable to determine":   # step 7 asks again

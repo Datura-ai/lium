@@ -402,6 +402,7 @@ _INPUT_CHAIN = "table {} {{\n\tchain {} {{\n\t\ttype filter hook input priority 
     ("timeout", "", 0),
     ("ACCEPT", "timeout", 0),
     ("ACCEPT", _INPUT_CHAIN.format("inet filter", "input"), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("ip hostfw", "INPUT"), 0),   # iptables -S does not read this table
     ("ACCEPT", _INPUT_CHAIN.format("ip filter", "INPUT") + _INPUT_CHAIN.format("ip6 filter", "INPUT"), 1),   # iptables' own
 ])
 def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(monkeypatch, policy, nft, lookups) -> None:
