@@ -81,3 +81,9 @@ def test_an_exact_match_is_listed_as_before(monkeypatch):
 
     assert [node["id"] for node in json.loads(result.stdout)] == [ONE_FREE]
     assert "larger nodes" not in result.stderr
+
+
+def test_sdk_ls_is_cheapest_per_gpu_first_and_unpriced_last(monkeypatch):
+    rows = [{**_row(node_id, 8, 1), "price_per_gpu": price} for node_id, price in (("dear", 9.0), ("unpriced", 0), ("cheap", 2.0))]
+
+    assert [e.id for e in _use_api(monkeypatch, rows).ls()] == ["cheap", "dear", "unpriced"]

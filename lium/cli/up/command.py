@@ -272,8 +272,8 @@ def up_command(
     """\b
     Create a new GPU pod on a node.
     \b
-    The node's $/h price is charged per second, from deploy until the pod is
-    removed, with no minimum.
+    The node's $/h price is charged per second, with no minimum, until the pod is
+    removed: from RUNNING on the node's default image, from the rent on any other.
     \b
     NODE_ID: Node UUID, HUID, or index from last 'lium ls'.
     If not provided, the filters pick the node and the pick is printed before renting.

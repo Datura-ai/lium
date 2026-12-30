@@ -49,7 +49,7 @@ class FakeLium:
         self.exec_calls = []
 
     def ls(self, gpu_type=None, gpu_count=None):
-        return [_node("expensive", 3.0), _node("cheap", 1.5), _node("mid", 2.0)]
+        return [_node("cheap", 1.5), _node("mid", 2.0), _node("expensive", 3.0)]
 
     def get_executor(self, executor):
         return next((n for n in self.ls() if executor in (n.id, n.huid)), None)
@@ -143,6 +143,29 @@ def test_list_gpus_returns_the_cheapest_nodes_first_up_to_the_limit(tools):
     assert result["nodes"][0]["price_per_gpu_hour_usd"] == 1.5
 
 
+def test_list_gpus_keeps_unpriced_nodes_last(monkeypatch):
+    from types import SimpleNamespace
+
+    from lium.cli.mcp.tools import tool_functions
+    from lium.sdk import Config
+
+    sdk = Lium(Config(api_key="test"))
+    node = {"machine_name": "NVIDIA B300", "gpu_count": 8, "available_gpu_count": 8}
+    rows = [{**node, "id": "expensive", "price_per_gpu": 9.0}, {**node, "id": "cheap", "price_per_gpu": 2.0}]
+    monkeypatch.setattr(sdk, "_resolve_machine_name", lambda gpu_type: node["machine_name"])
+    monkeypatch.setattr(sdk, "_request", lambda *args, **kwargs: SimpleNamespace(json=lambda: rows))
+    list_gpus = next(tool for tool in tool_functions(_real_tools(sdk)) if tool.__name__ == "list_gpus")
+
+    def listed(limit=20):
+        result = asyncio.run(list_gpus(gpu_type="B300", gpu_count=8, limit=limit))
+        return [item["executor_id"] for item in result["nodes"]]
+
+    assert listed() == ["cheap", "expensive"]
+    rows.append({**node, "id": "unpriced"})
+    assert listed() == ["cheap", "expensive", "unpriced"]
+    assert listed(limit=1) == ["cheap"]
+
+
 def test_rent_pod_waits_for_the_pod_and_returns_it(tools, fake):
     result = tools.rent_pod("cheap", "agent-job")
 
@@ -200,6 +223,24 @@ def test_a_dry_run_quotes_cost_and_balance_and_rents_nothing(tools, fake):
     assert quote["node"]["executor_id"] == "cheap" and quote["gpus_rented"] == 8
     assert (quote["cost_per_hour_usd"], quote["balance_usd"], quote["hours_balance_covers"]) == (12.0, 60.0, 5.0)
     assert asyncio.run(rent_pod("gone", "job", dry_run=True))["error"]["code"] == "node_not_found"
+
+
+def test_gpu_count_sets_the_quote_and_the_rent(tools, fake):
+    from lium.cli.mcp.tools import tool_functions
+
+    rent_pod = next(f for f in tool_functions(tools) if f.__name__ == "rent_pod")
+
+    quote = asyncio.run(rent_pod("cheap", "job", dry_run=True, gpu_count=1))
+    assert (quote["gpus_rented"], quote["cost_per_hour_usd"], quote["node"]["rent_price_per_hour_usd"]) == (1, 1.5, 1.5)
+    for count in (0, 9):
+        assert asyncio.run(rent_pod("cheap", "job", dry_run=True, gpu_count=count))["error"]["code"] == "gpu_count_not_available"
+    whole = _node("cheap", 1.5)
+    whole.whole_host_only_ssh_only = True
+    fake.ls = lambda gpu_type=None, gpu_count=None: [whole]
+    assert asyncio.run(rent_pod("cheap", "job", dry_run=True, gpu_count=1))["error"]["code"] == "gpu_count_not_available"
+
+    assert asyncio.run(rent_pod("cheap", "job", gpu_count=1))["ok"] is True
+    assert fake.up_kwargs["gpu_count"] == 1
 
 
 def test_a_pod_that_fails_to_start_is_an_error_that_names_it(tools, fake):

@@ -58,7 +58,7 @@ def _rent_gpus(node: ExecutorInfo) -> int:
     return node.available_gpu_count or node.gpu_count
 
 
-def _node(node: ExecutorInfo) -> Dict[str, Any]:
+def _node(node: ExecutorInfo, gpus: Optional[int] = None) -> Dict[str, Any]:
     location = node.location or {}
     return {
         "executor_id": node.id,
@@ -68,7 +68,7 @@ def _node(node: ExecutorInfo) -> Dict[str, Any]:
         "available_gpu_count": node.available_gpu_count,
         "price_per_gpu_hour_usd": node.price_per_gpu,
         "price_per_hour_usd": node.price_per_hour,
-        "rent_price_per_hour_usd": round(node.price_per_gpu * _rent_gpus(node), 4),
+        "rent_price_per_hour_usd": round(node.price_per_gpu * (gpus or _rent_gpus(node)), 4),
         "country": location.get("country") or location.get("country_code"),
         "tier": node.tier,
         "reliability_score": node.reliability_score,
@@ -418,26 +418,32 @@ class LiumTools:
     def list_gpus(self, gpu_type: Optional[str] = None, gpu_count: Optional[int] = None, limit: int = 20) -> Dict[str, Any]:
         def call():
             nodes = self.client.ls(gpu_type=gpu_type, gpu_count=gpu_count)
-            nodes = sorted(nodes, key=lambda n: n.price_per_gpu)[: max(1, limit)]
+            nodes = nodes[: max(1, limit)]
             return {"ok": True, "billing": "per second at the hourly price, no minimum", "nodes": [_node(n) for n in nodes]}
 
         return _guarded(call)
 
-    def quote_rental(self, executor_id: str) -> Dict[str, Any]:
+    def quote_rental(self, executor_id: str, gpu_count: Optional[int] = None) -> Dict[str, Any]:
         def call():
             node = self.client.get_executor(_executor_id(executor_id))
             if node is None:
                 return _error("node_not_found", f"No node '{executor_id}' is for rent now.", "Call list_gpus for live nodes.")
-            cost = round(node.price_per_gpu * _rent_gpus(node), 4)
+            free = _rent_gpus(node)
+            gpus = free if gpu_count is None else gpu_count
+            least = free if node.whole_host_only_ssh_only else min(node.min_gpu_count_ssh_only or 1, free)
+            if not least <= gpus <= free:
+                return _error("gpu_count_not_available", f"This node rents {least} to {free} GPUs now, not {gpus}." if least < free
+                              else f"This node rents only all {free} free GPUs, not {gpus}.", "Pass a gpu_count it rents, or call list_gpus.")
+            cost = round(node.price_per_gpu * gpus, 4)
             balance = self.client.balance_or_none()
             return {
                 "ok": True,
-                "node": _node(node),
-                "gpus_rented": _rent_gpus(node),
+                "node": _node(node, gpus),
+                "gpus_rented": gpus,
                 "cost_per_hour_usd": cost,
                 "balance_usd": balance,
                 "hours_balance_covers": round(balance / cost, 2) if balance is not None and cost else None,
-                "next": "Nothing was rented. Call rent_pod with the same executor_id and dry_run=false to rent.",
+                "next": "Nothing was rented. Call rent_pod with the same executor_id and gpu_count and dry_run=false to rent.",
             }
 
         return _guarded(call)
@@ -456,6 +462,7 @@ class LiumTools:
         rental: Optional[_Rental] = None,
         known_pod_ids: Optional[List[str]] = None,
         enable_backups: bool = True,
+        gpu_count: Optional[int] = None,
     ) -> Dict[str, Any]:
         """``known_pod_ids``: pods the host says it already holds; naming one acknowledges its delivery.
         ``rental``: the async tool passes its own and calls :meth:`deliver` or :meth:`cancel_rental` once it knows
@@ -567,7 +574,7 @@ class LiumTools:
                 created = self.client.up(
                     executor_id=executor_id, name=name, template_id=template_id, wait=False,
                     idempotency_key=key, confirmed_only=True, before_send=journal, enable_backups=enable_backups,
-                    resend=False,
+                    resend=False, gpu_count=gpu_count,
                 )
             except LiumRentOutcomeUnknownError as e:
                 # a request went unanswered and nothing proved what became of it: a pod may exist. The journaled
@@ -1157,10 +1164,12 @@ def tool_functions(tools: LiumTools) -> List[Callable[..., Awaitable[Dict[str, A
         known_pod_ids: Optional[List[str]] = None,
         dry_run: bool = False,
         enable_backups: bool = True,
+        gpu_count: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Use this when you have picked a node and want to rent a GPU pod on it: rents it and waits until it is
         running. executor_id is the executor_id from list_gpus, or the id (or rent_url) that docs.lium.io/mcp
-        search_gpus returns. With dry_run=true it rents nothing and returns a quote: tier, reliability, cost per
+        search_gpus returns. gpu_count rents that many of the node's free GPUs; without it you rent, and pay for,
+        all of them. With dry_run=true it rents nothing and returns a quote: tier, reliability, cost per
         hour and your balance; show that to the user before renting. This spends money: the pod is billed per
         second at the node's hourly price until remove_pod. Give it a short unique name. If the result has status "pending", the pod is already rented: do
         not rent again, poll list_pods or remove_pod its pod_id.
@@ -1170,11 +1179,12 @@ def tool_functions(tools: LiumTools) -> List[Callable[..., Awaitable[Dict[str, A
         Lium backs up the pod's volume automatically (/root on most templates) and nothing outside it, so keep files
         you need in that folder; enable_backups=false rents it without that backup."""
         if dry_run:
-            return await asyncio.to_thread(tools.quote_rental, executor_id)
+            return await asyncio.to_thread(tools.quote_rental, executor_id, gpu_count)
         rental = _Rental()
         try:
             result = await asyncio.to_thread(
-                tools.rent_pod, executor_id, name, template_id, timeout_seconds, rental, known_pod_ids, enable_backups
+                tools.rent_pod, executor_id, name, template_id, timeout_seconds, rental, known_pod_ids, enable_backups,
+                gpu_count,
             )
         except asyncio.CancelledError:
             # the thread runs on; whatever pod it rents is removed, since the host will never learn its id

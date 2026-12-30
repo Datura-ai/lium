@@ -22,8 +22,8 @@ from lium.sdk import PodInfo
 from lium.cli.ps.display import _gpu_config, _parse_timestamp
 
 ESTIMATE_NOTE = (
-    "spent is price × wall time since creation (it counts the start-up minutes; the API does not report billed "
-    "spend or when RUNNING began) and $0 for a PENDING pod, which is not billing yet. "
+    "spent is price × wall time since creation (it counts the start-up minutes; lium billing history shows what "
+    "was charged) and $0 for a PENDING pod, which is not billing yet. "
     "burn counts RUNNING/REBOOT_PENDING/REBOOT_FAILED pods the API does not mark billing_paused (a server that "
     "does not send the flag is read as billing) and excludes volume storage"
 )

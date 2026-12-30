@@ -29,6 +29,8 @@ def mcp_command():
     """Serve Lium as an MCP server over stdio (tools: list_gpus, rent_pod, list_pods, run_command, remove_pod, get_balance).
 
     \b
+    Needs the mcp package: pip install "lium.io[mcp]"
+    \b
     Add to an MCP host, e.g. Claude Desktop or Cursor:
       {"mcpServers": {"lium": {"command": "lium", "args": ["mcp"]}}}
     Auth is the API key `lium init` saved, or LIUM_API_KEY.

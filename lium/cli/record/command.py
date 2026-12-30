@@ -7,7 +7,7 @@ import click
 
 from lium.sdk import Lium
 from lium.cli import ui
-from lium.cli.utils import CliFailure, handle_errors, parse_targets, resolve_output_format
+from lium.cli.utils import EXIT_POD_NOT_FOUND, CliFailure, handle_errors, parse_targets, resolve_output_format
 
 
 def _pod_id(lium: Lium, target: str) -> str:
@@ -21,6 +21,7 @@ def _pod_id(lium: Lium, target: str) -> str:
         raise CliFailure(
             "pod_not_found",
             f"'{target}' names {len(matches)} running pods; give one pod, or a removed pod's UUID",
+            EXIT_POD_NOT_FOUND,
             hint="lium ps",
         )
     return matches[0].id

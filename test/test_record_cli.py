@@ -58,7 +58,17 @@ def test_record_of_a_name_that_matches_no_running_pod_fails_without_a_request(cl
 
     out = CliRunner().invoke(cli, ["record", "no-such-pod"])
 
-    assert out.exit_code != 0 and client.seen == []
+    assert out.exit_code == 5 and client.seen == []
+
+
+def test_record_of_a_pod_the_api_does_not_know_exits_5(client, monkeypatch):
+    def refuse(method, path, **kw):
+        raise LiumNotFoundError("Pod not found", code="pod_not_found")
+
+    monkeypatch.setattr(client, "_request", refuse)
+    monkeypatch.setattr(client, "supports", lambda feature: True)
+
+    assert CliRunner().invoke(cli, ["record", POD]).exit_code == 5
 
 
 # The fields of lium-platform#1204's PodRunRecord / PodLaunchSnapshot (dtos/billing_history.py), which
