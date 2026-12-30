@@ -301,9 +301,10 @@ def link_command(amount: float, wait: float | None, json_output: bool):
     LIUM_WORKSPACE uses the workspace's own key. An exported login key overrides a
     workspace saved by `lium workspaces use`.
 
-    Without a workspace, LIUM_BILLING_API_KEY takes precedence. If unset, the CLI uses
-    `[api] billing_api_key` only if it was issued with the saved login key and neither
-    LIUM_API_KEY nor LIUM_API_API_KEY is set. Otherwise it uses the login key.
+    Without a workspace, LIUM_BILLING_API_KEY takes precedence. If unset, the CLI uses the
+    current value of `[api] billing_api_key`, only while the saved login key is still the one
+    recorded by `lium signup --billing-key` and neither LIUM_API_KEY nor LIUM_API_API_KEY is
+    set. Otherwise it uses the login key. The credit goes to the account of the key used.
 
     With `--wait SECONDS` the command waits for the credit: the link is printed first (on
     stderr under --json, as one JSON line with `"event": "handoff"`), and the final document
