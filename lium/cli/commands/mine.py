@@ -809,12 +809,22 @@ def _check_free_disk(executor_dir: Path):
     # the node is listed by the least free of its disks, and the downloaded layers can sit on another one than the images
     listing_floor_gib = 50
     content = _image_store_root(address, "type==io.containerd.content.v1,id==content")
-    content_gib = listing_floor_gib + (0 if cached else NODE_IMAGES_GIB)
-    if content and free_on(content) < content_gib * GIB:
-        raise Exception(f"Not enough free disk on {content}: {content_gib} GiB needed for the downloaded images and "
-                        "for the node to be listed.")
-    if free_on(docker_root) < listing_floor_gib * GIB:
-        raise Exception(f"Not enough free disk on {docker_root}: {listing_floor_gib} GiB needed for the node to be listed.")
+    if content:
+        content_free = free_on(content)
+        if content_free < listing_floor_gib * GIB:
+            raise Exception(f"Not enough free disk on {content}: {listing_floor_gib} GiB needed for the node to be listed.")
+        full_pull_gib = listing_floor_gib + NODE_IMAGES_GIB
+        if not cached and content_free < full_pull_gib * GIB:
+            console.warning(f"Allow about {full_pull_gib} GiB free on {content} for a full download. Some layers may already "
+                            f"be there. The node needs {listing_floor_gib} GiB free after the download to be listed.")
+    docker_free = free_on(docker_root)
+    if docker_free < GIB:
+        raise Exception(f"Not enough free disk on {docker_root}: 1 GiB needed for Docker to write its data.")
+    if docker_free < listing_floor_gib * GIB:
+        if not _compose_project_running(executor_dir):
+            raise Exception(f"Not enough free disk on {docker_root}: {listing_floor_gib} GiB needed for the node to be listed.")
+        console.warning(f"Less than {listing_floor_gib} GiB free on {docker_root}. The node can still meet the listing "
+                        "minimum if it has enough reclaimable cache there.")
 
 
 def _settle_sudo():

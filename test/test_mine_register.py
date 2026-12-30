@@ -469,23 +469,13 @@ def test_no_early_warning_for_a_port_the_user_cannot_bind(monkeypatch) -> None:
     assert mine._warn_closed_ports(None, "203.0.113.7", 443, 22, 22) is None
 
 
-@pytest.mark.parametrize("override", [None, "198.51.100.8"])
-def test_only_a_detected_address_gets_the_cgnat_diagnosis(monkeypatch, override) -> None:
-    warnings = []
-    monkeypatch.setattr(mine.console, "warning", warnings.append)
-    monkeypatch.setattr(mine, "_get_public_ip", lambda: "203.0.113.7")
-    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (
-        "Time to live exceeded" if cmd.startswith("ping") else ":INPUT ACCEPT [0:0]", ""))
-    monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: port != 18080)
-    mine._warn_closed_ports(None, override, 18080, 12200, 12200)
-    assert (override or "203.0.113.7") in warnings[0] and "18080" in warnings[0]
-    assert ("CGNAT" in warnings[0]) == (override is None)
-
-
-def test_a_ping_timeout_keeps_the_confirmed_closed_service_port(monkeypatch) -> None:
+@pytest.mark.parametrize("override, timeout", [(None, False), ("198.51.100.8", False), (None, True)])
+def test_only_a_detected_address_gets_the_cgnat_diagnosis(monkeypatch, override, timeout) -> None:
     def run(cmd, **kwargs):
         if cmd.startswith("ping"):
-            raise RuntimeError("ping did not finish in 60s and was stopped.")
+            if timeout:
+                raise RuntimeError("ping did not finish in 60s and was stopped.")
+            return "Time to live exceeded", ""
         return ":INPUT ACCEPT [0:0]\n", ""
 
     warnings = []
@@ -493,8 +483,10 @@ def test_a_ping_timeout_keeps_the_confirmed_closed_service_port(monkeypatch) -> 
     monkeypatch.setattr(mine, "_get_public_ip", lambda: "203.0.113.7")
     monkeypatch.setattr(mine, "_run", run)
     monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: port != 8080)
-    assert mine._warn_closed_ports(None, None, 8080, 2200, 2200) == "203.0.113.7:8080"
-    assert "can't reach TCP port 8080" in warnings[0] and "CGNAT" not in warnings[0]
+    ip = override or "203.0.113.7"
+    assert mine._warn_closed_ports(None, override, 8080, 2200, 2200) == f"{ip}:8080"
+    assert "can't reach TCP port 8080" in warnings[0] and ip in warnings[0]
+    assert ("CGNAT" in warnings[0]) == (override is None and not timeout)
 
 
 def test_a_name_lookup_that_hangs_does_not_stop_the_install_at_the_early_port_check(monkeypatch) -> None:

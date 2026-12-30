@@ -210,28 +210,33 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
 SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker/containerd/containerd.sock"
 
 
-@pytest.mark.parametrize("store, images_gib, content_gib, docker_gib, cached, socket, stops, names_docker", [
-    ("io.containerd.snapshotter.v1", 46, 190, 190, False, SERVICE_SOCKET, True, True),    # the images fill the system disk, the big disk stays empty
+@pytest.mark.parametrize("store, images_gib, content_gib, docker_gib, cached, socket, stops, running", [
+    ("io.containerd.snapshotter.v1", 46, 190, 190, False, SERVICE_SOCKET, True, False),   # the images fill the system disk, the big disk stays empty
     ("io.containerd.snapshotter.v1", 46, 105, 105, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
     ("io.containerd.snapshotter.v1", 190, 190, 50, False, SERVICE_SOCKET, False, False),  # 46 GiB at the plugin's root, 190 on its snapshots disk
     ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, False),
+    ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, False, True),
     ("overlay2", 46, 190, 190, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
     ("overlay2", 46, 135, 135, False, SERVICE_SOCKET, False, False),                      # images to pull: 130 GiB are enough
     ("overlay2", 46, 105, 105, True, SERVICE_SOCKET, False, False),                       # images there: 100 GiB are enough
-    ("io.containerd.snapshotter.v1", 46, 190, 190, False, OWN_SOCKET, True, True),        # Docker's own containerd: a folder only root may open
+    ("io.containerd.snapshotter.v1", 46, 190, 190, False, OWN_SOCKET, True, False),       # Docker's own containerd: a folder only root may open
     ("io.containerd.snapshotter.v1", 190, 20, 50, False, OWN_SOCKET, True, False),        # no room for the downloaded layers
-    ("io.containerd.snapshotter.v1", 190, 79, 50, False, SERVICE_SOCKET, True, False),    # under 50 GiB left after the download: not listed
+    ("io.containerd.snapshotter.v1", 190, 75, 50, False, SERVICE_SOCKET, False, False),
     ("io.containerd.snapshotter.v1", 190, 80, 50, False, SERVICE_SOCKET, False, False),
     ("io.containerd.snapshotter.v1", 190, 49, 50, True, SERVICE_SOCKET, True, False),     # already downloaded: 50 GiB are enough
     ("io.containerd.snapshotter.v1", 190, 50, 50, True, SERVICE_SOCKET, False, False),
-    ("io.containerd.snapshotter.v1", 190, 80, 0, False, SERVICE_SOCKET, True, False),     # room for them, Docker's own directory is full
+    ("io.containerd.snapshotter.v1", 190, 80, 0, False, SERVICE_SOCKET, True, True),      # room for them, Docker's own directory is full
 ])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
-        monkeypatch, tmp_path, store, images_gib, content_gib, docker_gib, cached, socket, stops, names_docker):
-    lookups = []
+        monkeypatch, tmp_path, store, images_gib, content_gib, docker_gib, cached, socket, stops, running):
+    lookups, warnings = [], []
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
 
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
     def run(cmd, **k):
+        if "--status running executor" in cmd:
+            assert k["cwd"] == str(tmp_path)
+            return ("executor-id" if running else ""), ""
         if ".Containerd.Address" in cmd or ".Driver}" in cmd:
             lookups.append(cmd)
         if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
@@ -262,17 +267,19 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     if stops:
         needed_gib = 100 if cached else 130
         expected = (f"46.0 GiB free on /images/snapshots, {needed_gib} GiB needed" if images_gib < needed_gib else
-                    f"Not enough free disk on /docker/content: {50 if cached else 80} GiB needed" if content_gib < (50 if cached else 80) else
-                    "Not enough free disk on /docker: 50 GiB needed")
+                    "Not enough free disk on /docker/content: 50 GiB needed" if content_gib < 50 else
+                    f"Not enough free disk on /docker: {1 if docker_gib < 1 else 50} GiB needed")
         with pytest.raises(Exception, match=expected) as err:
             mine._check_free_disk(tmp_path)
         if images_gib < needed_gib:
             assert f"Free space on /images/snapshots until it has at least {needed_gib} GiB available" in str(err.value)
             assert "160 GB" not in str(err.value)
-        assert ("(190 GiB free)" in str(err.value)) is names_docker
+            assert ("(190 GiB free)" in str(err.value)) == (docker_gib == 190)
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
     else:
         mine._check_free_disk(tmp_path)
+        assert any("80 GiB free on /docker/content" in text for text in warnings) == (not cached and content_gib < 80)
+        assert any("reclaimable" in text for text in warnings) == (docker_gib < 50)
     assert len(lookups) == (0 if store == "overlay2" else 2)
 
 
