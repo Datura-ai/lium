@@ -1104,7 +1104,7 @@ def test_a_dev_stack_token_starts_the_dev_runner_and_a_plain_rerun_keeps_it(monk
     target, _ = _stub_host(monkeypatch, tmp_path)
     monkeypatch.setattr(mine, "_RUNNER_FILE_OPT", "")   # restored after the test; the command sets it
     started: list[str] = []
-    floors: list[int] = []   # GiB: that stack's listing limit isn't known, so 50 is no reason to stop
+    floors: list[int] = []   # GiB: staging's 15 in both checks; the rerun names no portal, so its limit isn't known
     monkeypatch.setattr(mine, "_check_free_disk", lambda d, pulled=False, listing_gib=50: floors.append(listing_gib))
     monkeypatch.setattr(mine, "_start_executor", lambda d, recreate=False: started.append(mine._RUNNER_FILE_OPT))
     portal = _Portal()
@@ -1118,12 +1118,12 @@ def test_a_dev_stack_token_starts_the_dev_runner_and_a_plain_rerun_keeps_it(monk
     token = pyjwt.encode({"subject": subject, "exp": int(time.time()) + 3600}, "k" * 32, algorithm="HS256")
 
     result = CliRunner().invoke(mine.mine_command, ["--register", token, "--dir", str(target),
-                                                    "--portal-url", "https://provider-api.example", "--wait", "5"])
+                                                    "--portal-url", "https://provider-api.staging.lium.io", "--wait", "5"])
     assert result.exit_code == 0, result.output
     result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", HOTKEY, "--dir", str(target)])
     assert result.exit_code == 0, result.output
     assert started == ["-f docker-compose.dev.yml "] * 2
-    assert floors == [1, 1, 1]
+    assert floors == [15, 15, 1]
 
 
 def _listing_with_gpus(gpu_type: str, gpu_count: int) -> _Resp:

@@ -853,6 +853,8 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
     without which the portal does not list a node; 1, the room Docker needs to write, where that isn't known."""
     from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
+    advised_gib = 50 if listing_gib == 1 else listing_gib   # production's limit is the advice where the portal's isn't known
+
     def usage_on(path: str) -> SimpleNamespace:
         try:
             return shutil.disk_usage(path)
@@ -913,20 +915,20 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
         checked.add(device)
         usage = usage_on(directory)
         free, full = usage.free, usage.used > 0.9 * usage.total
-        if not cached and free < (50 + NODE_IMAGES_GIB) * GIB and device in map(devices.get, downloads):
-            console.warning(f"The node's images are downloaded to {directory} too, and it needs 50 GiB free after that. "
-                            f"With less than {50 + NODE_IMAGES_GIB} GiB free now, it can get too full.")
-        if free >= 50 * GIB and not full:
+        if not cached and free < (advised_gib + NODE_IMAGES_GIB) * GIB and device in map(devices.get, downloads):
+            console.warning(f"The node's images are downloaded to {directory} too, and it needs {advised_gib} GiB free after that. "
+                            f"With less than {advised_gib + NODE_IMAGES_GIB} GiB free now, it can get too full.")
+        if free >= advised_gib * GIB and not full:
             continue
         # the idle jobs' volumes are Docker's, so removing them makes room on Docker's own filesystem only
         enough = max(listing_gib * GIB - free, usage.used - 0.9 * usage.total)
         cache = _job_volume_bytes(docker_root, enough) if directory == docker_root else 0
-        if free < 50 * GIB:
+        if free < advised_gib * GIB:
             minimum_gib = 1 if free + cache >= listing_gib * GIB else listing_gib
             if free < minimum_gib * GIB:
                 raise Exception(f"Not enough free disk: {free / GIB:.1f} GiB free on {directory}, {name}, "
                                 f"{minimum_gib} GiB needed.")
-            console.warning(f"Less than 50 GiB free on {directory}, {name}. The node may not be listed.")
+            console.warning(f"Less than {advised_gib} GiB free on {directory}, {name}. The node may not be listed.")
         used = usage.used - cache
         if used > 0.9 * usage.total:   # the listing hides an idle node above 90 %, however much is free
             text = (f"{directory}, {name}, is {100 * used / usage.total:.1f}% full. An idle node is listed only up to 90%: "
@@ -2060,9 +2062,12 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     global _RUNNER_FILE_OPT
     dev_stack = token.dev_stack if token else _env_value(target_dir / "neurons" / "executor" / ".env", _DEV_STACK_KEY) == "1"
     _RUNNER_FILE_OPT = "-f docker-compose.dev.yml " if dev_stack else ""
-    # only production's listing limit is known here: another portal sets its own
-    production = not dev_stack and portal_origin(portal_url or DEFAULT_PORTAL_URL) == DEFAULT_PORTAL_ORIGIN
-    listing_gib = 50 if production else 1
+    # EXECUTORS_FILTER_MIN_GB of production and staging; another portal sets its own, so 1 there: room for Docker to write
+    origin = portal_origin(portal_url or DEFAULT_PORTAL_URL)
+    if origin == portal_origin("https://provider-api.staging.lium.io"):
+        listing_gib = 15
+    else:
+        listing_gib = 50 if origin == DEFAULT_PORTAL_ORIGIN and not dev_stack else 1
 
     TOTAL_STEPS = 8 if token else 6
 

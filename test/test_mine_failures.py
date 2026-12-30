@@ -249,7 +249,10 @@ _DOWNLOAD_DISKS = [
      for path, free, pulled, stops in _DOWNLOAD_DISKS] +
     # a portal whose listing limit isn't known: a warning in both checks, until Docker can't write
     [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, stops, 50, "/content", free, pulled, 1)
-     for free, pulled, stops in ((40, False, False), (40, True, False), (0, True, True))])
+     for free, pulled, stops in ((40, False, False), (40, True, False), (0, True, True))] +
+    # staging lists from 15 GiB: 14 GiB free on a disk that is 89.1 % full stops in both checks
+    [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, free < 15, 50, "/content", free, pulled, 15)
+     for free in (14, 15, 40) for pulled in (False, True)])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
         monkeypatch, tmp_path, store, images_gib, docker_gib, plugin_gib, cached, socket, stops, cache_gib, download, free_gib, pulled,
         listing_gib):
@@ -289,6 +292,8 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     def disk_usage(path):
         if path == "/images/snapshots" and socket == OWN_SOCKET:
             raise PermissionError(path)
+        if free[path] == 14:
+            return SimpleNamespace(total=128.4 * 1024**3, used=114.4 * 1024**3, free=14 * 1024**3)
         return SimpleNamespace(total=1024**4, used=0, free=free[path] * 1024**3)
 
     monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
@@ -315,7 +320,9 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     if download:
         warns = not pulled and download.startswith("/content")
         assert sum(f"downloaded to {download} too" in text for text in warnings) == warns
-        assert sum(f"Less than 50 GiB free on {download}," in text for text in warnings) == (not stops and free_gib < 50)
+        advised_gib = 50 if listing_gib == 1 else listing_gib
+        less = [text for text in warnings if "Less than" in text]
+        assert [f"Less than {advised_gib} GiB free on {download}," in text for text in less] == [True] * (not stops and free_gib < advised_gib)
     else:
         assert ["50 GiB free on /docker," in text for text in warnings] == ([True] if not stops and docker_gib < 50 else [])
     assert len(lookups) == (0 if store == "overlay2" else 2)
