@@ -396,12 +396,32 @@ def test_the_90_percent_limit_stops_only_after_the_runners_cleanup(monkeypatch, 
     usage = {"/docker": (2048, 202), "/images/snapshots": (1024, 1024)}   # 90.14 % with a stale 4 GiB executor image
     warnings = _docker_and_snapshots(monkeypatch, usage, [])
     mine._check_free_disk(tmp_path)
-    assert len(warnings) == 1 and "is 90.1% full" in warnings[0] and "then this is checked again" in warnings[0]
+    assert len(warnings) == 1 and "is 90.1% full" in warnings[0] and "checked again after the setup" in warnings[0]
     with pytest.raises(Exception, match="Not enough free disk: /docker, .* is 90.1% full"):   # nothing was removed
         mine._check_free_disk(tmp_path, pulled=True)
-    usage["/docker"] = (2048, 206)
-    mine._check_free_disk(tmp_path, pulled=True)
-    assert len(warnings) == 1
+    # the runner's log: still busy at the check, done at the second look after it, with the stale image gone
+    log, looks = ["", "", "Total reclaimed space: 0B\n"], []
+    disk_run = mine._run
+
+    def run(cmd, **k):
+        if "ps -q executor-runner" not in cmd:
+            return disk_run(cmd, **k)
+        looks.append(cmd)
+        answer = log.pop(0)
+        if answer:
+            usage["/docker"] = (2048, 206)
+        return answer, ""
+
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine.time, "sleep", lambda s: None)
+    mine._check_disk_after_setup(tmp_path, 50)   # 89.94 %
+    assert len(looks) == 3 and len(warnings) == 1
+    # a runner that was already running removes nothing more: no wait, and the way to do it by hand
+    usage["/docker"] = (2048, 202)
+    monkeypatch.setattr(mine, "_runner_cleaned_up", lambda d: True)
+    monkeypatch.setattr(mine.time, "sleep", lambda s: pytest.fail("waited for a cleanup that is over"))
+    with pytest.raises(Exception, match="is 90.1% full.*docker image rm"):
+        mine._check_disk_after_setup(tmp_path, 50)
 
 
 @pytest.mark.parametrize("rentals, snapshots_gib, stops", [

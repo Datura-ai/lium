@@ -940,10 +940,36 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
                         "idle-job volumes. An idle node needs reported utilization of 90% or less.")
             elif not _rental_pods():
                 if pulled:
-                    raise Exception(f"Not enough free disk: {text}")
-                # lium-io neurons/executor/entrypoint.sh: the runner removes them after it has started the executor
-                text += " The setup removes old node images, then this is checked again."
+                    raise Exception(f"Not enough free disk: {text} `docker image ls daturaai/compute-subnet-executor` lists the "
+                                    "node images, old ones too, and `docker image rm <IMAGE ID>` removes one that is not in use.")
+                text += " This is checked again after the setup."
             console.warning(text)   # a renter's files may fill it, and a rented node keeps running
+
+
+def _runner_cleaned_up(executor_dir: Path) -> bool:
+    """The runner has removed old node images since it started: `docker image prune` ends that part of its script
+    (lium-io neurons/executor/entrypoint.sh) and prints this line. A runner that was already running has it in its log."""
+    try:
+        return bool(_run(f"id=$(docker compose {_RUNNER_FILE_OPT}ps -q executor-runner) && docker logs --since "
+                         "\"$(docker inspect --format '{{.State.StartedAt}}' $id)\" $id 2>&1 | grep -m1 '^Total reclaimed space'",
+                         check=False, cwd=str(executor_dir), timeout=_QUICK_CHECK_SECS)[0])
+    except RuntimeError:
+        return False
+
+
+def _check_disk_after_setup(executor_dir: Path, listing_gib: int) -> None:
+    """The last disk check. While the runner still removes old images, a full disk is measured again once it is done."""
+    cleaned = _runner_cleaned_up(executor_dir)   # asked before measuring: it can end in between
+    try:
+        return _check_free_disk(executor_dir, pulled=True, listing_gib=listing_gib)
+    except Exception:
+        if cleaned:
+            raise
+    console.dim("The disk is too full. Waiting up to 5 minutes for the node to remove its old images.")
+    deadline = time.monotonic() + 300
+    while not _runner_cleaned_up(executor_dir) and time.monotonic() < deadline:
+        time.sleep(5)
+    _check_free_disk(executor_dir, pulled=True, listing_gib=listing_gib)
 
 
 def _settle_sudo():
@@ -2114,8 +2140,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
             _host_tuning()
         _check_free_disk(target_dir / "neurons" / "executor", listing_gib=listing_gib)
 
-        # Docker is confirmed; fetch the preflight image while steps 4–5 run.
-        preflight_pull = _start_preflight_pull()
+        # Docker is confirmed; fetch the preflight image while steps 4–5 run. Only the node check uses it.
+        preflight_pull = None if _rental_pods() else _start_preflight_pull()
 
         with timed_step_status(4, TOTAL_STEPS, "Configuring environment"):
             executor_dir = target_dir / "neurons" / "executor"
@@ -2165,6 +2191,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
             )
             step6 = _StepMessage("Validating node")
             with timed_step_status(6, TOTAL_STEPS, step6):
+                preflight_pull = preflight_pull or _start_preflight_pull()
                 if preflight_pull.poll() is None:
                     step6.detail = "pulling preflight image"
                 _finish_preflight_pull(preflight_pull)
@@ -2176,7 +2203,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
                 _validate_executor(ctx.args if ctx.args else None, on_check=_show_check)
 
         if token or not rentals:   # the node is listed by what the downloads and the runner's cleanup left free
-            _check_free_disk(executor_dir, pulled=True, listing_gib=listing_gib)
+            _check_disk_after_setup(executor_dir, listing_gib)
 
     except Exception as e:
         # the message carries tool output verbatim (compose `ps -a`, log tails, a stderr tail): escaped, or a
