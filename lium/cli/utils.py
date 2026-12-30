@@ -686,6 +686,8 @@ def handle_errors(func):
                     or default_hint(code, exit_code))
             # A second-factor challenge has a stable CLI code even when the API labels it a generic 400.
             public_code = code if isinstance(e, LiumSecondFactorRequired) else (e.code or code)
+            if public_code == "pod_not_found":
+                exit_code = EXIT_POD_NOT_FOUND
             fail(public_code, str(e), exit_code, _api_error_data(e), hint,
                  request_id=e.request_id, prefix="Error: ")
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:

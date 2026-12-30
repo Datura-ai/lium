@@ -34,8 +34,8 @@ def spend_command(output_format: str, json_output: bool):
     """Show the hourly burn, the estimated spend per active pod, and the runway left.
 
     Spent is price × wall time since each pod was created (a PENDING pod is $0:
-    it is not billing yet); the API does not report billed amounts, so treat it
-    as an estimate. Burn counts the pods the platform bills (RUNNING and reboot
+    it is not billing yet), so treat it as an estimate: `lium billing history` and
+    `lium record <pod>` show what was charged. Burn counts the pods the platform bills (RUNNING and reboot
     states).
 
     \b

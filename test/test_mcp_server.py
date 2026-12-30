@@ -202,6 +202,24 @@ def test_a_dry_run_quotes_cost_and_balance_and_rents_nothing(tools, fake):
     assert asyncio.run(rent_pod("gone", "job", dry_run=True))["error"]["code"] == "node_not_found"
 
 
+def test_gpu_count_sets_the_quote_and_the_rent(tools, fake):
+    from lium.cli.mcp.tools import tool_functions
+
+    rent_pod = next(f for f in tool_functions(tools) if f.__name__ == "rent_pod")
+
+    quote = asyncio.run(rent_pod("cheap", "job", dry_run=True, gpu_count=1))
+    assert (quote["gpus_rented"], quote["cost_per_hour_usd"], quote["node"]["rent_price_per_hour_usd"]) == (1, 1.5, 1.5)
+    for count in (0, 9):
+        assert asyncio.run(rent_pod("cheap", "job", dry_run=True, gpu_count=count))["error"]["code"] == "gpu_count_not_available"
+    whole = _node("cheap", 1.5)
+    whole.whole_host_only_ssh_only = True
+    fake.ls = lambda gpu_type=None, gpu_count=None: [whole]
+    assert asyncio.run(rent_pod("cheap", "job", dry_run=True, gpu_count=1))["error"]["code"] == "gpu_count_not_available"
+
+    assert asyncio.run(rent_pod("cheap", "job", gpu_count=1))["ok"] is True
+    assert fake.up_kwargs["gpu_count"] == 1
+
+
 def test_a_pod_that_fails_to_start_is_an_error_that_names_it(tools, fake):
     fake.ready_result = PodStartError("pod p2 FAILED", pod_id="p2", status="FAILED")
 

@@ -481,7 +481,8 @@ Without installing anything, with [uv](https://docs.astral.sh/uv/):
 {"mcpServers": {"lium": {"command": "uvx", "args": ["--from", "lium.io[mcp]", "lium.io", "mcp"]}}}
 ```
 
-`rent_pod` with `dry_run: true` quotes a node first (tier, reliability, cost per hour, your balance) and rents
+`rent_pod` with `gpu_count` rents that many of the node's free GPUs, without it all of them.
+With `dry_run: true` it quotes a node first (tier, reliability, cost per hour, your balance) and rents
 nothing, and `enable_backups: false` rents without the automatic backup. A rented pod is billed per second until `remove_pod`. The hosted MCP server at https://docs.lium.io/mcp
 (no key, read-only) is separate: it searches the docs and gives live GPU prices and availability; `rent_pod` takes
 the node ids its `search_gpus` returns.

@@ -2724,7 +2724,7 @@ class Lium:
                 their own pod's load with :meth:`gpu_stats`.
 
         Returns:
-            A list of :class:`ExecutorInfo` objects that satisfy the filters.
+            A list of :class:`ExecutorInfo` objects that satisfy the filters, cheapest per GPU-hour first.
         """
         # no `size`: the API applies it only together with `page`, and a bare `size` made the
         # request miss the server's listing cache (DAH-3052)
@@ -2785,7 +2785,8 @@ class Lium:
                 or (not e.whole_host_only_ssh_only and (e.min_gpu_count_ssh_only or 1) <= gpu_count)
             ]
 
-        return executors
+        # the order of `lium ls`: a caller that takes the first row gets the cheapest; a missing price is stored as 0
+        return sorted(executors, key=lambda e: (not e.price_per_gpu, e.price_per_gpu or 0.0))
 
     def ps(self, *, api_key_id: Optional[str] = None) -> List[PodInfo]:
         """List active pods.
