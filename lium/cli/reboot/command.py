@@ -31,6 +31,10 @@ def reboot_command(targets: Optional[str], all: bool, volume_id: Optional[str]):
     Files in the container's writable layer, including those in /tmp, and the images and
     volumes of Docker inside the pod (/var/lib/docker) survive only if the node still has
     the old container. Otherwise only the pod's volume and /mnt survive.
+
+    If the pod's last edit or template switch failed or timed out, the reboot applies it and
+    starts from the image: only the pod's volume and /mnt survive, even if the old container
+    is running again.
     """
 
     # Validate

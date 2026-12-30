@@ -245,7 +245,7 @@ lium reboot "$POD"                             # no prompt. Stops processes, kee
 lium reset-gpu "$POD" -y                       # hung GPU: stops all processes, keeps files
 ```
 
-A reboot replaces the container. Files in its writable layer, including those in `/tmp`, and the images and volumes of Docker inside the pod (`/var/lib/docker`) survive only if the node still has the old container. Otherwise only the pod's volume and `/mnt` come back, and the pod's events say so. A template switch or an edit always starts from the image and keeps only those two.
+A reboot replaces the container. Files in its writable layer, including those in `/tmp`, and the images and volumes of Docker inside the pod (`/var/lib/docker`) survive only if the node still has the old container. Otherwise only the pod's volume and `/mnt` come back, and the pod's events say so. A template switch or an edit always starts from the image and keeps only those two. If the pod's last edit or template switch failed or timed out, the next reboot applies it and also keeps only those two, even if the old container is running again.
 
 ## Storage
 
