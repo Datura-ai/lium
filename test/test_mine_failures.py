@@ -157,10 +157,10 @@ def test_docker_26_uses_the_daemons_containerd_socket_or_warns(monkeypatch, tmp_
     monkeypatch.setattr(mine.console, "warning", warnings.append)
     if stops:
         with pytest.raises(Exception, match="46.0 GiB free on /images/snapshots, 130 GiB needed"):
-            mine._check_free_disk(tmp_path, False)
+            mine._check_free_disk(tmp_path)
         assert not warnings
     else:
-        mine._check_free_disk(tmp_path, False)
+        mine._check_free_disk(tmp_path)
         assert "only /docker was checked" in warnings[0] and "130 GiB" in warnings[0]
 
 
@@ -211,21 +211,22 @@ SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker
 
 
 _IMAGE_DISKS = [
-    ("io.containerd.snapshotter.v1", 46, 190, 50, False, SERVICE_SOCKET, True, False),   # the images fill the system disk, the big disk stays empty
-    ("io.containerd.snapshotter.v1", 46, 105, 50, True, SERVICE_SOCKET, True, False),    # moved there, the images are pulled again: no room
-    ("io.containerd.snapshotter.v1", 190, 50, 50, False, SERVICE_SOCKET, False, False),  # 50 GiB at the plugin's root, 190 on its snapshots disk
-    ("io.containerd.snapshotter.v1", 190, 46, 50, False, SERVICE_SOCKET, True, False),   # little room in Docker's own directory
-    ("io.containerd.snapshotter.v1", 190, 46, 50, False, SERVICE_SOCKET, False, True),  # the node runs, its cache can be freed: a warning
-    ("io.containerd.snapshotter.v1", 190, 0, 50, False, SERVICE_SOCKET, True, True),    # it runs, but Docker can't write
-    ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, False),
-    ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, True),  # idle node, Docker's cache is on another disk
-    ("io.containerd.snapshotter.v1", 190, 190, 0, False, SERVICE_SOCKET, True, True),
-    ("io.containerd.snapshotter.v1", 190, 46, None, False, SERVICE_SOCKET, False, True),  # plugin root shares Docker's disk
-    ("io.containerd.snapshotter.v1", 46, 46, None, True, SERVICE_SOCKET, True, True),     # it runs, images there, one disk for all: 100 GiB
-    ("io.containerd.snapshotter.v1", 46, 190, 50, False, OWN_SOCKET, True, False),       # Docker's own containerd: a folder only root may open
-    ("overlay2", 46, 190, None, False, SERVICE_SOCKET, False, False),                      # the images go to Docker's own directory
-    ("overlay2", 46, 135, None, False, SERVICE_SOCKET, False, False),                      # images to pull: 130 GiB are enough
-    ("overlay2", 46, 105, None, True, SERVICE_SOCKET, False, False),                       # images there: 100 GiB are enough
+    ("io.containerd.snapshotter.v1", 46, 190, 50, False, SERVICE_SOCKET, True, 0),   # the images fill the system disk, the big disk stays empty
+    ("io.containerd.snapshotter.v1", 46, 105, 50, True, SERVICE_SOCKET, True, 0),    # moved there, the images are pulled again: no room
+    ("io.containerd.snapshotter.v1", 190, 50, 50, False, SERVICE_SOCKET, False, 0),  # 50 GiB at the plugin's root, 190 on its snapshots disk
+    ("io.containerd.snapshotter.v1", 190, 46, 50, False, SERVICE_SOCKET, True, 0),   # little room in Docker's own directory
+    ("io.containerd.snapshotter.v1", 190, 46, 50, False, SERVICE_SOCKET, False, 4),   # with the idle jobs' cache it is 50: a warning
+    ("io.containerd.snapshotter.v1", 190, 45, 50, False, SERVICE_SOCKET, True, 4),    # not even with it
+    ("io.containerd.snapshotter.v1", 190, 0, 50, False, SERVICE_SOCKET, True, 50),     # enough cache, but Docker can't write
+    ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, 0),
+    ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, 4),    # Docker's cache is on another disk
+    ("io.containerd.snapshotter.v1", 190, 190, 0, False, SERVICE_SOCKET, True, 4),
+    ("io.containerd.snapshotter.v1", 190, 46, None, False, SERVICE_SOCKET, False, 4),  # plugin root shares Docker's disk
+    ("io.containerd.snapshotter.v1", 46, 46, None, True, SERVICE_SOCKET, True, 4),     # images there, one disk for all: 100 GiB
+    ("io.containerd.snapshotter.v1", 46, 190, 50, False, OWN_SOCKET, True, 0),       # Docker's own containerd: a folder only root may open
+    ("overlay2", 46, 190, None, False, SERVICE_SOCKET, False, 0),                      # the images go to Docker's own directory
+    ("overlay2", 46, 135, None, False, SERVICE_SOCKET, False, 0),                      # images to pull: 130 GiB are enough
+    ("overlay2", 46, 105, None, True, SERVICE_SOCKET, False, 0),                       # images there: 100 GiB are enough
 ]
 _DOWNLOAD_DISKS = [
     ("/content", 46, False, True),
@@ -237,17 +238,17 @@ _DOWNLOAD_DISKS = [
 ]
 
 
-@pytest.mark.parametrize("store, images_gib, docker_gib, plugin_gib, cached, socket, stops, running, download, free_gib, pulled",
+@pytest.mark.parametrize("store, images_gib, docker_gib, plugin_gib, cached, socket, stops, cache_gib, download, free_gib, pulled",
     [(*case, None, 190, False) for case in _IMAGE_DISKS] +
-    [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, stops, True, path, free, pulled)
+    [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, stops, 50, path, free, pulled)
      for path, free, pulled, stops in _DOWNLOAD_DISKS])
 def test_the_disk_check_measures_where_docker_keeps_its_images(
-        monkeypatch, tmp_path, store, images_gib, docker_gib, plugin_gib, cached, socket, stops, running, download, free_gib, pulled):
+        monkeypatch, tmp_path, store, images_gib, docker_gib, plugin_gib, cached, socket, stops, cache_gib, download, free_gib, pulled):
     lookups, warnings = [], []
     monkeypatch.setattr(mine.console, "warning", warnings.append)
     stat = f"1 /docker\n{1 if plugin_gib is None else 2} /images\n"
     free = {"/images": docker_gib if plugin_gib is None else plugin_gib, "/images/snapshots": images_gib, "/docker": docker_gib}
-    if download:   # /content/ingest is not there yet, and the running node's cache frees nothing on these disks
+    if download:   # /content/ingest is not there yet, and the idle jobs' cache frees nothing on these disks
         stat += "3 /content\n4 /content/blobs/sha256\n5 /bolt/meta.db\n"
         free.update({"/content": 190, "/content/blobs/sha256": 190, "/bolt/meta.db": 190, download: free_gib})
 
@@ -256,6 +257,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
                ".Containerd.Address": f"{socket}\n",
                "id==content": "  root  /content" if download else "", "id==bolt": "  path  /bolt/meta.db" if download else "",
                "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S' /images/snapshots": f"{images_gib * 1024**2} 1024\n",
+               "docker system df": f"pod_data 900GB\njob_cache_a {cache_gib * 1.074:.3f}GB\nengy_cache_b 12.5MB\ndphn_cache_c 0B\n",
                "df --output=source": "Filesystem\n/dev/sda1\n"}
 
     def run(cmd, **k):
@@ -279,7 +281,7 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
     if stops:
         needed_gib = 100 if cached or pulled else 130
         with pytest.raises(Exception, match="Not enough free disk") as err:
-            mine._check_free_disk(tmp_path, running, pulled=pulled)
+            mine._check_free_disk(tmp_path, pulled=pulled)
         if download:
             assert f"{free_gib}.0 GiB free on {download}, where Docker's image store keeps the downloads, 50 GiB needed" in str(err.value)
         elif images_gib < needed_gib:
@@ -290,10 +292,10 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         elif plugin_gib is not None and plugin_gib < 50:
             assert f"{plugin_gib}.0 GiB free on /images, the directory of Docker's image store, 50 GiB needed" in str(err.value)
         else:
-            assert f"{docker_gib}.0 GiB free on /docker, Docker's own directory, {1 if running else 50} GiB needed" in str(err.value)
+            assert f"{docker_gib}.0 GiB free on /docker, Docker's own directory, {1 if cache_gib == 50 else 50} GiB needed" in str(err.value)
         assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
     else:
-        mine._check_free_disk(tmp_path, running, pulled=pulled)
+        mine._check_free_disk(tmp_path, pulled=pulled)
     if download:
         warns = not pulled and download.startswith("/content")
         assert [f"downloaded to {download} too" in text for text in warnings] == ([True] if warns else [])
@@ -317,7 +319,7 @@ def test_a_disk_ubuntus_installer_left_unused_is_named_first(monkeypatch, tmp_pa
     monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
     monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(free=93 * 1024**3))
     with pytest.raises(Exception, match="93.0 GiB free on /docker") as err:
-        mine._check_free_disk(tmp_path, False)
+        mine._check_free_disk(tmp_path)
     assert ("left 400 GiB of this disk unused" in str(err.value)) is offered
     assert ("sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv" in str(err.value)) is offered
 

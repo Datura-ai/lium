@@ -363,12 +363,14 @@ def register_node(
     nvlink_pairs: int | None = None,
     vram_mib: int | None = None,
     detected_gpu_type: str | None = None,
+    listed_node: dict | None = None,
 ) -> NodeRecord:
     """``POST /executors`` with the register token, then find the node's id in the account's list.
 
     A node that is already in the portal at this address (a re-run of ``lium mine`` on the same host) is not
     an error: the portal refuses the duplicate and the existing record is what gets polled. One with other GPUs is
     a second machine behind the same IP registering on the first one's port: that is refused, naming the flags.
+    ``listed_node``: that record when the caller has just read it, so a used-up rate limit can't hide it here.
     """
     payload = {
         "gpu_type": gpu_type,
@@ -406,7 +408,7 @@ def register_node(
             raise RegisterError(f"The portal refused the node: {detail}") from e
 
     if already:
-        row = find_node_after_add(
+        row = listed_node or find_node_after_add(
             http, miner_hotkey=miner_hotkey, ip_address=ip_address, port=port
         )
         if row is None:

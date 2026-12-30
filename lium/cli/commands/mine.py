@@ -792,9 +792,20 @@ def _unused_ubuntu_volume(path: str) -> int:
     return int(free) if free.isdigit() else 0
 
 
-def _check_free_disk(executor_dir: Path, running: bool, pulled: bool = False):
-    """`running`: the node ran before this command started it, so it can hold cache that will be freed.
-    `pulled`: this run has just downloaded the images, so nothing more is to come."""
+def _job_cache_bytes() -> int:
+    """The volumes that hold the idle jobs' downloads: a rental removes them, so the listing counts them as free."""
+    # shortcut: counts a volume a rental still mounts, and a job cache over its limit; measure both if that warning is too weak
+    try:
+        volumes = _run("docker system df -v --format '{{range .Volumes}}{{println .Name .Size}}{{end}}'",
+                       check=False, timeout=120)[0]
+    except RuntimeError:   # not done in time
+        return 0
+    sizes = re.findall(r"^(?:engy|job|dphn)_cache_\S* ([\d.]+)([kMGTP]?)B$", volumes, re.MULTILINE)
+    return sum(int(float(size) * 1000 ** " kMGTP".index(unit or " ")) for size, unit in sizes)
+
+
+def _check_free_disk(executor_dir: Path, pulled: bool = False):
+    """`pulled`: this run has just downloaded the images, so nothing more is to come."""
     from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
     def free_on(path: str) -> int:
@@ -856,8 +867,8 @@ def _check_free_disk(executor_dir: Path, running: bool, pulled: bool = False):
                             f"With less than {50 + NODE_IMAGES_GIB} GiB free now, it can get too full.")
         if free >= 50 * GIB:
             continue
-        # a running node's reclaimable cache counts only on Docker's filesystem
-        minimum_gib = 1 if directory == docker_root and running else 50
+        # the idle jobs' cache is in Docker's volumes, so it makes room on Docker's own filesystem only
+        minimum_gib = 1 if directory == docker_root and free + _job_cache_bytes() >= 50 * GIB else 50
         if free < minimum_gib * GIB:
             raise Exception(f"Not enough free disk: {free / GIB:.1f} GiB free on {directory}, {name}, "
                             f"{minimum_gib} GiB needed.")
@@ -2020,9 +2031,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
                             soft_wrap=True)   # a hard wrap cuts the command the owner copies
         if host_tuning:
             _host_tuning()
-        # asked before step 5 starts the node: a first install has no cache to free, also in the check after the downloads
-        was_running = _compose_project_running(target_dir / "neurons" / "executor")
-        _check_free_disk(target_dir / "neurons" / "executor", was_running)
+        _check_free_disk(target_dir / "neurons" / "executor")
 
         # Docker is confirmed; fetch the preflight image while steps 4–5 run.
         preflight_pull = _start_preflight_pull()
@@ -2086,7 +2095,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
                 _validate_executor(ctx.args if ctx.args else None, on_check=_show_check)
 
         if token:   # the node is listed by what the downloads left free
-            _check_free_disk(executor_dir, was_running, pulled=True)
+            _check_free_disk(executor_dir, pulled=True)
 
     except Exception as e:
         # the message carries tool output verbatim (compose `ps -a`, log tails, a stderr tail): escaped, or a
@@ -2212,7 +2221,7 @@ def _register_and_wait(
             if left is not None:
                 wait_s = min(wait_s, left - 4)
             deadline = time.monotonic() + wait_s
-            checked_address = False
+            checked_address, listed_node = False, None
             closed = closed_service == f"{ip}:{port}"
             while time.monotonic() < deadline:
                 retry_delays = []
@@ -2229,8 +2238,9 @@ def _register_and_wait(
                     retry_delays.append(exc.context.get("retry_after") or 15)
                 if not checked_address:
                     try:
-                        if _answer_by(deadline, lambda: reg.find_node(
-                                http, miner_hotkey=token.miner_hotkey, ip_address=ip, port=port)) is not None:
+                        listed_node = _answer_by(deadline, lambda: reg.find_node(
+                            http, miner_hotkey=token.miner_hotkey, ip_address=ip, port=port))
+                        if listed_node is not None:
                             break
                         checked_address = True
                     except reg.ProviderError as exc:
@@ -2252,6 +2262,7 @@ def _register_and_wait(
                 nvlink_pairs=nvlink_pairs,
                 vram_mib=inventory.vram_mib,
                 detected_gpu_type=inventory.gpu_type,
+                listed_node=listed_node,
             )
     except Exception as e:   # RegisterError, a portal error, nvidia-smi exiting non-zero, an unreadable .env: same shape as steps 1–6
         console.error(f"❌ {escape(str(e))}")
