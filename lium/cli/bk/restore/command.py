@@ -21,7 +21,7 @@ from .actions import RestoreBackupAction
 @click.option(
     "--to",
     "restore_path",
-    help="New or empty restore subdirectory (default: <pod volume>/restored)",
+    help="New or empty restore subdirectory (default: <pod volume>/restored-<MMDD-HHMM>)",
 )
 @click.option("--yes", "-y", is_flag=True, help="Skip confirmation prompt")
 @handle_errors

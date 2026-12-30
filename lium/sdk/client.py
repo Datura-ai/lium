@@ -6256,7 +6256,7 @@ class Lium:
             pod: Pod to restore to.
             backup_id: ID of the backup to restore.
             restore_path: New or empty subdirectory where the backup is restored.
-                Defaults to ``<pod volume>/restored``.
+                Defaults to ``<pod volume>/restored-<MMDD-HHMM>``.
             
         Returns:
             Response from the restore API.
