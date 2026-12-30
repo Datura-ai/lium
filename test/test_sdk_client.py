@@ -1,3 +1,4 @@
+import re
 import subprocess
 import sys
 import warnings
@@ -675,8 +676,8 @@ def test_pod_volume_path_prefers_validator_mount_over_template():
             jupyter_installation_status=None, jupyter_url=None, **kw,
         )
 
-    assert pod(local_volume_path="/root").default_restore_path == "/root/restored"
-    assert pod().default_restore_path == "/workspace/restored"
+    assert re.fullmatch(r"/root/restored-\d{4}-\d{4}", pod(local_volume_path="/root").default_restore_path)
+    assert re.fullmatch(r"/workspace/restored-\d{4}-\d{4}", pod().default_restore_path)
 
 
 def test_ps_maps_local_volume_path_from_the_pods_row(monkeypatch):
@@ -687,7 +688,7 @@ def test_ps_maps_local_volume_path_from_the_pods_row(monkeypatch):
     pod = Lium(Config(api_key="test")).ps()[0]
 
     assert pod.local_volume_path == "/root"
-    assert pod.default_restore_path == "/root/restored"
+    assert re.fullmatch(r"/root/restored-\d{4}-\d{4}", pod.default_restore_path)
 
 
 def test_switch_template_maps_local_volume_path_from_the_response(monkeypatch):
@@ -702,7 +703,7 @@ def test_switch_template_maps_local_volume_path_from_the_response(monkeypatch):
     new = Lium(Config(api_key="test")).switch_template(pod, template_id="t2")
 
     assert new.local_volume_path == "/root"
-    assert new.default_restore_path == "/root/restored"
+    assert re.fullmatch(r"/root/restored-\d{4}-\d{4}", new.default_restore_path)
 
 
 def test_pending_pull_progress_in_ps_and_up(monkeypatch):

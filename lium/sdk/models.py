@@ -1,6 +1,7 @@
 """Datamodels used across the Lium SDK."""
 
 from dataclasses import dataclass, field, fields, replace
+from datetime import datetime
 import re
 from typing import Any, Dict, List, Optional
 
@@ -341,7 +342,8 @@ class PodInfo(_Serializable):
     @property
     def default_restore_path(self) -> str:
         """Return a safe restore destination below the local volume mount."""
-        return f"{self.volume_path.rstrip('/')}/restored"
+        # a restore only takes an empty folder, and an earlier one leaves its files: every try gets a folder of its own
+        return f"{self.volume_path.rstrip('/')}/restored-{datetime.now():%m%d-%H%M}"
 
     def _derived(self) -> Dict[str, Any]:
         return {"host": self.host, "username": self.username, "ssh_port": self.ssh_port}
