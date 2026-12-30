@@ -809,20 +809,22 @@ def _volume_plugin_dirs(docker_root: str) -> dict[str, Path]:
     return dirs
 
 
-def _job_volume_bytes(docker_root: str, enough: float) -> int:
-    """The idle jobs' volumes on Docker's own filesystem: a rental removes them, so the listing counts them as free.
-    The caches are left out when the working volumes alone take `enough` bytes."""
+def _job_volume_bytes(docker_root: str) -> int:
+    """The idle jobs' volumes on Docker's own filesystem: a rental removes them, so the listing counts them as free."""
     sudo = "" if os.geteuid() == 0 else "sudo -n "
     try:
         containers = _run("docker ps -a --no-trunc --format '{{.Names}} {{.Mounts}}'", timeout=_QUICK_CHECK_SECS)[0]
-    except Exception:   # not known what is in use: nothing is free
+        # liumd's own query and time limit; `docker system df` also sizes the containers, slow with many files in one
+        sizes = json.loads(_run("curl -sf --unix-socket /var/run/docker.sock "
+                                "'http://localhost/system/df?type=image&type=volume&type=build-cache'", timeout=20)[0])
+    except Exception:   # not known what is in use or how large it is: nothing is free
         return 0
     # as liumd's machine_specs.rs counts it: not what another container mounts, a job's cache up to the size in its name
     in_use = set()
     for names, _, mounts in (line.partition(" ") for line in containers.splitlines()):
         if not all(name.startswith("filler_") for name in names.split(",")):
             in_use.update(mounts.split(","))
-    total, volumes = 0, ""
+    total = 0
     try:   # a job's working volume is a sparse file of the plugin that made it: the blocks it takes, 512 bytes each
         labelled = _run("docker volume ls --filter label=io.lium.workload=filler --format '{{.Driver}} {{.Name}}'",
                         timeout=_QUICK_CHECK_SECS)[0]
@@ -834,17 +836,11 @@ def _job_volume_bytes(docker_root: str, enough: float) -> int:
         total = sum(int(line.split()[1]) * 512 for line in files if line.split()[0] == root.split()[0])
     except Exception:   # not known: only the caches count
         pass
-    if total >= enough:
-        return total
-    try:   # slow with many files in a container
-        volumes = _run("docker system df -v --format '{{range .Volumes}}{{println .Name .Size}}{{end}}'", timeout=120)[0]
-    except Exception:   # not known: only the working volumes count
-        pass
-    for name, limit_gb, size, unit in re.findall(
-            r"^((?:engy|dphn)_cache_\S*|job_cache_(\d+)gb_[0-9a-f]{12}) ([\d.]+)([kMGTP]?)B$", volumes, re.MULTILINE):
-        if name not in in_use:
-            size = int(float(size) * 1000 ** " kMGTP".index(unit or " "))
-            total += min(size, int(limit_gb) * 1000 ** 3) if limit_gb else size
+    for volume in sizes.get("Volumes") or []:
+        cache = re.fullmatch(r"(?:engy|dphn)_cache_\S*|job_cache_(\d+)gb_[0-9a-f]{12}", volume["Name"])
+        if cache and volume["Name"] not in in_use:
+            size = max((volume.get("UsageData") or {}).get("Size", 0), 0)   # -1: not known
+            total += min(size, int(cache[1]) * 1000 ** 3) if cache[1] else size
     return total
 
 
@@ -921,9 +917,8 @@ def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int 
         if free >= advised_gib * GIB and not full:
             continue
         # the idle jobs' volumes are Docker's, so removing them makes room on Docker's own filesystem only
-        enough = max(listing_gib * GIB - free, usage.used - 0.9 * usage.total)
         # a sparse cache can be reported larger than what is used; liumd credits no more than that
-        cache = min(_job_volume_bytes(docker_root, enough), usage.used) if directory == docker_root else 0
+        cache = min(_job_volume_bytes(docker_root), usage.used) if directory == docker_root else 0
         if free < advised_gib * GIB:
             minimum_gib = 1 if free + cache >= listing_gib * GIB else listing_gib
             if free < minimum_gib * GIB:
@@ -2064,7 +2059,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     dev_stack = token.dev_stack if token else _env_value(target_dir / "neurons" / "executor" / ".env", _DEV_STACK_KEY) == "1"
     _RUNNER_FILE_OPT = "-f docker-compose.dev.yml " if dev_stack else ""
     # EXECUTORS_FILTER_MIN_GB of production and staging; another portal sets its own, so 1 there: room for Docker to write
-    origin = portal_origin(portal_url or DEFAULT_PORTAL_URL)
+    # without a token LIUM_PORTAL_URL is the `lium provider` group's and says nothing about this node
+    origin = portal_origin(token and portal_url or DEFAULT_PORTAL_URL)
     if origin == portal_origin("https://provider-api.staging.lium.io"):
         listing_gib = 15
     else:

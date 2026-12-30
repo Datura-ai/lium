@@ -1122,8 +1122,13 @@ def test_a_dev_stack_token_starts_the_dev_runner_and_a_plain_rerun_keeps_it(monk
     assert result.exit_code == 0, result.output
     result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", HOTKEY, "--dir", str(target)])
     assert result.exit_code == 0, result.output
-    assert started == ["-f docker-compose.dev.yml "] * 2
-    assert floors == [15, 15, 1]
+    # a production host: LIUM_PORTAL_URL is set for `lium provider`, and without --register production's 50 stays
+    (target / "neurons" / "executor" / ".env").unlink()
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", HOTKEY, "--dir", str(target)],
+                                env={"LIUM_PORTAL_URL": "https://provider-api.staging.lium.io"})
+    assert result.exit_code == 0, result.output
+    assert started == ["-f docker-compose.dev.yml "] * 2 + [""]
+    assert floors == [15, 15, 1, 50]
 
 
 def _listing_with_gpus(gpu_type: str, gpu_count: int) -> _Resp:

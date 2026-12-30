@@ -266,6 +266,11 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
         stat += "3 /content\n4 /content/blobs/sha256\n5 /bolt/meta.db\n"
         free.update({"/content": 190, "/content/blobs/sha256": 190, "/bolt/meta.db": 190, download: free_gib})
 
+    # 12 GiB: all of it in the sparse cache, else half in the cache and half in the working volume
+    volume_gib, cache_bytes = (0, 12 * 1024**3) if cache_gib == 12 else (cache_gib / 2, int(cache_gib * 0.537e9))
+    volumes = [{"Name": name, "UsageData": {"Size": size}} for name, size in (
+        ("pod_data", 900 * 10**9), ("engy_cache_held", 90 * 10**9), ("job_cache_mydata", 90 * 10**9), ("dphn_cache_c", cache_bytes),
+        ("job_cache_1gb_0123456789ab", 90 * 10**9), ("engy_cache_b", 12_500_000), ("engy_cache_unknown", -1))]
     # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
     answers = {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}}'": f"{driver}\n", ".DockerRootDir": "/docker\n",
                ".Containerd.Address": f"{socket}\n",
@@ -274,10 +279,9 @@ def test_the_disk_check_measures_where_docker_keeps_its_images(
                # liumd counts cache_gib and 1 GB of these: not a provider's volume, nor a job's cache over its limit
                "docker volume ls": "vloopback:v3 volume_a\nvloopback:v3 volume_held\nlocal volume_b\n",
                "docker plugin inspect": json.dumps([V3_PLUGIN]),
-               "stat -Lc '%d %b' -- /docker /docker/vloopback-v3/volume_a": f"1 8\n1 {cache_gib * 1024**2}\n",
+               "stat -Lc '%d %b' -- /docker /docker/vloopback-v3/volume_a": f"1 8\n1 {int(volume_gib * 1024**2 * 2)}\n",
                "docker ps -a": "filler_a volume_a,dphn_cache_c,/etc/hosts\nprovider_job /data,engy_cache_held,volume_held\n",
-               "docker system df": f"pod_data 900GB\nengy_cache_held 90GB\njob_cache_mydata 90GB\ndphn_cache_c {cache_gib * 0.537:.3f}GB\n"
-                                   "job_cache_1gb_0123456789ab 90GB\nengy_cache_b 12.5MB\n",
+               "/system/df?type=image&type=volume&type=build-cache": json.dumps({"Volumes": volumes}),
                "df --output=source": "Filesystem\n/dev/sda1\n"}
 
     def run(cmd, **k):
@@ -347,7 +351,7 @@ def test_a_disk_over_90_percent_full_stops_an_idle_node(
     monkeypatch.setattr(mine, "_containerd_address", lambda: SERVICE_SOCKET)
     monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
     monkeypatch.setattr(mine, "_plugin_export", lambda address, selector: "/content" if "content" in selector else "")
-    monkeypatch.setattr(mine, "_job_volume_bytes", lambda docker_root, enough: cache_gib * gib)
+    monkeypatch.setattr(mine, "_job_volume_bytes", lambda docker_root: cache_gib * gib)
     monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
     monkeypatch.setattr(mine.console, "warning", warnings.append)
     monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
@@ -372,23 +376,21 @@ def test_a_disk_over_90_percent_full_stops_an_idle_node(
 ])
 def test_the_disk_check_reads_the_volume_plugins_own_folder(
         monkeypatch, tmp_path, data_dir, folder, disk, stops, free_gib, used_gib):
-    # 50 GiB in an idle job's volume: enough, so the slow sizes of the caches are not asked for
+    # 50 GiB in an idle job's volume
     plugin = {"Id": "bb", "Name": "vloopback:latest", "Settings": {"Env": [f"DATA_DIR={data_dir}"], "Mounts": [
         {"Source": "/", "Destination": "/srv"}, {"Source": "/old store", "Destination": "/srv/data"}]}}
     answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker\n",
                "stat -Lc '%d %n'": "1 /docker\n2 /images\n3 /images/snapshots\n",
                "docker plugin inspect": json.dumps([V3_PLUGIN, plugin]),
                f"stat -Lc '%d %b' -- /docker {shlex.quote(f'{folder}/volume_a')}": f"1 8\n{disk} {50 * 1024**2 * 2}\n",
-               "docker volume ls": "vloopback:latest volume_a\n", "docker ps -a": "filler_a volume_a\n"}
-
-    cache_queries = []
+               "docker volume ls": "vloopback:latest volume_a\n", "docker ps -a": None if disk is None else "filler_a volume_a\n",
+               "/system/df?type=image&type=volume&type=build-cache": "{}"}
 
     def run(cmd, **k):
-        if "docker system df" in cmd:
-            cache_queries.append(cmd)
-        if "docker system df" in cmd or (disk is None and "docker ps -a" in cmd):
+        answer = next((v for part, v in answers.items() if part in cmd), "")
+        if answer is None or "docker system df" in cmd:   # that one also sizes the containers
             raise RuntimeError("did not finish in time")
-        return next((v for part, v in answers.items() if part in cmd), ""), ""
+        return answer, ""
 
     warnings, gib = [], 1024**3
     monkeypatch.setattr(mine, "_run", run)
@@ -403,8 +405,9 @@ def test_the_disk_check_reads_the_volume_plugins_own_folder(
     else:
         mine._check_free_disk(tmp_path, pulled=True)
         assert ["50 GiB free on /docker," in text for text in warnings] == ([True] if free_gib < 50 else [])
-        assert not cache_queries
-        assert mine._job_volume_bytes("/docker", 51 * gib) == 50 * gib and cache_queries   # more is needed: asked, no answer
+        answers["/system/df?type=image&type=volume&type=build-cache"] = None
+        with pytest.raises(Exception, match="Not enough free disk"):
+            mine._check_free_disk(tmp_path, pulled=True)
 
 
 @pytest.mark.parametrize("source, unused_gib, offered", [
