@@ -828,8 +828,14 @@ def _check_free_disk(executor_dir: Path):
     for directory, name in directories.items():
         if not directory or free_on(directory) >= 50 * GIB:
             continue
-        # a running node's reclaimable cache counts as free for the listing, but Docker still has to write there
-        minimum_gib = 1 if _compose_project_running(executor_dir) else 50
+        # a running node's reclaimable cache counts only on Docker's filesystem
+        can_reclaim = _compose_project_running(executor_dir)
+        if can_reclaim and directory != docker_root:
+            sudo = "" if os.geteuid() == 0 else "sudo -n "
+            devices = _run(f"{sudo}stat -Lc %d -- {shlex.quote(directory)} {shlex.quote(docker_root)}",
+                           check=False, timeout=_QUICK_CHECK_SECS)[0].split()
+            can_reclaim = len(devices) == 2 and devices[0] == devices[1]
+        minimum_gib = 1 if can_reclaim else 50
         if free_on(directory) < minimum_gib * GIB:
             raise Exception(f"Not enough free disk: {free_on(directory) / GIB:.1f} GiB free on {directory}, {name}, "
                             f"{minimum_gib} GiB needed.")
