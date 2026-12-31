@@ -81,7 +81,8 @@ def test_templates_without_key_lists_and_says_how_to_rent(monkeypatch):
 
 
 @pytest.mark.parametrize(("args", "shown"), [
-    (["templates", "nosuch"], "No templates match 'nosuch'"), (["templates"], "No templates available"),
+    (["templates", "nosuch"], "No templates match 'nosuch'"),
+    (["templates", "[red]nosuch[/red]"], "No templates match '[red]nosuch[/red]'"), (["templates"], "No templates available"),
 ])
 def test_templates_with_no_match_names_the_search_word(monkeypatch, args, shown):
     from lium.cli.templates import command as templates_module
