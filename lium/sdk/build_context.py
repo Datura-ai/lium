@@ -18,6 +18,8 @@ from typing import List, Optional, Tuple
 
 DEFAULT_IGNORES = (
     "**/.git", "**/.ssh", "**/.aws", "**/.lium", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*", "**/id_dsa*", "**/.netrc", "**/.npmrc",
+    "**/.kube", "**/.docker/config.json", "**/.azure", "**/.config/gcloud", "**/.config/gh", "**/.git-credentials", "**/.pypirc",
+    "**/.cache/huggingface/token", "**/.cache/huggingface/stored_tokens",
 )
 
 
