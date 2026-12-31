@@ -367,7 +367,7 @@ def test_create_with_billing_scope_under_json_puts_the_warning_on_stderr(home, m
 
 @responses.activate
 def test_create_with_billing_scope_under_json_refused_leaves_only_the_envelope_on_stderr(home, monkeypatch):
-    """Mikhail r4083335854: under --json the warning waits for the minted key, so a refused create's stderr is
+    """Review r4083335854: under --json the warning waits for the minted key, so a refused create's stderr is
     one JSON object."""
     session(monkeypatch)
     responses.add(responses.GET, f"{API}/keys/scopes", json=fixture("scopes"))
@@ -1106,7 +1106,7 @@ def test_schedule_removal_collects_a_402_and_still_schedules_later_pods():
 
 
 def test_rm_in_prints_scheduled_then_exits_6_when_one_pod_is_402(monkeypatch, home):
-    """Mikhail r4081732961: a 402 on a must not hide that b was rescheduled."""
+    """Review r4081732961: a 402 on a must not hide that b was rescheduled."""
     from types import SimpleNamespace
 
     from click.testing import CliRunner
@@ -1154,7 +1154,7 @@ def test_rm_in_prints_scheduled_then_exits_6_when_one_pod_is_402(monkeypatch, ho
 
 
 def test_rm_in_table_mode_prints_failed_huids_before_exiting_6_on_a_402(monkeypatch, home):
-    """Mikhail r5291503004: in table mode the 402's exit must not hide a pod that failed for another reason."""
+    """Review r5291503004: in table mode the 402's exit must not hide a pod that failed for another reason."""
     from types import SimpleNamespace
 
     from click.testing import CliRunner
@@ -1206,7 +1206,7 @@ def test_a_402_without_an_error_body_is_still_a_budget_error_with_no_figures(hom
 
 @responses.activate
 def test_a_402_card_decline_is_not_a_budget_refusal(home):
-    """Mikhail r4066607806: Stripe add-card already answers 402 with a card code. That is not a key budget."""
+    """Review r4066607806: Stripe add-card already answers 402 with a card code. That is not a key budget."""
     from lium.sdk import LiumError
 
     responses.add(
