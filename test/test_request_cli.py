@@ -1,12 +1,15 @@
 """`lium request` / `Lium.request_machine`: a sold-out GPU type becomes a machine request."""
 
 import json
+import shlex
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
 
 from lium.cli.cli import cli
-from lium.sdk import Lium
+from lium.cli.up.actions import ResolveExecutorAction
+from lium.sdk import Lium, LiumError
 
 CATALOG = ["NVIDIA B300 SXM6 AC", "NVIDIA H100 80GB HBM3", "NVIDIA H100 NVL"]
 
@@ -139,3 +142,16 @@ def test_request_machine_auto_rent_without_a_template_leaves_the_choice_to_the_s
         "machine_name": "NVIDIA B300 SXM6 AC", "gpu_count": 8, "auto_rent": True, "max_price_per_gpu_hour": 6.5,
         "hours": 24, "ssh_public_keys": ["ssh-ed25519 AAAA me"],
     })]
+
+
+@pytest.mark.parametrize("by_spec", [True, False])
+def test_the_request_up_suggests_runs_as_printed_for_a_gpu_name_with_a_space(by_spec):
+    """`lium up --gpu "RTX 4090"` with no match printed `lium request RTX 4090 -n 3`: "unexpected extra argument (4090)"."""
+    def rent(**_):
+        raise LiumError("API error 409: no node", code="no_executor_matches_spec")
+
+    lium = SimpleNamespace(supports=lambda _: by_spec, rent=rent, ls=lambda **_: [], unknown_gpu_type=lambda _: None)
+    result = ResolveExecutorAction().execute({"lium": lium, "gpu": "RTX 4090", "count": 3})
+
+    command = result.error.split("Ask providers for it: ")[1]
+    assert shlex.split(command) == ["lium", "request", "RTX 4090", "-n", "3"]

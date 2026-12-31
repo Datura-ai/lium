@@ -62,7 +62,7 @@ def templates_command(search: Optional[str], output_format: str, json_output: bo
             ui.warning(f"No templates whose CUDA build is known to run on {wanted_arch}")
             ui.dim("The generation is read from the image tag (cu128, cuda12.8, ...); tags without a CUDA version are excluded")
         else:
-            ui.warning("No templates available")
+            ui.warning(f"No templates match '{search}'. Run 'lium templates' for the full list" if search else "No templates available")
         return
 
     table, header = display.build_templates_table(templates)

@@ -107,7 +107,8 @@ def cp_command(
         raise CliFailure(
             "copy_failed", str(e), EXIT_GENERAL_ERROR,
             hint="Both pods need rsync (apt-get install -y rsync) and the source needs flock (util-linux); "
-                 "the message carries rsync's own error",
+                 "the message carries rsync's own error. If one pod can't reach the other over ssh, copy through "
+                 "this machine: 'lium scp -d' from the source, then 'lium scp' to the destination",
         ) from e
     for warning in caught:
         ui.notice_warning(str(warning.message))
