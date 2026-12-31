@@ -93,6 +93,9 @@ class _FakeLium:
     def unknown_gpu_type(self, gpu):
         return None  # H200 is a known type: an empty pick is "No nodes available"
 
+    def requestable_gpu_name(self, gpu):
+        return gpu
+
     def default_docker_template(self, executor_id):
         return SimpleNamespace(id="tpl-1", name="pytorch")
 

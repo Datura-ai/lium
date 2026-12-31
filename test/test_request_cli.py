@@ -2,7 +2,6 @@
 
 import json
 import shlex
-from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -145,13 +144,34 @@ def test_request_machine_auto_rent_without_a_template_leaves_the_choice_to_the_s
 
 
 @pytest.mark.parametrize("by_spec", [True, False])
-def test_the_request_up_suggests_runs_as_printed_for_a_gpu_name_with_a_space(by_spec):
-    """`lium up --gpu "RTX 4090"` with no match printed `lium request RTX 4090 -n 3`: "unexpected extra argument (4090)"."""
-    def rent(**_):
+@pytest.mark.parametrize(("gpu", "requested"), [
+    ("RTX 4090", "NVIDIA GeForce RTX 4090"), ("RTX 4090 D", "NVIDIA GeForce RTX 4090 D"),
+    ("H100", "NVIDIA H100 80GB HBM3"), ("B300", "NVIDIA B300 SXM6 AC"), ("NVIDIA H100 NVL", "NVIDIA H100 NVL"),
+])
+def test_the_request_up_suggests_runs_as_printed(monkeypatch, by_spec, gpu, requested):
+    """`lium up --gpu "RTX 4090" --count 3` suggested a command that stopped: first at the space in the name, then, quoted,
+    with "'RTX 4090' covers several GPU types; name one"."""
+    counts = {"NVIDIA GeForce RTX 4090": 2, "NVIDIA GeForce RTX 4090 48GB": 5, "NVIDIA GeForce RTX 4090 D": 0,
+              "NVIDIA GeForce RTX 4090 D 48GB": 2, "NVIDIA H100 80GB HBM3": 68, "NVIDIA H100 NVL": 0, "NVIDIA B300 SXM6 AC": 8}
+    sent = []
+
+    def request(self, method, endpoint, **kwargs):
+        if endpoint == "/machines":
+            return _Answer([{"name": name, "total_gpu_count": count} for name, count in counts.items()])
+        sent.append((method, endpoint, kwargs.get("json")))
+        return _Answer({"success": True, "provider_notified_count": 4})
+
+    def rent(self, **_):
         raise LiumError("API error 409: no node", code="no_executor_matches_spec")
 
-    lium = SimpleNamespace(supports=lambda _: by_spec, rent=rent, ls=lambda **_: [], unknown_gpu_type=lambda _: None)
-    result = ResolveExecutorAction().execute({"lium": lium, "gpu": "RTX 4090", "count": 3})
+    monkeypatch.setattr(Lium, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(Lium, "_request", request)
+    monkeypatch.setattr(Lium, "supports", lambda self, _: by_spec)
+    monkeypatch.setattr(Lium, "rent", rent)
+    monkeypatch.setattr(Lium, "ls", lambda self, **_: [])
+    error = ResolveExecutorAction().execute({"lium": Lium(), "gpu": gpu, "count": 3}).error
 
-    command = result.error.split("Ask providers for it: ")[1]
-    assert shlex.split(command) == ["lium", "request", "RTX 4090", "-n", "3"]
+    result = CliRunner().invoke(cli, shlex.split(error.split("Ask providers for it: ")[1])[1:])
+
+    assert result.exit_code == 0, result.output
+    assert sent == [("POST", "/machine-requests", {"machine_name": requested, "gpu_count": 3})]

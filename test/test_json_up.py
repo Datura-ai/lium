@@ -93,6 +93,9 @@ def _run_up(monkeypatch, args=(), *, wait="ready", rent_error=None, gpus="match"
         def rent(self, **kwargs):
             raise resolve_error
 
+        def requestable_gpu_name(self, gpu):
+            return gpu
+
     class _Resolve:
         def execute(self, ctx):
             if resolve_error is not None:
