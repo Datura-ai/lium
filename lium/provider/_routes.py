@@ -33,6 +33,7 @@ MINERS_OVERVIEW = "/miners/overview"
 
 # Executors -- collection
 EXECUTORS = "/executors"
+PORT_CHECK = "/executors/port-check"
 SYNC_EXECUTOR_MINER_PORTAL = "/executors/sync-executor-miner-portal"
 SYNC_EXECUTOR_CENTRAL_MINER = "/executors/sync-executor-central-miner"
 # Backward-compat alias for older snapshots that used "central-provider".

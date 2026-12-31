@@ -154,7 +154,7 @@ def _disk(monkeypatch, free_bytes: float, available_images: set = frozenset()) -
     return calls
 
 
-# 140e9 bytes is 130.4 GiB: under the 140 GiB the validator's GiB floor plus the image reserve needs; a stale
+# 139e9 bytes is 129.5 GiB: under the 130 GiB the validator's GiB floor plus the image reserve needs; a stale
 # executor image or a missing runner image leaves the current images to pull
 
 
@@ -175,6 +175,14 @@ def test_start_executor_without_a_register_token_does_not_recreate_a_running_exe
     mine._start_executor(tmp_path)
 
     assert [c for c in calls if c.startswith("docker compose up")] == ["docker compose up -d"]
+
+
+def test_rental_pods_counts_every_pod_that_still_has_a_renter(monkeypatch) -> None:
+    states = {"pod_new": "created", "pod_up": "running", "pod_loop": "restarting", "pod_gone": "exited", "filler_1": "running"}
+    monkeypatch.setattr(mine, "_run", lambda cmd, check=True: (
+        "\n".join(name for name, state in states.items() if f"--filter status={state} " in cmd), ""))
+
+    assert mine._rental_pods() == ["pod_new", "pod_up", "pod_loop"]
 
 
 def test_start_executor_does_not_recreate_under_running_rentals(monkeypatch, tmp_path: Path) -> None:

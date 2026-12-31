@@ -2,9 +2,9 @@
 
 The token is the one the portal's Add Node page prints next to the command (``POST /executors/register-token``,
 lium-platform). It is a short-lived portal JWT; the CLI reads the account it was issued for out of it and uses it
-as the bearer for three calls: one read the portal checks it on before anything is installed
-(``confirm_register_token``), ``POST /executors``, and the node list it finds the new node's id in (the portal shows
-a node's address to its owner only). The per-node status the portal shows is a public read.
+as the bearer for four calls: one read the portal checks it on before anything is installed
+(``confirm_register_token``), the check of this host's ports from outside (``port_reachable``), ``POST /executors``,
+and the node list it finds the new node's id in (the portal shows a node's address to its owner only). The per-node status the portal shows is a public read.
 
 Nothing about the node is typed by hand: GPU model and count come from ``nvidia-smi`` on this host, the port from
 the executor's own ``.env``, the address from the host's public IPv4, the price is the model's base price from the
@@ -23,9 +23,9 @@ from typing import Callable, Container, NamedTuple
 
 import jwt as pyjwt
 
-from lium.provider._routes import EXECUTOR_BY_ID, EXECUTORS
+from lium.provider._routes import EXECUTOR_BY_ID, EXECUTORS, PORT_CHECK
 from lium.provider._shared_config import default_price_for_gpu, fetch_shared_config
-from lium.provider.errors import PORTAL_RATE_LIMIT, ProviderError, ProviderNotFoundError
+from lium.provider.errors import PORTAL_RATE_LIMIT, ProviderAuthError, ProviderError, ProviderNotFoundError
 from lium.provider.portal_http import DEFAULT_PORTAL_URL, PortalHTTP
 
 LISTED_STATUSES = frozenset({"AVAILABLE", "RENTED"})
@@ -303,6 +303,20 @@ def confirm_register_token(http: PortalHTTP) -> None:
     raise RegisterError(_NOT_THE_PORTAL)
 
 
+def port_reachable(http: PortalHTTP, ip_address: str, port: int) -> bool | None:
+    """Whether the portal can reach this port. Return None for no answer; pass on a rate limit (step 7
+    retries), a refused token and a portal without this check (no later check can succeed)."""
+    try:
+        body = http.post(PORT_CHECK, json_body={"ip_address": ip_address, "port": port})
+    except ProviderError as exc:
+        if exc.code == PORTAL_RATE_LIMIT or isinstance(exc, (ProviderAuthError, ProviderNotFoundError)):
+            raise
+        if exc.context.get("status") == 405:   # a portal without this route: the path matches /executors/{id}
+            raise ProviderNotFoundError(exc.message, context=exc.context) from exc
+        return None
+    return body.get("reachable") if isinstance(body, dict) else None
+
+
 def portal_web_url(portal_api_url: str | None) -> str:
     """The browser URL for a portal API URL: ``provider-api.<host>`` → ``provider.<host>``."""
     api = (portal_api_url or DEFAULT_PORTAL_URL).rstrip("/")
@@ -349,12 +363,14 @@ def register_node(
     nvlink_pairs: int | None = None,
     vram_mib: int | None = None,
     detected_gpu_type: str | None = None,
+    listed_node: dict | None = None,
 ) -> NodeRecord:
     """``POST /executors`` with the register token, then find the node's id in the account's list.
 
     A node that is already in the portal at this address (a re-run of ``lium mine`` on the same host) is not
     an error: the portal refuses the duplicate and the existing record is what gets polled. One with other GPUs is
     a second machine behind the same IP registering on the first one's port: that is refused, naming the flags.
+    ``listed_node``: that record when the caller has just read it, so a used-up rate limit can't hide it here.
     """
     payload = {
         "gpu_type": gpu_type,
@@ -377,6 +393,10 @@ def register_node(
         detail = _detail(e)
         if status == 400 and _ALREADY_EXISTS in detail:
             already = True
+            # the address moved to another node since the caller's read
+            if "NODE_REGISTERED_ELSEWHERE" in detail or (
+                    listed_node and "NODE_ALREADY_ON_YOUR_ACCOUNT" in detail and str(listed_node["id"]) not in detail):
+                listed_node = None
         elif status == 400 and _UNSUPPORTED_GPU in detail:
             raise RegisterError(
                 _unknown_gpu_message(gpu_type, _known_gpu_types())
@@ -392,7 +412,7 @@ def register_node(
             raise RegisterError(f"The portal refused the node: {detail}") from e
 
     if already:
-        row = find_node_after_add(
+        row = listed_node or find_node_after_add(
             http, miner_hotkey=miner_hotkey, ip_address=ip_address, port=port
         )
         if row is None:

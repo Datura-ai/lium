@@ -7,11 +7,14 @@
 * a blank "Public SSH port" left the template's `SSH_PUBLIC_PORT=2200` beside `SSH_PORT=30311` (B-82) — the executor
   advertises `SSH_PUBLIC_PORT or SSH_PORT`, so validators were sent to a port nothing listens on.
 """
+import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -87,6 +90,106 @@ def test_a_failed_step_exits_non_zero(monkeypatch):
     assert "apt update failed" in result.output
 
 
+def test_a_failed_step_names_the_download_hosts_the_machine_cannot_reach(monkeypatch):
+    import requests
+
+    def head(url, timeout, auth=None):
+        if url in ("https://registry-1.docker.io", "https://auth.docker.io"):
+            raise requests.ConnectTimeout()
+
+    monkeypatch.setattr(requests, "head", head)
+    said = mine._blocked_downloads()
+    assert "cannot reach registry-1.docker.io, auth.docker.io. " in said and "run the same command again" in said
+    monkeypatch.setattr(requests, "head", lambda url, timeout, auth=None: None)
+    assert mine._blocked_downloads() == ""
+
+
+def test_failed_step_probes_do_not_send_netrc_credentials(monkeypatch):
+    import requests
+
+    sent = []
+
+    def send(session, request, **kwargs):
+        sent.append(request)
+        return requests.Response()
+
+    monkeypatch.setattr(requests.sessions, "get_netrc_auth", lambda url: ("mirror-user", "mirror-password"))
+    monkeypatch.setattr(requests.sessions.Session, "send", send)
+    assert mine._blocked_downloads() == ""
+    assert len(sent) == len(mine._DOWNLOAD_HOSTS)
+    assert all("Authorization" not in request.headers for request in sent)
+
+
+@pytest.mark.parametrize("dockerd, images_gib, stops", [
+    ("/usr/bin/dockerd -H fd:// --containerd=/run/docker/containerd.sock", 46, True),
+    ("/usr/bin/dockerd --config-file /custom/daemon.json", 46, True),
+    ("/usr/bin/dockerd --config-file=/private/daemon.json", 46, True),
+    ("/usr/bin/dockerd --config-file /timeout/daemon.json", 46, False),
+    ("/usr/bin/dockerd -H fd://", 30, False),   # its own containerd: the system's one is not asked
+])
+def test_docker_26_uses_the_daemons_containerd_socket_or_warns(monkeypatch, tmp_path, dockerd, images_gib, stops):
+    config = '{"containerd": "/run/docker/containerd.sock"}'
+
+    def read_text(path):
+        if path == Path("/etc/docker/daemon.json"):
+            return "{}"
+        if path == Path("/custom/daemon.json"):
+            return config
+        raise PermissionError(path)
+
+    def run(cmd, **kwargs):
+        if cmd == "sudo -n cat -- /private/daemon.json":
+            assert kwargs["timeout"] > 0
+            return config, ""
+        if cmd == "sudo -n cat -- /timeout/daemon.json":
+            raise RuntimeError("timed out")
+        if "ctr --address" in cmd:
+            assert stops
+        return next((value for part, value in answers.items() if part in cmd), ""), ""
+
+    answers = {".DriverStatus": '[["driver-type","io.containerd.snapshotter.v1"]]', ".Driver}": "overlayfs\n",
+               ".DockerRootDir": "/docker\n", "docker.pid": f"{dockerd}\n",
+               "ctr --address /run/docker/containerd.sock ": "Exports:\n      root      /images\n"}
+    warnings = []
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        total=1024**4, used=0, free={"/docker": 135, "/images/snapshots": images_gib}[path] * 1024**3))
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    if stops:
+        with pytest.raises(Exception, match="46.0 GiB free on /images/snapshots, 130 GiB needed"):
+            mine._check_free_disk(tmp_path)
+        assert not warnings
+    else:
+        mine._check_free_disk(tmp_path)
+        assert "only /docker was checked" in warnings[0] and "130 GiB" in warnings[0]
+
+
+def test_a_failed_step_shows_its_error_before_a_name_lookup_that_hangs(monkeypatch, tmp_path):
+    import threading
+
+    import requests
+
+    errors, printed_first, lookup = [], [], threading.Event()
+
+    def head(url, timeout, auth=None):   # requests' timeout does not cover the name lookup
+        printed_first.append(list(errors))
+        lookup.wait(30)
+
+    monkeypatch.setattr(requests, "head", head)
+    monkeypatch.setattr(mine, "_DOWNLOAD_ANSWER_SECS", 0.2)
+    monkeypatch.setattr(mine.console, "error", lambda text, **k: errors.append(text))
+    monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: (_ for _ in ()).throw(Exception("git stopped")))
+    started = time.monotonic()
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(tmp_path)])
+    took = time.monotonic() - started
+    lookup.set()
+    assert result.exit_code == 1 and took < 10
+    assert printed_first == [["❌ git stopped"]] * len(mine._DOWNLOAD_HOSTS)
+    assert errors[1].startswith("This machine cannot reach github.com, ")
+
+
 def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
     """The failure text carries tool output verbatim (compose `ps -a`, log tails): a `[type=…]` token from a
     pydantic error or a `[/x]` is Rich markup and used to be eaten — or to raise MarkupError in place of the diagnosis."""
@@ -104,6 +207,339 @@ def test_a_failed_step_prints_bracketed_tool_output_as_text(monkeypatch):
     assert result.exit_code == 1, result.output
     flat = " ".join(result.output.split())   # Rich wraps the panel at 80 columns
     assert "[type=int_parsing, input_value='', input_type=str]" in flat and "[/x]" in flat, result.output
+
+
+SERVICE_SOCKET, OWN_SOCKET = "/run/containerd/containerd.sock", "/var/run/docker/containerd/containerd.sock"
+
+
+V3_PLUGIN = {"Id": "aa", "Name": "vloopback:v3", "Settings": {"Env": ["DATA_DIR=/srv/docker/vloopback-v3"], "Mounts": [
+    {"Source": "/dev", "Destination": "/dev"}, {"Source": "/", "Destination": "/srv"}]}}
+_IMAGE_DISKS = [
+    ("io.containerd.snapshotter.v1", 46, 190, 50, False, SERVICE_SOCKET, True, 0),   # the images fill the system disk, the big disk stays empty
+    ("io.containerd.snapshotter.v1", 46, 105, 50, True, SERVICE_SOCKET, True, 0),    # moved there, the images are pulled again: no room
+    ("io.containerd.snapshotter.v1", 190, 50, 50, False, SERVICE_SOCKET, False, 0),  # 50 GiB at the plugin's root, 190 on its snapshots disk
+    ("io.containerd.snapshotter.v1", 190, 190, 80, False, SERVICE_SOCKET, False, 0),  # the native snapshotter: the same two disks
+    ("io.containerd.snapshotter.v1", 190, 46, 50, False, SERVICE_SOCKET, True, 0),   # little room in Docker's own directory
+    ("io.containerd.snapshotter.v1", 190, 46, 50, False, SERVICE_SOCKET, False, 4),   # with the idle jobs' cache it is 50: a warning
+    ("io.containerd.snapshotter.v1", 190, 45, 50, False, SERVICE_SOCKET, True, 4),    # not even with it
+    ("io.containerd.snapshotter.v1", 190, 0, 50, False, SERVICE_SOCKET, True, 50),     # enough cache, but Docker can't write
+    ("io.containerd.snapshotter.v1", 190, 40, 50, False, SERVICE_SOCKET, True, 12),   # 12 GiB of sparse cache, 6 GiB used: 46
+    ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, 0),
+    ("io.containerd.snapshotter.v1", 190, 190, 46, False, SERVICE_SOCKET, True, 4),    # Docker's cache is on another disk
+    ("io.containerd.snapshotter.v1", 190, 190, 0, False, SERVICE_SOCKET, True, 4),
+    ("io.containerd.snapshotter.v1", 190, 46, None, False, SERVICE_SOCKET, False, 4),  # plugin root shares Docker's disk
+    ("io.containerd.snapshotter.v1", 46, 46, None, True, SERVICE_SOCKET, True, 4),     # images there, one disk for all: 100 GiB
+    ("io.containerd.snapshotter.v1", 46, 190, 50, False, OWN_SOCKET, True, 0),       # Docker's own containerd: a folder only root may open
+    ("overlay2", 46, 190, None, False, SERVICE_SOCKET, False, 0),                      # the images go to Docker's own directory
+    ("overlay2", 46, 135, None, False, SERVICE_SOCKET, False, 0),                      # images to pull: 130 GiB are enough
+    ("overlay2", 46, 105, None, True, SERVICE_SOCKET, False, 0),                       # images there: 100 GiB are enough
+]
+_DOWNLOAD_DISKS = [
+    ("/content", 46, False, True),
+    ("/content/blobs/sha256", 46, False, True),
+    ("/bolt/meta.db", 46, False, True),
+    ("/content", 55, False, False),   # room now, but 30 GiB of images are still to come: a warning
+    ("/content", 45, True, True),     # and that is what they left
+    ("/content", 55, True, False),
+]
+
+
+@pytest.mark.parametrize("store, images_gib, docker_gib, plugin_gib, cached, socket, stops, cache_gib, download, free_gib, pulled, listing_gib",
+    [(*case, None, 190, False, 50) for case in _IMAGE_DISKS] +
+    [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, stops, 50, path, free, pulled, 50)
+     for path, free, pulled, stops in _DOWNLOAD_DISKS] +
+    # a portal whose listing limit isn't known: a warning in both checks, until Docker can't write
+    [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, stops, 50, "/content", free, pulled, 1)
+     for free, pulled, stops in ((40, False, False), (40, True, False), (0, True, True))] +
+    # staging lists from 15 GiB: 14 GiB free on a disk that is 89.1 % full stops in both checks
+    [("io.containerd.snapshotter.v1", 190, 190, 190, False, SERVICE_SOCKET, free < 15, 50, "/content", free, pulled, 15)
+     for free in (14, 15, 40) for pulled in (False, True)])
+def test_the_disk_check_measures_where_docker_keeps_its_images(
+        monkeypatch, tmp_path, store, images_gib, docker_gib, plugin_gib, cached, socket, stops, cache_gib, download, free_gib, pulled,
+        listing_gib):
+    lookups, warnings = [], []
+    driver = "native" if plugin_gib == 80 else "overlayfs"
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    stat = f"1 /docker\n{1 if plugin_gib is None else 2} /images\n"
+    free = {"/images": docker_gib if plugin_gib is None else plugin_gib, "/images/snapshots": images_gib, "/docker": docker_gib}
+    if download:   # /content/ingest is not there yet, and the idle jobs' cache frees nothing on these disks
+        stat += "3 /content\n4 /content/blobs/sha256\n5 /bolt/meta.db\n"
+        free.update({"/content": 190, "/content/blobs/sha256": 190, "/bolt/meta.db": 190, download: free_gib})
+
+    # 12 GiB: all of it in the sparse cache, else half in the cache and half in the working volume
+    volume_gib, cache_bytes = (0, 12 * 1024**3) if cache_gib == 12 else (cache_gib / 2, int(cache_gib * 0.537e9))
+    volumes = [{"Name": name, "UsageData": {"Size": size}} for name, size in (
+        ("pod_data", 900 * 10**9), ("engy_cache_held", 90 * 10**9), ("job_cache_mydata", 90 * 10**9), ("dphn_cache_c", cache_bytes),
+        ("job_cache_1gb_0123456789ab", 90 * 10**9), ("engy_cache_b", 12_500_000), ("engy_cache_unknown", -1))]
+    # 29 Dec 2026: 190 GiB free at /var/lib/docker passed, and VerifyX found 48 GB on the system disk at step 6
+    answers = {".DriverStatus": f'[["driver-type","{store}"]]', ".Driver}}'": f"{driver}\n", ".DockerRootDir": "/docker\n",
+               ".Containerd.Address": f"{socket}\n",
+               "id==content": "  root  /content" if download else "", "id==bolt": "  path  /bolt/meta.db" if download else "",
+               "stat -Lc '%d %n' -- /docker /images": stat, "stat -f -c '%a %S %b %f' /images/snapshots": f"{images_gib * 1024**2} 1024 {1024**3} {1024**3}\n",
+               # liumd counts cache_gib and 1 GB of these: not a provider's volume, nor a job's cache over its limit
+               "docker volume ls": "vloopback:v3 volume_a\nvloopback:v3 volume_held\nlocal volume_b\n",
+               "docker plugin inspect": json.dumps([V3_PLUGIN]),
+               "stat -Lc '%d %b' -- /docker /docker/vloopback-v3/volume_a": f"1 8\n1 {int(volume_gib * 1024**2 * 2)}\n",
+               "docker ps -a": "filler_a volume_a,dphn_cache_c,/etc/hosts\nprovider_job /data,engy_cache_held,volume_held\n",
+               "/system/df?type=image&type=volume&type=build-cache": json.dumps({"Volumes": volumes}),
+               "df --output=source": "Filesystem\n/dev/sda1\n"}
+
+    def run(cmd, **k):
+        if ".Containerd.Address" in cmd or ".Driver}}'" in cmd:
+            lookups.append(cmd)
+        if "ctr --address" in cmd:   # the folder of the store Docker selected, on Docker's own socket
+            assert f"--address {socket} " in cmd
+            if f"id=={driver}" in cmd:
+                assert f"type==io.containerd.snapshotter.v1,id=={driver}" in cmd
+                return "Type:  io.containerd.snapshotter.v1\nExports:\n               root      /images\nCapabilities: rebase\n", ""
+        return next(value for part, value in answers.items() if part in cmd), ""
+
+    def disk_usage(path):
+        if path == "/images/snapshots" and socket == OWN_SOCKET:
+            raise PermissionError(path)
+        if free[path] == 14:
+            return SimpleNamespace(total=128.4 * 1024**3, used=114.4 * 1024**3, free=14 * 1024**3)
+        used = 6 if free[path] == 40 else 100
+        return SimpleNamespace(total=1024**4, used=used * 1024**3, free=free[path] * 1024**3)
+
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: cached)
+    monkeypatch.setattr(mine, "_rental_pods", lambda: [])
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine.shutil, "disk_usage", disk_usage)
+    if stops:
+        needed_gib = 100 if cached or pulled else 130
+        with pytest.raises(Exception, match="Not enough free disk") as err:
+            mine._check_free_disk(tmp_path, pulled=pulled, listing_gib=listing_gib)
+        if download:
+            assert f"{free_gib}.0 GiB free on {download}, where Docker's image store keeps the downloads, {listing_gib} GiB needed" in str(err.value)
+        elif images_gib < needed_gib:
+            assert f"46.0 GiB free on /images/snapshots, {needed_gib} GiB needed" in str(err.value)
+            assert f"Free space on /images/snapshots until it has at least {needed_gib} GiB available" in str(err.value)
+            assert "160 GB" not in str(err.value)
+            assert ("(190 GiB free)" in str(err.value)) == (docker_gib == 190)
+        elif plugin_gib is not None and plugin_gib < 50:
+            assert f"{plugin_gib}.0 GiB free on /images, the directory of Docker's image store, 50 GiB needed" in str(err.value)
+        else:
+            assert f"{docker_gib}.0 GiB free on /docker, Docker's own directory, {1 if cache_gib == 50 else 50} GiB needed" in str(err.value)
+        assert "docker-storage" not in str(err.value)   # its switch steps stop Docker where the storage driver is pinned
+    else:
+        mine._check_free_disk(tmp_path, pulled=pulled, listing_gib=listing_gib)
+    if download:
+        warns = not pulled and download.startswith("/content")
+        assert sum(f"downloaded to {download} too" in text for text in warnings) == warns
+        advised_gib = 50 if listing_gib == 1 else listing_gib
+        less = [text for text in warnings if "Less than" in text]
+        assert [f"Less than {advised_gib} GiB free on {download}," in text for text in less] == [True] * (not stops and free_gib < advised_gib)
+    else:
+        assert ["50 GiB free on /docker," in text for text in warnings] == ([True] if not stops and docker_gib < 50 else [])
+    assert len(lookups) == (0 if store == "overlay2" else 2)
+
+
+@pytest.mark.parametrize("directory, total_gib, used_gib, cache_gib, rentals, stops, reads", [
+    ("/docker", 1024, 964, 0, [], True, 1),            # 60 GiB free, but 94 % used: the listing hides the idle node
+    ("/docker", 1024, 964, 50, [], False, 1),          # 89 % without the idle jobs' cache
+    ("/docker", 1024, 964, 0, ["pod_a"], False, 0),    # rented: a warning
+    ("/docker", 2048, 1868, 50, ["pod_a"], False, 0),  # 88.8 % without the idle jobs' volumes, but not measured: no amount to free
+    ("/docker", 2048, 1868, 50, [], False, 1),
+    ("/docker", 1024, 978, 50, ["pod_a"], False, 1),   # rented, but the 50 GiB are there only with them
+    ("/images", 1024, 964, 50, [], True, 0),           # Docker's cache is on another disk
+    ("/images/snapshots", 4096, 3900, 50, [], True, 0),   # 196 GiB free
+    ("/content", 1024, 964, 50, [], True, 0),
+])
+def test_a_disk_over_90_percent_full_stops_an_idle_node(
+        monkeypatch, tmp_path, directory, total_gib, used_gib, cache_gib, rentals, stops, reads):
+    answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker\n",
+               "stat -Lc": "1 /docker\n2 /images\n3 /images/snapshots\n4 /content\n"}
+    sized, warnings, gib = [], [], 1024**3
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine, "_containerd_address", lambda: SERVICE_SOCKET)
+    monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
+    monkeypatch.setattr(mine, "_plugin_export", lambda address, selector: "/content" if "content" in selector else "")
+    monkeypatch.setattr(mine, "_job_volume_bytes", lambda docker_root: sized.append(docker_root) or cache_gib * gib)
+    monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        total=total_gib * gib, used=used_gib * gib, free=(total_gib - used_gib) * gib) if path == directory
+        else SimpleNamespace(total=1024 * gib, used=0, free=1024 * gib))
+    if stops:
+        with pytest.raises(Exception, match=f"Not enough free disk: {directory}, .*% full"):
+            mine._check_free_disk(tmp_path, pulled=True)
+        assert not warnings
+    else:
+        mine._check_free_disk(tmp_path, pulled=True)
+        if rentals and not reads:
+            assert warnings == [f"Docker disk usage on /docker is {100 * used_gib / total_gib:.1f}% before any credit for reclaimable "
+                                "idle-job volumes. An idle node needs reported utilization of 90% or less."]
+        else:
+            assert ["free at least 6.4 GiB" in text for text in warnings] == ([False, True] if rentals else [])
+    assert len(sized) == reads
+
+
+def _docker_and_snapshots(monkeypatch, usage, rentals):
+    """Docker's directory and the snapshots on two disks, the images downloaded; `usage`: (total, free) GiB. Returns the warnings."""
+    answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker\n",
+               "stat -Lc": "1 /docker\n1 /images\n2 /images/snapshots\n"}
+    warnings, gib = [], 1024**3
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: True)
+    monkeypatch.setattr(mine, "_containerd_address", lambda: SERVICE_SOCKET)
+    monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
+    monkeypatch.setattr(mine, "_job_volume_bytes", lambda docker_root: 0)
+    monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        total=usage[path][0] * gib, used=(usage[path][0] - usage[path][1]) * gib, free=usage[path][1] * gib))
+    return warnings
+
+
+def test_the_90_percent_limit_stops_only_after_the_runners_cleanup(monkeypatch, tmp_path):
+    usage = {"/docker": (2048, 202), "/images/snapshots": (1024, 1024)}   # 90.14 % with a stale 4 GiB executor image
+    warnings = _docker_and_snapshots(monkeypatch, usage, [])
+    mine._check_free_disk(tmp_path)
+    assert len(warnings) == 1 and "is 90.1% full" in warnings[0] and "checked again after the setup" in warnings[0]
+    with pytest.raises(Exception, match="Not enough free disk: /docker, .* is 90.1% full"):   # nothing was removed
+        mine._check_free_disk(tmp_path, pulled=True)
+    # the runner's log: still busy at the check, done at the second look after it, with the stale image gone
+    log, looks = ["", "", "Total reclaimed space: 0B\n"], []
+    disk_run = mine._run
+
+    def run(cmd, **k):
+        if "ps -q executor-runner" not in cmd:
+            return disk_run(cmd, **k)
+        looks.append(cmd)
+        answer = log.pop(0)
+        if answer:
+            usage["/docker"] = (2048, 206)
+        return answer, ""
+
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine.time, "sleep", lambda s: None)
+    mine._check_disk_after_setup(tmp_path, 50)   # 89.94 %
+    assert len(looks) == 3 and len(warnings) == 1
+    # a runner that was already running removes nothing more: no wait, and the way to do it by hand
+    usage["/docker"] = (2048, 202)
+    monkeypatch.setattr(mine, "_runner_cleaned_up", lambda d, timeout: True)
+    monkeypatch.setattr(mine.time, "sleep", lambda s: pytest.fail("waited for a cleanup that is over"))
+    with pytest.raises(Exception, match="is 90.1% full.*docker image rm"):
+        mine._check_disk_after_setup(tmp_path, 50)
+
+
+@pytest.mark.parametrize("free_gib, left, reads", [
+    (300, 20, []),   # the disk passes: a log that takes 25 s to read is not read at all
+    (202, 20, [5]),   # 90.14 %: the read ends 15 s before the token does
+    (202, 10, []),
+    (202, 100, [60, 20]),
+])
+def test_the_wait_for_the_cleanup_leaves_the_token_time_for_the_add(monkeypatch, tmp_path, free_gib, left, reads):
+    _docker_and_snapshots(monkeypatch, {"/docker": (2048, free_gib), "/images/snapshots": (1024, 1024)}, [])
+    disk_run, clock, seen = mine._run, [0], []
+
+    def run(cmd, timeout=None, **k):
+        if "ps -q executor-runner" not in cmd:
+            return disk_run(cmd, timeout=timeout, **k)
+        seen.append(timeout)
+        clock[0] += min(timeout, 25 if left == 20 else 60)
+        raise RuntimeError("did not finish in time")
+
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
+    token = SimpleNamespace(seconds_left=lambda: left - clock[0])
+    if free_gib == 300:
+        mine._check_disk_after_setup(tmp_path, 50, token)
+    else:
+        with pytest.raises(Exception, match="is 90.1% full"):
+            mine._check_disk_after_setup(tmp_path, 50, token)
+    assert seen == reads and token.seconds_left() >= min(left, 15)
+
+
+@pytest.mark.parametrize("rentals, snapshots_gib, stops", [
+    ([], 85, "85.0 GiB free on /images/snapshots, 100 GiB needed"),
+    (["pod_a"], 85, None),
+    (["pod_a"], 46, "46.0 GiB free on /images/snapshots, where Docker unpacks the images, 50 GiB needed"),
+])
+def test_the_image_disk_limit_with_and_without_a_rental(monkeypatch, tmp_path, rentals, snapshots_gib, stops):
+    usage = {"/docker": (1024, 180), "/images/snapshots": (512, snapshots_gib)}
+    warnings = _docker_and_snapshots(monkeypatch, usage, rentals)
+    if stops:
+        with pytest.raises(Exception, match=stops):
+            mine._check_free_disk(tmp_path)
+    else:
+        mine._check_free_disk(tmp_path)
+        assert "The node check needs 100 GiB there once no rental runs" in warnings[0]
+
+
+@pytest.mark.parametrize("data_dir, folder, disk, stops, free_gib, used_gib", [
+    # the Sysbox setup's plugin: no mount of it covers its folder, so the volumes are in the plugin's own files
+    ("/docker/loopback", "/docker/plugins/bb/rootfs/docker/loopback", 1, False, 46, 100),
+    ("/srv/data/volumes", "/old store/volumes", 1, False, 46, 100),
+    ("/srv/data/volumes", "/old store/volumes", None, True, 46, 100),   # Docker did not say in time which containers mount them
+    ("/srv/data/volumes", "/old store/volumes", 2, True, 46, 100),    # on another disk than Docker's
+    ("/srv/data/volumes", "/old store/volumes", 1, False, 180, 1868),   # 91 % full, 89 % without the volume
+])
+def test_the_disk_check_reads_the_volume_plugins_own_folder(
+        monkeypatch, tmp_path, data_dir, folder, disk, stops, free_gib, used_gib):
+    # 50 GiB in an idle job's volume
+    plugin = {"Id": "bb", "Name": "vloopback:latest", "Settings": {"Env": [f"DATA_DIR={data_dir}"], "Mounts": [
+        {"Source": "/", "Destination": "/srv"}, {"Source": "/old store", "Destination": "/srv/data"}]}}
+    answers = {".DriverStatus": "io.containerd.snapshotter.v1", ".DockerRootDir": "/docker\n",
+               "stat -Lc '%d %n'": "1 /docker\n2 /images\n3 /images/snapshots\n",
+               "docker plugin inspect": json.dumps([V3_PLUGIN, plugin]),
+               f"stat -Lc '%d %b' -- /docker {shlex.quote(f'{folder}/volume_a')}": f"1 8\n{disk} {50 * 1024**2 * 2}\n",
+               "docker volume ls": "vloopback:latest volume_a\n", "docker ps -a": None if disk is None else "filler_a volume_a\n",
+               "/system/df?type=image&type=volume&type=build-cache": "{}"}
+
+    def run(cmd, **k):
+        answer = next((v for part, v in answers.items() if part in cmd), "")
+        if answer is None or "docker system df" in cmd:   # that one also sizes the containers
+            raise RuntimeError("did not finish in time")
+        return answer, ""
+
+    warnings, gib = [], 1024**3
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine, "_containerd_address", lambda: SERVICE_SOCKET)
+    monkeypatch.setattr(mine, "_image_store_root", lambda address: ("/images", "/images/snapshots"))
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(
+        total=2048 * gib, used=used_gib * gib if path == "/docker" else 0, free=(free_gib if path == "/docker" else 190) * gib))
+    if stops:
+        with pytest.raises(Exception, match="46.0 GiB free on /docker, Docker's own directory, 50 GiB needed"):
+            mine._check_free_disk(tmp_path, pulled=True)
+    else:
+        mine._check_free_disk(tmp_path, pulled=True)
+        assert ["50 GiB free on /docker," in text for text in warnings] == ([True] if free_gib < 50 else [])
+        answers["/system/df?type=image&type=volume&type=build-cache"] = None
+        with pytest.raises(Exception, match="Not enough free disk"):
+            mine._check_free_disk(tmp_path, pulled=True)
+
+
+@pytest.mark.parametrize("source, unused_gib, offered", [
+    ("/dev/mapper/ubuntu--vg-ubuntu--lv", "400", True),
+    ("/dev/mapper/ubuntu--vg-ubuntu--lv", "20", False),    # still too small after it
+    ("/dev/mapper/ubuntu--vg-ubuntu--lv", "", False),      # vgs could not read the group
+    ("/dev/mapper/ubuntu--vg-ubuntu--lv--docker", "400", False),
+    ("/dev/sdb1", "400", False),                           # Docker's directory is on another disk
+])
+def test_a_disk_ubuntus_installer_left_unused_is_named_first(monkeypatch, tmp_path, source, unused_gib, offered):
+    # the installer's default is a 100 GiB system volume on any disk over 200 GiB
+    answers = {"df --output=source": f"Filesystem\n{source}\n",
+               "vgs ": f"  {int(unused_gib) * 1024**3}\n" if unused_gib else "", ".DockerRootDir": "/docker\n"}
+    monkeypatch.setattr(mine, "_node_images_present", lambda d: False)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (next((v for part, v in answers.items() if part in cmd), ""), ""))
+    monkeypatch.setattr(mine.shutil, "disk_usage", lambda path: SimpleNamespace(free=93 * 1024**3))
+    with pytest.raises(Exception, match="93.0 GiB free on /docker") as err:
+        mine._check_free_disk(tmp_path)
+    assert ("left 400 GiB of this disk unused" in str(err.value)) is offered
+    assert ("sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv" in str(err.value)) is offered
+
+
+def test_a_command_in_an_error_is_printed_on_one_line(monkeypatch, tmp_path: Path):
+    # 29 Dec 2026: wrapped at 80 columns, the copied driver command installed one package of three
+    command = "sudo apt-get install -y linux-modules-nvidia-580-server-generic nvidia-driver-580-server nvidia-dkms-580-server- && sudo reboot"
+    monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: (_ for _ in ()).throw(Exception(command)))
+    monkeypatch.setattr(mine, "_blocked_downloads", lambda: "")
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(tmp_path)])
+    assert result.exit_code == 1 and command in result.output, result.output
 
 
 def _prereq_host(monkeypatch, runtimes: str):
@@ -127,14 +563,130 @@ def test_prereqs_fail_without_a_sysbox_runc_runtime_and_print_the_official_insta
     assert mine._SYSBOX_SETUP_COMMAND in str(err.value)
 
 
-def test_prereqs_say_reboot_when_the_driver_was_updated_without_one(monkeypatch):
+def test_the_driver_check_says_reboot_when_the_driver_was_updated_without_one(monkeypatch, tmp_path):
     # nvidia-smi prints this on stdout and exits 18
     script = "echo 'Failed to initialize NVML: Driver/library version mismatch'; exit 18; #"
     run = mine._run
     monkeypatch.setattr(mine, "_exists", lambda cmd: True)
     monkeypatch.setattr(mine, "_run", lambda cmd, **kw: run(f"{script} {cmd}", **kw))
     with pytest.raises(Exception, match="Restart this machine"):
-        mine._check_prereqs()
+        mine._check_gpu_driver(tmp_path)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_machine_without_a_working_driver_stops_with_the_setup_scripts_fix(monkeypatch, tmp_path, installed):
+    """Owners stopped here with only "nvidia-smi missing" or nvidia-smi's own error: no command to run next."""
+    card = tmp_path / "pci" / "0000:01:00.0"
+    card.mkdir(parents=True)
+    (card / "vendor").write_text("0x10de\n")
+    (card / "class").write_text("0x030200\n")
+    (card / "device").write_text("0x15f8\n")
+    monkeypatch.setattr(mine, "_PCI_DEVICES", card.parent)
+    script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "check_nvidia_driver() { echo '  FIX  no driver'; echo '         sudo apt-get install -y nvidia-driver'\n"
+        "echo '         After the reboot: bash setup.sh --check'; return 1; }\n"
+    )
+    run = mine._run
+    monkeypatch.setattr(mine, "_exists", lambda cmd: installed)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: run("exit 9" if "nvidia-smi" in cmd else cmd, **kw))
+    with pytest.raises(Exception) as err:
+        mine._check_gpu_driver(tmp_path)
+    assert str(err.value) == ("If a rental is running, wait until it ends.\n"
+                              "  FIX  no driver\n         sudo apt-get install -y nvidia-driver\n"
+                              "After the reboot run the same command again.")
+
+
+@pytest.mark.parametrize("pci_id, pci_class, module, closed, opened, told", [
+    ("0x2901", "0x030000", None, "580.126.09", "580.190.01", "install -y nvidia-driver-580-server-open && sudo reboot"),   # B200
+    ("0x2901", "0x030000", None, "580.190.01", "580.126.09", "from your vendor (apt's nvidia-driver-580-server-open is 580.126.09 here)"),
+    ("0x2330", "0x030000", None, "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # H100
+    ("0x2901", "0x040300", None, "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),   # an audio function
+    ("0x2901", "0x030200", "vfio-pci", "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),
+    ("0x2b85", "0x030000", "vfio-pci", "580.190.01", "580.126.09", "install -y nvidia-driver-580-server && sudo reboot"),
+    # an H100 host already on the open module, and apt has only that one new enough
+    ("0x2901", "0x030200", "vfio-pci", "580.126.09", "580.190.01", "install -y nvidia-driver-580-server-open && sudo reboot"),
+])
+def test_driver_advice_checks_the_apt_candidate_for_host_gpus(
+        monkeypatch, tmp_path, pci_id, pci_class, module, closed, opened, told):
+    card = tmp_path / "pci" / "0000:01:00.0"
+    card.mkdir(parents=True)
+    (card / "vendor").write_text("0x10de\n")
+    (card / "device").write_text(f"{pci_id}\n")
+    (card / "class").write_text(f"{pci_class}\n")
+    selector = "nvidia_driver_package() { echo nvidia-driver-580-server; }\n"
+    loaded_open = module and closed == "580.126.09"
+    loaded = tmp_path / "version"
+    if module:
+        loaded.write_text(f"NVRM version: NVIDIA UNIX {'Open ' if loaded_open else ''}Kernel Module for x86_64  580.126.09\n")
+    monkeypatch.setattr(mine, "_LOADED_DRIVER", loaded)
+    if module:
+        (card / "driver").symlink_to(tmp_path / "drivers" / module)
+    if module or pci_class == "0x040300":
+        p100 = card.parent / "0000:02:00.0"
+        p100.mkdir()
+        (p100 / "vendor").write_text("0x10de\n")
+        (p100 / "device").write_text("0x2330\n" if loaded_open else "0x15f8\n")
+        (p100 / "class").write_text("0x030200\n")
+    if module:
+        listing = 'echo "${domain}01:00.0 NVIDIA B200"\n'
+        if pci_id == "0x2b85":
+            audio = card.parent / "0000:01:00.1"
+            audio.mkdir()
+            (audio / "vendor").write_text("0x10de\n")
+            (audio / "class").write_text("0x040300\n")
+            (audio / "driver").symlink_to(tmp_path / "drivers" / module)
+            listing = ('echo "${domain}01:00.0 NVIDIA GB202 [GeForce RTX 5090]"\n'
+                       'echo "${domain}01:00.1 NVIDIA GB202 High Definition Audio Controller"\n')
+        lspci = tmp_path / "lspci"
+        lspci.write_text('#!/bin/sh\n[ "$1" = -D ] && domain=0000:\n' + listing
+                         + 'echo "${domain}02:00.0 NVIDIA Tesla P100"\n')
+        lspci.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+        # Newer setup scripts can see the guest B200 directly in sysfs before trying lspci.
+        selector = (f'nvidia_driver_package() {{ if grep -q 0x2901 "{card}/device"; then '
+                    "echo nvidia-driver-580-server-open; return; fi; "
+                    "case $(lspci) in *B200*|*GB202*) echo nvidia-driver-580-server-open ;; "
+                    "*P100*) echo nvidia-driver-580-server ;; esac; }\n")
+    script = tmp_path / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
+    script.parent.mkdir(parents=True)
+    # as in lium-io: the package first, then what apt has of it
+    script.write_text(
+        f"{selector}"
+        "check_nvidia_driver() {\n  local pkg version; pkg=$(nvidia_driver_package)\n"
+        f"  case $pkg in *-open) version={opened} ;; *) version={closed} ;; esac\n"
+        "  echo '  FIX  no driver'\n"
+        "  if [ $version = 580.190.01 ]; then echo \"         sudo apt-get install -y $pkg && sudo reboot\"\n"
+        "  else echo \"         Install it from your vendor (apt's $pkg is $version here)\"; fi\n}\n"
+    )
+    monkeypatch.setattr(mine, "_PCI_DEVICES", card.parent)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: bool(module) and cmd == "lspci")
+    with pytest.raises(Exception) as err:
+        mine._check_gpu_driver(tmp_path)
+    assert told in str(err.value)
+    assert ("sudo apt-get update" in str(err.value)) is ("vendor" in told)
+
+
+@pytest.mark.parametrize("kernel, sign", [
+    ("5.15.167.4-microsoft-standard-WSL2", None),
+    ("6.6.87-custom", "/run/WSL"),
+    ("6.6.87-custom", "/proc/sys/fs/binfmt_misc/WSLInterop"),
+])
+def test_wsl_without_nvidia_smi_gets_the_install_scripts_answer_not_a_driver_command(monkeypatch, tmp_path, kernel, sign):
+    def install_script(target_dir):
+        raise Exception("the script's WSL answer")
+
+    exists = mine.os.path.exists
+    monkeypatch.setattr(mine.os.path, "exists", lambda path: path == sign or exists(path))
+    monkeypatch.setattr(mine.platform, "release", lambda: kernel)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: False)
+    monkeypatch.setattr(mine, "_clone_or_update_repo", lambda *a: None)
+    monkeypatch.setattr(mine, "_install_executor_tools", install_script)
+    monkeypatch.setattr(mine, "_blocked_downloads", lambda: "")
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", _HK, "--dir", str(tmp_path)])
+    assert result.exit_code == 1 and "the script's WSL answer" in result.output, result.output
+    assert "driver" not in result.output.lower()
 
 
 def _sysbox_install_host(monkeypatch, tmp_path, *, install_ok: bool, registers_before_failing: bool = False,
@@ -170,8 +722,9 @@ def test_prereqs_install_sysbox_from_the_checkout_without_asking(monkeypatch, tm
     assert len(install) == 1 and str(script) in install[0] and install[0].endswith("< /dev/null")
 
 
-def test_a_failed_sysbox_install_stops_with_the_manual_command_and_the_cause(monkeypatch, tmp_path):
-    _sysbox_install_host(monkeypatch, tmp_path, install_ok=False)
+@pytest.mark.parametrize("toolkit_present", [True, False])   # a setup that stops early installs no toolkit either
+def test_a_failed_sysbox_install_stops_with_the_manual_command_and_the_cause(monkeypatch, tmp_path, toolkit_present):
+    _sysbox_install_host(monkeypatch, tmp_path, install_ok=False, toolkit_present=toolkit_present)
 
     with pytest.raises(Exception) as err:
         mine._check_prereqs(tmp_path)
@@ -198,7 +751,8 @@ def test_the_setup_scripts_driver_and_disk_fixes_reach_the_provider(tmp_path):
         "check_total_disk_for_vram() { echo -e '  \\033[32mPASS\\033[0m disk'; }\n"
     )
 
-    assert mine._setup_advice(tmp_path) == "  FIX  driver 570 is below 580\n         sudo apt-get install x"
+    advice = mine._setup_advice(tmp_path, "check_nvidia_driver", "check_total_disk_for_vram")
+    assert advice == "  FIX  driver 570 is below 580\n         sudo apt-get install x"
 
 
 @pytest.mark.parametrize("value", ["[[41000,51000]]", "41000:51000", "[[1,2],[3,4],[5,70000]]", "[1,2,3]"])
@@ -227,15 +781,19 @@ def _docker_group_host(monkeypatch, members):
     return execs
 
 
-def test_a_session_without_the_new_docker_group_reruns_the_same_command_under_it(monkeypatch):
+@pytest.mark.parametrize("closed_service", [None, "203.0.113.7:8080"])
+def test_a_session_without_the_new_docker_group_reruns_the_same_command_under_it(monkeypatch, closed_service):
     # the installer just added the user to the group; `sg docker` gives it to the re-run, no re-login by hand
     execs = _docker_group_host(monkeypatch, ["provider"])
     monkeypatch.setattr("sys.argv", ["/home/provider/.local/bin/lium", "mine", "--register", "tok en"])
-    with pytest.raises(SystemExit):
+    context = mine.click.Context(mine.mine_command) if closed_service else nullcontext()
+    with context as ctx, pytest.raises(SystemExit):
+        if ctx:
+            ctx.meta["mine_closed_service"] = closed_service
         mine._check_prereqs(Path("/tmp/compute"))
     (file, args, env), = execs
     assert args == ["sg", "docker", "-c", "/home/provider/.local/bin/lium mine --register 'tok en'"]
-    assert env["LIUM_MINE_DOCKER_GROUP_RERUN"] == "1"
+    assert env["LIUM_MINE_DOCKER_GROUP_RERUN"] == (closed_service or "1")
     # the binary's re-run must redo its library setup: setuid sg drops LD_LIBRARY_PATH but keeps _PYI_*
     assert env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
 
@@ -272,17 +830,26 @@ def test_a_config_file_permission_warning_does_not_stop_a_working_docker(monkeyp
 
 
 @pytest.mark.parametrize("said, told", [
+    ("`nvidia-smi` did not finish in 60s and was stopped.", None),   # and no setup advice either
+    (None, r"No NVIDIA GPU is available to this system \(missing, or bound to vfio-pci.*GPU passthrough first\.$"),
     ("Failed to initialize NVML: Driver/library version mismatch", "Restart this machine"),
-    ("No devices were found", "No devices were found"),
+    ("No devices were found", r"(?s)No devices were found.*GPU passthrough.*rebuild DKMS"),
+    ("NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.",
+     r"(?s)No NVIDIA GPU is available to this system.*GPU passthrough.*rebuild DKMS"),
 ])
-def test_prereqs_ask_for_a_restart_when_the_old_driver_is_still_loaded(monkeypatch, said, told):
+def test_the_driver_check_distinguishes_an_old_driver_from_a_missing_gpu(monkeypatch, tmp_path, said, told):
     def nvidia_smi(cmd, **kw):
+        if told is None:
+            raise RuntimeError(said)
         raise RuntimeError(f"Command failed (18): {cmd}\n--- stdout ---\n{said}\n")
 
-    monkeypatch.setattr(mine, "_exists", lambda cmd: True)
+    monkeypatch.setattr(mine, "_exists", lambda cmd: said is not None)
     monkeypatch.setattr(mine, "_run", nvidia_smi)
-    with pytest.raises(Exception, match=told):
-        mine._check_prereqs()
+    monkeypatch.setattr(mine, "_PCI_DEVICES", tmp_path)
+    monkeypatch.setattr(mine, "_setup_advice", lambda *args: "  FIX  rebuild DKMS" if told else "")
+    with pytest.raises(Exception, match=told) as err:
+        mine._check_gpu_driver(tmp_path)
+    assert told or str(err.value) == said
 
 
 def test_prereqs_pass_with_sysbox(monkeypatch):
@@ -693,7 +1260,7 @@ def test_rerun_with_changed_ports_recreates_the_executor(
         (node / ".env.template").write_text(
             "MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8080\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n"
         )
-        for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+        for name in ("_clone_or_update_repo", "_check_gpu_driver", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
                      "_check_ports_free"):
             monkeypatch.setattr(mine, name, lambda *a, **k: None)
         monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
@@ -753,7 +1320,7 @@ def test_an_occupied_port_stops_the_rerun_before_env_changes(monkeypatch, tmp_pa
     saved = "MINER_HOTKEY_SS58_ADDRESS=x\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8081\nSSH_PORT=2201\nSSH_PUBLIC_PORT=2201\n"
     (node / ".env").write_text(saved)
     (node / ".env.template").write_text(saved)
-    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk"):
+    for name in ("_clone_or_update_repo", "_check_gpu_driver", "_install_executor_tools", "_check_prereqs", "_check_free_disk"):
         monkeypatch.setattr(mine, name, lambda *a, **k: None)
     monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
     monkeypatch.setattr(mine, "_start_preflight_pull", lambda: SimpleNamespace(poll=lambda: 0))
@@ -837,7 +1404,7 @@ def test_a_rerun_keeps_renting_port_mappings_unless_a_range_replaces_them(
     monkeypatch.setattr(mine, "_run", fake_run)
     monkeypatch.setattr(mine.time, "sleep", lambda s: None)
     monkeypatch.setattr(mine.console, "warning", lambda *a: None)
-    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+    for name in ("_clone_or_update_repo", "_check_gpu_driver", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
                  "_check_ports_free"):
         monkeypatch.setattr(mine, name, lambda *a, **k: None)
     monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
@@ -1105,7 +1672,7 @@ def test_prereqs_name_each_sub_check_while_it_runs(monkeypatch, tmp_path):
 
     mine._check_prereqs(tmp_path, shown.append)
 
-    assert shown[0] == "nvidia-smi" and "docker info" in shown and any("Sysbox" in s for s in shown)
+    assert shown[0] == "docker info" and any("Sysbox" in s for s in shown)
 
 
 @pytest.mark.parametrize("busy_checks, installs", [(2, True), (None, False)])
@@ -1145,7 +1712,7 @@ def test_a_rerun_with_only_a_new_renting_range_keeps_the_saved_hotkey(monkeypatc
     (node / ".env.template").write_text(
         "MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8080\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n"
     )
-    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+    for name in ("_clone_or_update_repo", "_check_gpu_driver", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
                  "_check_ports_free"):
         monkeypatch.setattr(mine, name, lambda *a, **k: None)
     monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
@@ -1173,7 +1740,7 @@ def test_a_rerun_runs_the_node_check_only_when_no_rental_runs(monkeypatch, tmp_p
     (node / ".env.template").write_text(
         "MINER_HOTKEY_SS58_ADDRESS=\nINTERNAL_PORT=8080\nEXTERNAL_PORT=8080\nSSH_PORT=2200\nSSH_PUBLIC_PORT=2200\n"
     )
-    for name in ("_clone_or_update_repo", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
+    for name in ("_clone_or_update_repo", "_check_gpu_driver", "_install_executor_tools", "_check_prereqs", "_check_free_disk",
                  "_check_ports_free", "_start_executor", "_finish_preflight_pull"):
         monkeypatch.setattr(mine, name, lambda *a, **k: None)
     monkeypatch.setattr(mine, "_docker_storage_limited", lambda: True)
@@ -1276,3 +1843,13 @@ def test_host_tuning_turns_on_ntp_and_holds_only_installed_packages(monkeypatch)
     mine._host_tuning()
     assert ran[0] == "timedatectl set-ntp true"
     assert ran[-1] == "apt-mark hold nvidia-driver-580 docker-ce containerd.io"
+
+
+def test_an_invalid_hotkey_is_not_repeated_in_the_error(monkeypatch, tmp_path):
+    # providers send us this error: a pasted API key or seed phrase must not be in it
+    (tmp_path / ".env.template").write_text("")
+    monkeypatch.setattr(mine.Prompt, "ask", lambda label, default: default)
+    answers = mine._gather_inputs("pasted secret", auto=False)
+    with pytest.raises(Exception, match="Invalid hotkey format") as error:
+        mine._setup_executor_env(tmp_path, hotkey=answers["hotkey"])
+    assert "pasted secret" not in str(error.value)

@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import json
 import re
+import socket
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import jwt as pyjwt
 import pytest
@@ -360,6 +363,7 @@ def _stub_host(
 
     monkeypatch.setattr(mine, "_clone_or_update_repo", fake_clone)
     for name in (
+        "_check_gpu_driver",
         "_install_executor_tools",
         "_check_prereqs",
         "_check_free_disk",
@@ -381,11 +385,371 @@ def _stub_host(
     monkeypatch.setattr(
         mine,
         "_run",
-        lambda cmd, **k: (nvidia_smi, "") if "nvidia-smi" in cmd else ("", ""),
+        lambda cmd, **k: (nvidia_smi, "") if "nvidia-smi" in cmd else (":INPUT DROP [0:0]" if "iptables" in cmd else "", ""),
     )
     monkeypatch.setattr(mine, "_get_public_ip", lambda: "203.0.113.7")
+    monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: None)   # the port check gets no answer
     monkeypatch.setattr(reg, "fetch_shared_config", _Snapshot)
     return target, executor_dir
+
+
+_INPUT_CHAIN = "table {} {{\n\tchain {} {{\n\t\ttype {} hook input priority 0; policy {};\n{}\t}}\n}}\n"
+_RULE = "\t\ttcp dport { 22, 80 } drop\n"
+
+
+@pytest.mark.parametrize("policy, nft, lookups", [
+    ("DROP", "", 0),
+    ("ACCEPT", "", 1),
+    ("timeout", "", 0),
+    ("ACCEPT", "timeout", 0),
+    ("ACCEPT", _INPUT_CHAIN.format("inet filter", "input", "filter", "accept", _RULE), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("inet filter", "input", "filter", "drop", ""), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("ip hostfw", "host input", "filter", "drop", ""), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("ip hostfw", "input", "filter", "accept", '\t\tcomment "host traffic"\n'), 1),
+    ("ACCEPT", _INPUT_CHAIN.format("ip hostfw", "INPUT", "filter", "accept", _RULE), 0),   # iptables -S does not read this table
+    ("ACCEPT", _INPUT_CHAIN.format("ip nat", "INPUT", "nat", "accept", _RULE), 0),
+    ("ACCEPT", _INPUT_CHAIN.format("ip filter", "INPUT", "filter", "accept", "")
+     + _INPUT_CHAIN.format("ip nat", "INPUT", "nat", "accept", "")   # empty: stops nothing
+     + _INPUT_CHAIN.format("ip6 filter", "INPUT", "filter", "drop", _RULE), 1),
+])
+def test_ip_services_that_do_not_answer_at_the_start_only_skip_the_port_check(monkeypatch, policy, nft, lookups) -> None:
+    asked = []
+
+    def run(cmd, **k):
+        answer = nft if "nft list ruleset" in cmd else policy
+        if answer == "timeout":
+            raise RuntimeError("firewall check timed out")
+        return (nft if "nft list ruleset" in cmd else f":INPUT {policy} [0:0]\n"), ""
+
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(mine, "_get_public_ip", lambda: asked.append(1) or "Unable to determine")
+    monkeypatch.setattr(reg, "port_reachable", lambda *a: pytest.fail("no address to check"))
+    mine._warn_closed_ports(None, None, 8080, 2200, 2200)
+    assert len(asked) == lookups
+
+
+@pytest.mark.parametrize("uid", [0, 1000])
+@pytest.mark.parametrize("rules, lookups", [
+    (_INPUT_CHAIN.format("inet filter", "input", "filter", "accept", "\t\ttcp dport 8080 drop\n"), 0),
+    (None, 0),
+    ("", 1),
+])
+def test_early_check_reads_nft_on_path_or_skips_an_unreadable_ruleset(monkeypatch, tmp_path, uid, rules, lookups) -> None:
+    asked = []
+    sbin = tmp_path / "usr/local/sbin"
+    sbin.mkdir(parents=True)
+    nft = "exit 1" if rules is None else f"echo '{rules}'"
+    for name, body in (("iptables-save", "echo ':INPUT ACCEPT [0:0]'"), ("nft", nft)):
+        tool = sbin / name
+        tool.write_text(f"#!/bin/sh\n{body}\n")
+        tool.chmod(0o755)
+    if uid:
+        sudo = tmp_path / "sudo"
+        sudo.write_text('#!/bin/sh\nshift\nexport PATH="${0%/*}/usr/local/sbin:$PATH"\nexec "$@"\n')
+        sudo.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+        run = mine._run
+        monkeypatch.setattr(mine, "_run", lambda cmd, **kw: run(cmd.replace("/usr/sbin/nft", "/dev/null/nft"), **kw))
+    else:
+        monkeypatch.setenv("PATH", str(sbin), prepend=":")
+    monkeypatch.setattr(mine.os, "geteuid", lambda: uid)
+    monkeypatch.setattr(mine, "_get_public_ip", lambda: asked.append(1) or "Unable to determine")
+    mine._warn_closed_ports(None, None, 8080, 2200, 2200)
+    assert len(asked) == lookups
+
+
+def test_no_early_warning_for_a_port_the_user_cannot_bind(monkeypatch) -> None:
+    def deny(listener, address):
+        raise PermissionError(mine.errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(mine.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (":INPUT ACCEPT [0:0]\n", ""))
+    monkeypatch.setattr(socket.socket, "bind", deny)
+    monkeypatch.setattr(reg, "port_reachable", lambda *args: pytest.fail("no listener"))
+    assert mine._warn_closed_ports(None, "203.0.113.7", 443, 22, 22) is None
+
+
+@pytest.mark.parametrize("override, timeout", [(None, False), ("198.51.100.8", False), (None, True)])
+def test_only_a_detected_address_gets_the_cgnat_diagnosis(monkeypatch, override, timeout) -> None:
+    def run(cmd, **kwargs):
+        if cmd.startswith("ping"):
+            if timeout:
+                raise RuntimeError("ping did not finish in 60s and was stopped.")
+            return "Time to live exceeded", ""
+        return ":INPUT ACCEPT [0:0]\n", ""
+
+    warnings = []
+    monkeypatch.setattr(mine.console, "warning", warnings.append)
+    monkeypatch.setattr(mine, "_get_public_ip", lambda: "203.0.113.7")
+    monkeypatch.setattr(mine, "_run", run)
+    monkeypatch.setattr(reg, "port_reachable", lambda http, ip, port: port != 8080)
+    ip = override or "203.0.113.7"
+    assert mine._warn_closed_ports(None, override, 8080, 2200, 2200) == f"{ip}:8080"
+    assert "can't reach TCP port 8080" in warnings[0] and ip in warnings[0]
+    assert ("CGNAT" in warnings[0]) == (override is None and not timeout)
+
+
+def test_a_name_lookup_that_hangs_does_not_stop_the_install_at_the_early_port_check(monkeypatch) -> None:
+    lookup, answered = threading.Event(), []
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (":INPUT ACCEPT [0:0]\n", ""))
+    monkeypatch.setattr(mine, "_EARLY_PORT_CHECK_SECS", 0.2)
+    monkeypatch.setattr(reg, "port_reachable", lambda *a: lookup.wait(9) or answered.append(1))
+    mine._warn_closed_ports(None, "203.0.113.7", 18080, 12200, 12200)
+    assert not answered   # both ports together: back before the first lookup ends
+    lookup.set()
+
+
+def test_a_closed_port_is_named_before_the_downloads_and_the_node_added_once_it_is_open(monkeypatch, tmp_path) -> None:
+    """Owners read "port 8080 can't be reached" only after the whole install, as the portal's refusal of the node."""
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    plain = mine._run
+    monkeypatch.setattr(mine, "_run", lambda cmd, **k: (":INPUT ACCEPT [0:0]\n", "") if "iptables" in cmd else plain(cmd, **k))
+    warnings: list[tuple[str, bool]] = []
+    monkeypatch.setattr(mine.console, "warning", lambda text: warnings.append((text, target.exists())))
+    monkeypatch.setattr(mine.time, "sleep", lambda s: None)
+    listening = []
+
+    def reachable(http, ip, port):
+        with socket.socket() as probe:
+            listening.append((port, probe.connect_ex(("127.0.0.1", port)) == 0))
+        return port != 18080 or len(listening) > 4   # the owner opens 18080 while step 7 waits
+
+    monkeypatch.setattr(reg, "port_reachable", reachable)
+    portal = _Portal()
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors", _Resp(200, {"data": []}), _listing(port=18080))
+    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+    monkeypatch.setattr(reg, "confirm_register_token", lambda http: None)
+    monkeypatch.setattr(reg, "wait_until_listed", _wait_no_sleep)
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "5",
+        "--internal-port", "18080", "--external-port", "18080", "--ssh-port", "12200"])
+
+    assert result.exit_code == 0, result.output
+    text, cloned = warnings[0]
+    assert "can't reach TCP port 18080 of this machine at 203.0.113.7" in text and "12200" not in text and not cloned
+    assert listening[:2] == [(18080, True), (12200, True)]   # something answered while the portal dialled
+    assert [port for port, _ in listening[2:]] == [18080] * 3 and portal.calls[1]["method"] == "POST"
+
+
+@pytest.mark.parametrize("rule", ["", "-A INPUT -p tcp -m tcp --dport 8080 -j DROP\n",
+                                  "# Table `filter' is incompatible, use 'nft' tool.\n"])
+def test_a_502_after_setup_keeps_the_early_service_port_result(monkeypatch, tmp_path, rule) -> None:
+    probe = reg.port_reachable
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    plain = mine._run
+    tables = f"*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n*mangle\n:INPUT ACCEPT [0:0]\n{rule}COMMIT\n"
+    monkeypatch.setattr(mine, "_run", lambda cmd, **kw: (tables, "") if "iptables-save" in cmd else plain(cmd, **kw))
+    monkeypatch.setattr(reg, "port_reachable", probe)
+    slept = []
+    monkeypatch.setattr(mine, "time", SimpleNamespace(monotonic=lambda: sum(slept), sleep=slept.append))
+    portal = _Portal()
+    early = [] if rule else [_Resp(200, {"reachable": False}), _Resp(200, {"reachable": True})]
+    portal.on("POST", "/executors/port-check", *early, _Resp(502, {}), _Resp(200, {"reachable": True}))
+    portal.on("GET", "/executors", _listing() if rule else _Resp(200, {"data": []}), _listing())
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=int(time.time()) + 3600), "--dir", str(target)])
+
+    assert result.exit_code == 0 and slept == ([] if rule else [15]), result.output
+    ports = [call["json"]["port"] for call in portal.calls if call["method"] == "POST"]
+    assert ports == ([8080, 8080] if rule else [8080, 2200, 8080, 8080, 8080])
+
+
+@pytest.mark.parametrize("seconds_left, retry_after, probe_secs, start_secs, methods", [
+    (60, None, 0, 0, ["POST", "GET", "POST", "GET"]),
+    (5, "7", 0, 0, ["POST", "GET", "POST", "GET"]),
+    (5, None, 2, 0, ["POST", "POST", "GET", "GET"]),   # the port check used up the wait: the one read is left for the add
+    (5, None, 0.997, 0.002, ["POST", "POST", "GET", "GET"]),   # it left 1 ms, and the next thread starts after that
+])
+def test_a_port_check_does_not_cost_a_rerun_its_node_url(
+        monkeypatch, tmp_path, seconds_left, retry_after, probe_secs, start_secs, methods) -> None:
+    port_reachable, passed = reg.port_reachable, []
+
+    class SlowThread(threading.Thread):
+        def start(self):
+            passed.append(start_secs)
+            super().start()
+
+    def probe(*args):
+        try:
+            return port_reachable(*args)
+        finally:
+            passed.append(probe_secs)
+
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    monkeypatch.setattr(threading, "Thread", SlowThread)
+    monkeypatch.setattr(reg, "port_reachable", probe)
+    clock = SimpleNamespace(time=lambda: NOW, monotonic=lambda: sum(passed), sleep=lambda secs: secs and pytest.fail("waited for port"))
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
+    portal = _Portal()
+    portal.on("POST", "/executors/port-check",
+              _rate_limited(retry_after) if retry_after else _Resp(200, {"reachable": False}))
+    portal.on("GET", "/executors", _listing_with_gpus("NVIDIA L4", 1), _rate_limited())   # one read left in the rate window
+    portal.on("POST", "/executors", _Resp(400, {"detail": reg._ALREADY_EXISTS}))
+    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=NOW + seconds_left), "--dir", str(target), "--wait", "5"])
+
+    assert result.exit_code == 0 and "/nodes/node-1" in result.output, result.output
+    assert [call["method"] for call in portal.calls] == methods
+
+
+@pytest.mark.parametrize("seconds_left, answers, list_limit, waits", [
+    (3600, [False, "7", True], None, [15, 7]),
+    # the add goes out 4 s before the token ends at the latest, also without another check
+    (5, ["15"], None, [1]),
+    (19, [False], "15", [15]),   # only the node list is rate limited, open at second 10
+    (20, [False, "1"], None, [15, 1]),   # still closed at second 15, open at second 16
+    (8, [False], None, [4]),   # nothing rate limited, open at second 4
+    (3600, [False, 502, True], None, [15, 15]),   # one failed request while the owner's router restarts
+    (3600, [False, 401], None, [15]),   # a refused token is not waited out
+    (3600, [False, 404], None, [15]),   # the portal went back to a version without the port check
+    (3600, [False, 405], None, [15]),   # that version answers 405: the path matches its /executors/{id}
+    (3600, [404], None, []),
+])
+def test_a_rate_limited_port_check_is_retried_after_retry_after(
+        monkeypatch, tmp_path, seconds_left, answers, list_limit, waits):
+    probe = reg.port_reachable
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    monkeypatch.setattr(reg, "port_reachable", probe)
+    slept = []
+    clock = SimpleNamespace(time=lambda: NOW + sum(slept), monotonic=lambda: sum(slept), sleep=slept.append)
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
+    portal = _Portal()
+    portal.on("POST", "/executors/port-check",
+              *(_rate_limited(a) if isinstance(a, str) else _Resp(200, {"reachable": a}) if isinstance(a, bool)
+                else _Resp(a, {}) for a in answers))
+    portal.on("GET", "/executors", _rate_limited(list_limit) if list_limit else _Resp(200, {"data": []}), _listing())
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=NOW + seconds_left), "--dir", str(target), "--wait", "1"])
+
+    assert result.exit_code == 0 and slept == waits, result.output
+    posts = [call["url"].rsplit("/", 1)[1] for call in portal.calls if call["method"] == "POST"]
+    assert posts == ["port-check"] * len(answers) + ["executors"]
+
+
+@pytest.mark.parametrize("wait, seconds_left", [("0", 3600), ("1", 4)])
+def test_wait_help_and_add_when_there_is_no_time_to_wait_for_a_closed_port(monkeypatch, tmp_path, wait, seconds_left):
+    runner = CliRunner()
+    help_text = " ".join(runner.invoke(mine.mine_command, ["--help"]).output.split())
+    assert "service port to open" in help_text and "last 4 seconds for the add" in help_text
+    assert "0 skips both waits" in help_text
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    monkeypatch.setattr(mine, "_warn_closed_ports", lambda *args: "203.0.113.7:8080")
+    monkeypatch.setattr(reg, "time", SimpleNamespace(time=lambda: NOW))
+    monkeypatch.setattr(mine, "_answer_by", lambda *args: pytest.fail("unexpected port wait"))
+    portal = _Portal()
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors", _listing())
+    portal.on("GET", "/executors/node-1", _status("AVAILABLE"))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = runner.invoke(mine.mine_command, [
+        "--register", _token(exp=NOW + seconds_left), "--dir", str(target), "--wait", wait])
+
+    assert result.exit_code == 0, result.output
+    assert [call["method"] for call in portal.calls] == (["POST", "GET"] if wait == "0" else ["POST", "GET", "GET"])
+
+
+def test_a_slow_nvlink_query_does_not_use_the_time_kept_for_the_add(monkeypatch, tmp_path) -> None:
+    """8 s left, the port opens at second 4, `nvidia-smi topo -m` takes 5 s: the add goes out at second 5, not 9."""
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    spent, added = [], []
+    clock = SimpleNamespace(time=lambda: NOW + sum(spent), monotonic=lambda: sum(spent), sleep=spent.append)
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
+    monkeypatch.setattr(reg, "port_reachable", lambda *a: sum(spent) >= 4)
+    monkeypatch.setattr(reg, "find_node", lambda *a, **k: None)
+    monkeypatch.setattr(reg, "read_nvlink_pairs", lambda run: spent.append(5))
+    monkeypatch.setattr(reg, "register_node", lambda *a, **k: added.append(sum(spent)) or reg.NodeRecord(None, False))
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=NOW + 8), "--dir", str(target), "--wait", "1"])
+
+    assert result.exit_code == 2 and added == [5], result.output   # 2: added, not in the node list yet
+
+
+def test_a_token_that_ends_during_the_setup_does_not_wait_for_the_port(monkeypatch, tmp_path) -> None:
+    """Port 8080 was closed at the start, the setup outlasts the token, the portal answers 502: the add goes out at once."""
+    probe = reg.port_reachable
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    spent, portal = [], _Portal()
+    clock = SimpleNamespace(time=lambda: NOW + sum(spent), monotonic=lambda: sum(spent), sleep=spent.append)
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
+    monkeypatch.setattr(reg, "port_reachable", probe)
+    monkeypatch.setattr(mine, "_warn_closed_ports", lambda *a: "203.0.113.7:8080")
+    monkeypatch.setattr(mine, "_start_executor", lambda *a, **k: spent.append(1000))
+    portal.on("POST", "/executors/port-check", _Resp(502, {}))
+    portal.on("GET", "/executors", _Resp(200, {"data": []}))
+    portal.on("POST", "/executors", _Resp(401, {"detail": "Invalid or expired token"}))
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+
+    result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=NOW + 960), "--dir", str(target)])
+
+    assert result.exit_code == 1 and spent == [1000], result.output
+    assert [call["url"].rsplit("/", 1)[1] for call in portal.calls] == ["executors"]
+    assert "Open the Add Node page again" in " ".join(result.output.split())
+
+
+def test_a_short_token_skips_the_early_port_check(monkeypatch, tmp_path) -> None:
+    """20 s left on a rerun and an early check that stalls for 30 s: the add still goes out with a valid token."""
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    spent, added = [], []
+    clock = SimpleNamespace(time=lambda: NOW + sum(spent), monotonic=lambda: sum(spent), sleep=spent.append)
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
+    monkeypatch.setattr(mine, "_warn_closed_ports", lambda *a: spent.append(30))
+    monkeypatch.setattr(reg, "port_reachable", lambda *a: True)
+    monkeypatch.setattr(reg, "register_node", lambda *a, **k: added.append(sum(spent)) or reg.NodeRecord(None, False))
+    monkeypatch.setattr(reg, "find_node", lambda *a, **k: None)
+
+    CliRunner().invoke(mine.mine_command, ["--register", _token(exp=NOW + 20), "--dir", str(target), "--wait", "1"])
+
+    assert added == [0]
+
+
+@pytest.mark.parametrize("slow", ["port_reachable", "find_node"])
+def test_a_portal_that_answers_late_does_not_use_the_time_kept_for_the_add(monkeypatch, tmp_path, slow) -> None:
+    """5 s left on the token are 1 s for the wait, and one answer of the portal takes 9 s: the add goes out without it."""
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    clock = SimpleNamespace(time=lambda: NOW, monotonic=time.monotonic, sleep=lambda secs: None)
+    monkeypatch.setattr(mine, "time", clock)
+    monkeypatch.setattr(reg, "time", clock)
+    added, waited_out = threading.Event(), []
+    monkeypatch.setattr(reg, "port_reachable", lambda *a: False)
+    monkeypatch.setattr(reg, "find_node", lambda *a, **k: None)
+    monkeypatch.setattr(reg, slow, lambda *a, **k: added.wait(9) or waited_out.append(slow))
+    monkeypatch.setattr(reg, "register_node", lambda *a, **k: added.set() or reg.NodeRecord(None, False))
+
+    result = CliRunner().invoke(mine.mine_command, [
+        "--register", _token(exp=NOW + 5), "--dir", str(target), "--wait", "1"])
+
+    assert result.exit_code == 2 and added.is_set() and not waited_out, result.output
+
+
+@pytest.mark.parametrize("answer, expected", [
+    (_Resp(200, {"success": True, "data": {"reachable": False}}), False),
+    (_Resp(502, {}), None),
+])
+def test_port_reachable_reads_the_portals_answer(answer, expected) -> None:
+    portal = _Portal()
+    portal.on("POST", "/executors/port-check", answer)
+    assert reg.port_reachable(_http(portal), "203.0.113.7", 8080) is expected
+    assert portal.calls[0]["json"] == {"ip_address": "203.0.113.7", "port": 8080}
 
 
 def test_mine_register_never_formats_a_disk_for_the_storage_limit(
@@ -429,6 +793,39 @@ def test_mine_register_never_formats_a_disk_for_the_storage_limit(
     assert "gpu-splitting setup --device" in " ".join(result.output.split())   # wrapped at 80 columns
 
 
+@pytest.mark.parametrize("rentals, portal_args, floor", [
+    ([], [], 50), (["pod_1"], ["--portal-url", "https://provider-api.example"], 1)])   # its listing limit isn't known
+def test_mine_register_rechecks_the_disk_after_the_pull_only_with_local_validation(
+        monkeypatch, tmp_path, rentals, portal_args, floor):
+    target, _ = _stub_host(monkeypatch, tmp_path)
+    portal, steps = _Portal(), []
+    portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {}}))
+    portal.on("GET", "/executors", _listing())
+    pull = SimpleNamespace(poll=lambda: None, wait=lambda: steps.append("images") or 0)
+
+    def check(executor_dir, pulled=False, listing_gib=None):
+        assert listing_gib == floor
+        free = 49.6 if "images" in steps else 50.5
+        steps.append((pulled, free))
+        if free < 50:
+            raise Exception(f"Not enough free disk: {free} GiB free on /content")
+
+    monkeypatch.setattr(mine, "_rental_pods", lambda: rentals)
+    monkeypatch.setattr(mine, "_start_preflight_pull", lambda: steps.append("pull") or pull)
+    monkeypatch.setattr(mine, "_check_free_disk", check)
+    monkeypatch.setattr(mine, "_runner_cleaned_up", lambda d, timeout: True)
+    monkeypatch.setattr(reg, "build_http", lambda url, token: _http(portal))
+    monkeypatch.setattr(mine, "_blocked_downloads", lambda: "")
+    result = CliRunner().invoke(mine.mine_command, ["--register", _token(exp=int(time.time()) + 3600), "--dir", str(target), "--wait", "0",
+                                                    *portal_args])
+    if rentals:
+        assert result.exit_code == 0 and portal.calls[0]["method"] == "POST"
+        assert steps == [(False, 50.5), (True, 50.5)]   # no node check, so its image is not pulled
+    else:
+        assert result.exit_code == 1 and "49.6 GiB free on /content" in result.output
+        assert steps == [(False, 50.5), "pull", "images", (True, 49.6), (True, 49.6)] and not portal.calls
+
+
 def test_mine_register_continues_when_setup_advice_times_out(monkeypatch, tmp_path):
     real_run = mine._run
     target, executor_dir = _stub_host(monkeypatch, tmp_path)
@@ -458,7 +855,7 @@ def test_mine_register_continues_when_setup_advice_times_out(monkeypatch, tmp_pa
     args = ["--register", token, "--dir", str(target), "--wait", "0"]
     result = CliRunner().invoke(mine.mine_command, args)
     assert result.exit_code == 0, result.output
-    assert "Skipped." in result.output and "timed out after 60s" in result.output
+    assert "Skipped." in result.output and "Driver and disk checks timed out after 60s" in result.output
     assert portal.calls[0]["method"] == "POST"
 
 
@@ -708,6 +1105,8 @@ def test_a_dev_stack_token_starts_the_dev_runner_and_a_plain_rerun_keeps_it(monk
     target, _ = _stub_host(monkeypatch, tmp_path)
     monkeypatch.setattr(mine, "_RUNNER_FILE_OPT", "")   # restored after the test; the command sets it
     started: list[str] = []
+    floors: list[int] = []   # GiB, two checks a run: staging's 15; the rerun names no portal, so its limit isn't known
+    monkeypatch.setattr(mine, "_check_free_disk", lambda d, pulled=False, listing_gib=50: floors.append(listing_gib))
     monkeypatch.setattr(mine, "_start_executor", lambda d, recreate=False: started.append(mine._RUNNER_FILE_OPT))
     portal = _Portal()
     portal.on("POST", "/executors", _Resp(200, {"success": True, "data": {"message": "queued"}}))
@@ -720,11 +1119,17 @@ def test_a_dev_stack_token_starts_the_dev_runner_and_a_plain_rerun_keeps_it(monk
     token = pyjwt.encode({"subject": subject, "exp": int(time.time()) + 3600}, "k" * 32, algorithm="HS256")
 
     result = CliRunner().invoke(mine.mine_command, ["--register", token, "--dir", str(target),
-                                                    "--portal-url", "https://provider-api.example", "--wait", "5"])
+                                                    "--portal-url", "https://provider-api.staging.lium.io", "--wait", "5"])
     assert result.exit_code == 0, result.output
     result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", HOTKEY, "--dir", str(target)])
     assert result.exit_code == 0, result.output
-    assert started == ["-f docker-compose.dev.yml "] * 2
+    # a production host: LIUM_PORTAL_URL is set for `lium provider`, and without --register production's 50 stays
+    (target / "neurons" / "executor" / ".env").unlink()
+    result = CliRunner().invoke(mine.mine_command, ["--auto", "-k", HOTKEY, "--dir", str(target)],
+                                env={"LIUM_PORTAL_URL": "https://provider-api.staging.lium.io"})
+    assert result.exit_code == 0, result.output
+    assert started == ["-f docker-compose.dev.yml "] * 2 + [""]
+    assert floors == [15, 15, 1, 1, 50, 50]
 
 
 def _listing_with_gpus(gpu_type: str, gpu_count: int) -> _Resp:
@@ -1199,6 +1604,18 @@ def test_a_validated_node_without_a_measured_count_keeps_its_declared_count() ->
             price_per_gpu=0.11,
             nvlink_pairs=2,
         )
+
+
+@pytest.mark.parametrize("code, holder", [("NODE_REGISTERED_ELSEWHERE", None), ("NODE_ALREADY_ON_YOUR_ACCOUNT", "node-2")])
+def test_a_node_listed_before_the_add_is_not_used_once_another_one_holds_the_address(monkeypatch, code, holder) -> None:
+    portal = _Portal()
+    portal.on("POST", "/executors", _Resp(400, {"detail": {
+        "code": code, "message": f"A node {reg._ALREADY_EXISTS}.", "executor_id": holder}}))
+    monkeypatch.setattr(reg, "find_node_after_add", lambda *a, **k: None)
+    with pytest.raises(reg.RegisterError, match="not in this account's node list"):
+        reg.register_node(
+            _http(portal), miner_hotkey=HOTKEY, gpu_type="NVIDIA L4", gpu_count=1, ip_address="203.0.113.7", port=8080,
+            price_per_gpu=0.11, listed_node={"id": "node-1", "gpu_type": "NVIDIA L4", "gpu_count": 1})
 
 
 def test_a_validated_48gb_rtx_4090_rerun_is_accepted_below_the_cli_window() -> None:

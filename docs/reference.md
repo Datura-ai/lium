@@ -178,7 +178,10 @@ lium mine --auto --hotkey <HOTKEY>
 # One command from a bare host to a listed node: the portal's Add Node page prints this line with a
 # one-hour token; GPU model/count, port and address are read from the host, the price is the portal base price for the model (not released yet: that of your last node with the same GPU and tier)
 curl -fsSL https://lium.io/mine.sh | bash -s -- --register <TOKEN>
-lium mine --register <TOKEN> --wait 0          # add the node, do not wait for the validator
+# --wait sets separate limits in minutes (default 45) for the service port to open before the add
+# and for the validator to list the node afterwards. The port wait reserves the token's last 4 seconds
+# for the add. When time runs out, the CLI tries the add even if the port is still closed.
+lium mine --register <TOKEN> --wait 0          # try the add without waiting for the port or the validator
 # mine.sh installs lium for the user who ran it, in ~/.local/bin; when a later shell says `lium: command not found`,
 # run it by full path (~/.local/bin/lium mine ...) or add it to PATH: export PATH="$HOME/.local/bin:$PATH"
 

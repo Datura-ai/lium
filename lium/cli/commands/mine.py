@@ -1,5 +1,6 @@
 """Mine command for setting up a compute subnet executor/miner."""
 
+import errno
 import json
 import os
 import platform
@@ -7,8 +8,10 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Optional, Tuple
 
 import click
@@ -57,7 +60,7 @@ def _get_public_ip() -> str:
 
     for service in services:
         # check=False: a service that is down (curl exit 6/7/28) is skipped, the next one is asked
-        out, _ = _run(f"curl -4 -s {service}", check=False)
+        out, _ = _run(f"curl -4 -s --max-time 5 {service}", check=False)
         ip = out.strip()
         # Validate IPv4 format (strict check for valid octets)
         if re.match(r"^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$", ip):
@@ -150,6 +153,38 @@ def _exists(cmd: str) -> bool:
     return shutil.which(cmd) is not None
 
 
+_DOWNLOAD_HOSTS = ("github.com", "release-assets.githubusercontent.com", "download.docker.com", "nvidia.github.io",
+                   "registry-1.docker.io", "auth.docker.io")
+_DOWNLOAD_ANSWER_SECS = 10
+
+
+def _blocked_downloads() -> str:
+    """Names the hosts a failed install could not download from; empty when all of them answer."""
+    import threading
+
+    import requests
+
+    answered = set()
+
+    def ask(host: str) -> None:
+        try:
+            requests.head(f"https://{host}", timeout=_DOWNLOAD_ANSWER_SECS, auth=lambda request: request)
+        except requests.RequestException:
+            return
+        answered.add(host)
+
+    # daemon threads: requests' timeout leaves out the name lookup, and a stuck one must not hold up the exit
+    threads = [threading.Thread(target=ask, args=(host,), daemon=True) for host in _DOWNLOAD_HOSTS]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + _DOWNLOAD_ANSWER_SECS
+    for thread in threads:
+        thread.join(max(0, deadline - time.monotonic()))
+    hosts = [host for host in _DOWNLOAD_HOSTS if host not in answered]
+    return (f"This machine cannot reach {', '.join(hosts)}. The install downloads from there: open outgoing port "
+            "443 to these addresses, or use a network that lets them through, then run the same command again.") if hosts else ""
+
+
 def _show_setup_summary(register: bool = False):
     table = Table(title="Node Setup Plan", show_header=False, box=box.SIMPLE_HEAVY)
     table.add_column("Step", style="cyan", no_wrap=True)
@@ -189,23 +224,97 @@ def _clone_or_update_repo(target_dir: Path, branch: str):
         _run(["git", "clone", "--depth", "1", "--single-branch", "--branch", branch, repo, str(target_dir)])
 
 
+_PCI_DEVICES = Path("/sys/bus/pci/devices")
+_LOADED_DRIVER = Path("/proc/driver/nvidia/version")
+
+
+def _nvidia_gpu(card: Path) -> bool:
+    return ((card / "vendor").read_text().strip() == "0x10de"
+            and (card / "class").read_text().strip().startswith(("0x0300", "0x0302")))
+
+
+def _vfio_bound(card: Path) -> bool:
+    return (card / "driver").resolve().name == "vfio-pci"
+
+
+def _driver_selector() -> str:
+    """Detect Blackwell by PCI id even with old pciutils, and omit guest GPUs from the script's lspci fallback."""
+    cards = list(_PCI_DEVICES.glob("*"))
+    host_slots = []
+    guest_blackwell = False
+    for card in filter(_nvidia_gpu, cards):
+        blackwell = int((card / "device").read_text(), 16) >= 0x2900
+        if _vfio_bound(card):
+            guest_blackwell |= blackwell
+        elif blackwell:
+            return "nvidia_driver_package() { echo nvidia-driver-580-server-open; }; "
+        else:
+            host_slots.append(re.escape(card.name))
+    if guest_blackwell and host_slots:   # the setup script also reads sysfs directly, bypassing the lspci filter
+        # like the setup script: a host already on the open module stays on it
+        try:
+            loaded_open = "Open Kernel Module" in _LOADED_DRIVER.read_text()
+        except OSError:
+            loaded_open = False
+        return f"nvidia_driver_package() {{ echo nvidia-driver-580-server{'-open' if loaded_open else ''}; }}; "
+    if cards and _exists("lspci"):
+        if not host_slots:
+            return "lspci() { :; }; "
+        slots = shlex.quote("^(" + "|".join(host_slots) + ")[[:space:]]")
+        return f'lspci() {{ command lspci -D "$@" | grep -E {slots}; }}; '
+    return ""
+
+
+def _check_gpu_driver(compute_dir: Path) -> None:
+    """Right after the clone, before Docker is installed: without a working NVIDIA driver no later step can pass.
+    Stops with the setup script's own fix, which picks the driver package for this GPU and this Ubuntu."""
+    # the install script's own signs of WSL: a custom kernel doesn't name microsoft
+    if "microsoft" in platform.release().lower() or any(map(os.path.exists, (
+            "/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late"))):
+        return   # WSL gets its driver from Windows and a native one can break dpkg: step 2's install script answers there
+    has_smi = _exists("nvidia-smi")
+    try:
+        if has_smi:
+            problem, _ = _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
+            if problem.strip() != "No devices were found":
+                return
+        else:
+            problem = "NVIDIA GPU driver not found (nvidia-smi missing)"
+    except RuntimeError as exc:
+        if "driver/library version mismatch" in str(exc).lower():
+            raise Exception(
+                "The NVIDIA driver was updated, but the old version is still loaded, so the GPUs can't be read.\n"
+                "If a rental is running, wait until it ends. "
+                "Restart this machine (`sudo reboot`), then run the same command again."
+            ) from exc
+        problem = str(exc)
+    check_pci = not has_smi or "couldn't communicate with the nvidia driver" in problem.lower()
+    no_devices = "no devices were found" in problem.lower()
+    message = ""
+    gpus = filter(_nvidia_gpu, _PCI_DEVICES.glob("*"))
+    if no_devices or (check_pci and all(map(_vfio_bound, gpus))):
+        message = "nvidia-smi: No devices were found." if no_devices else (
+            "No NVIDIA GPU is available to this system (missing, or bound to vfio-pci for a VM).")
+        message += " Check that the machine has an NVIDIA GPU. On a VM, check GPU passthrough first."
+        if not has_smi:
+            raise Exception(message)
+    # its last line sends the owner to the script's own --check; here the same command goes on
+    fix = re.sub(r"\n +After the reboot:.*", "", _setup_advice(compute_dir, "check_nvidia_driver"))
+    if "(apt's " in fix:   # apt has no new enough package, or only an old list of them
+        fix += "\n         Or try `sudo apt-get update` first and run the same command again."
+    if fix:
+        fix = f"If a rental is running, wait until it ends.\n{fix}"
+    if message:
+        if not fix:
+            raise Exception(message)
+        fix = f"{message}\nOnly try this driver repair if the operating system can see the GPU:\n{fix}"
+    if not fix:   # no advice, so no reboot to talk about: a rental may be running
+        raise Exception(problem)
+    raise Exception(f"{fix}\nAfter the reboot run the same command again.")
+
+
 def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
     """`show` names the sub-check on the step's spinner, so a slow one is visible instead of a silent step."""
-    if not _exists("nvidia-smi"):
-        raise Exception("NVIDIA GPU driver not found (nvidia-smi missing)")
-
-    show("nvidia-smi")
-    try:
-        _run("nvidia-smi --query-gpu=name --format=csv,noheader", timeout=_QUICK_CHECK_SECS)
-    except RuntimeError as exc:
-        if "driver/library version mismatch" not in str(exc).lower():
-            raise
-        raise Exception(
-            "The NVIDIA driver was updated, but the old version is still loaded, so the GPUs can't be read.\n"
-            "If a rental is running, wait until it ends. "
-            "Restart this machine (`sudo reboot`), then run the same command again."
-        ) from exc
-
     # Validators reject a node whose Docker has no sysbox-runc runtime; without this check the
     # provider learns it from the preflight or a validator cycle later. The installer also installs the
     # NVIDIA Container Toolkit, so it runs before the toolkit check.
@@ -225,9 +334,6 @@ def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
         show("installing Sysbox, can take several minutes")
         failure = _install_sysbox(compute_dir)
 
-    if not _exists("nvidia-container-cli"):
-        raise Exception("NVIDIA Container Toolkit not found (required for Docker GPU access)")
-
     if not _exists("docker"):
         raise Exception("Docker not found")
 
@@ -241,6 +347,9 @@ def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
             + f"Install it with: {_SYSBOX_SETUP_COMMAND}\n"
             "then run `lium mine` again."
         )
+    # after Sysbox: its setup installs the toolkit too, so a setup that stopped is the reason to show
+    if not _exists("nvidia-container-cli"):
+        raise Exception("NVIDIA Container Toolkit not found (required for Docker GPU access)")
     if failure:
         # the installer registers the runtime before its GPU checks, so a late failure still leaves sysbox-runc
         console.warning(f"The Sysbox installer reported a failure after installing the runtime:\n{failure}")
@@ -249,6 +358,7 @@ def _check_prereqs(compute_dir: Path | None = None, show=lambda text: None):
 def _rerun_in_docker_group() -> None:
     """Re-run this same command with the docker group (`sg docker`) when the user is in it but this session started
     before the installer added them: the provider no longer runs `newgrp docker` and the command again by hand.
+    The re-run skips the early probe, so its marker carries the closed service endpoint when there was one.
     Returns only when that cannot help (not in the group, no `sg`, or already re-run once)."""
     import getpass
     import grp
@@ -262,9 +372,12 @@ def _rerun_in_docker_group() -> None:
     except (KeyError, OSError):
         return
     console.warning("Docker was just set up for this user; continuing with the docker group (no re-login needed).")
+    ctx = click.get_current_context(silent=True)
+    closed_service = ctx.meta.get("mine_closed_service") if ctx else None
     # setuid sg drops LD_LIBRARY_PATH but keeps _PYI_*: the binary must redo its library setup in the re-run
     os.execvpe("sg", ["sg", "docker", "-c", shlex.join(sys.argv)],
-               {**_subprocess_env(), "LIUM_MINE_DOCKER_GROUP_RERUN": "1", "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+               {**_subprocess_env(), "LIUM_MINE_DOCKER_GROUP_RERUN": closed_service or "1",
+                "PYINSTALLER_RESET_ENVIRONMENT": "1"})
 
 
 _QUICK_CHECK_SECS = 60        # nvidia-smi and docker info answer in seconds; a hung GPU or daemon never does
@@ -299,21 +412,22 @@ def _install_sysbox(compute_dir: Path) -> str:
     return ""
 
 
-def _setup_advice(compute_dir: Path) -> str:
-    """The setup script's FIX lines for what Sysbox installs without but the node is not listed or paid for: a driver
-    below the validators' minimum, a disk too small for idle pay. Empty when there are none."""
+def _setup_advice(compute_dir: Path, *names: str) -> str:
+    """The FIX lines of the setup script's checks `names`. Empty when there are none."""
     script = compute_dir / "neurons" / "executor" / "nvidia_docker_sysbox_setup.sh"
     if not script.exists():
         return ""
-    checks = f". {shlex.quote(str(script))}; check_nvidia_driver || true; check_total_disk_for_vram || true"
+    # Blackwell runs only the open module, and without a driver the script can't always tell the card: name the package
+    # before the script asks apt for its version
+    checks = f". {shlex.quote(str(script))}; {_driver_selector()}" + "; ".join(f"{name} || true" for name in names)
     cmd = ["env", "SYSBOX_SETUP_LIB=1", "bash", "-c", checks]
     try:
         out, _ = _run(cmd, check=False, timeout=_QUICK_CHECK_SECS)
     except RuntimeError:
-        console.warning(f"Driver and disk checks timed out after {_QUICK_CHECK_SECS}s.")
+        console.warning(f"{'Driver and disk checks' if len(names) > 1 else 'Driver check'} timed out after {_QUICK_CHECK_SECS}s.")
         return ""
     results = re.split(r"\n(?=  (?:PASS|FIX|SKIP) )", "\n" + re.sub(r"\x1b\[[0-9;]*m", "", out))
-    return "\n".join(r for r in results if r.startswith("  FIX "))
+    return "\n".join(r for r in results if r.startswith("  FIX ")).rstrip()
 
 
 def _wait_for_dpkg(sudo: str, waiter: str) -> None:
@@ -610,18 +724,259 @@ def _node_images_present(executor_dir: Path) -> bool:
     return True
 
 
-def _check_free_disk(executor_dir: Path):
+def _containerd_address() -> str:
+    """The socket of Docker's containerd, or an empty string if unknown."""
+    address = _run("docker info --format '{{.Containerd.Address}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
+    if not address:   # Docker before 27 doesn't say: its service's command line does
+        dockerd = _run('ps -o args= -p "$(cat /var/run/docker.pid)"', check=False, timeout=_QUICK_CHECK_SECS)[0]
+        flag = re.search(r"\s--containerd[= ](\S+)", dockerd)
+        if flag:
+            address = flag[1]
+        else:
+            config_path = "/etc/docker/daemon.json"
+            try:
+                daemon_args = shlex.split(dockerd)
+            except ValueError:
+                daemon_args = []
+            for index, argument in enumerate(daemon_args):
+                if argument == "--config-file" and index + 1 < len(daemon_args):
+                    config_path = daemon_args[index + 1]
+                elif argument.startswith("--config-file="):
+                    config_path = argument.partition("=")[2]
+            try:
+                try:
+                    config = Path(config_path).read_text()
+                except PermissionError:
+                    config = _run(f"sudo -n cat -- {shlex.quote(config_path)}", timeout=5)[0]
+                configured = json.loads(config)
+            except (OSError, RuntimeError, ValueError):
+                return ""
+            address = configured.get("containerd") if isinstance(configured, dict) else None
+            if not isinstance(address, str) or not address.strip() or "\0" in address:
+                return ""
+    return address
+
+
+def _plugin_export(address: str, selector: str) -> str:
+    """The path a plugin of Docker's containerd works in; "" when containerd doesn't say."""
+    sudo = "" if os.geteuid() == 0 else "sudo -n "
+    plugin = _run(f"{sudo}ctr --address {shlex.quote(address)} plugins ls -d {shlex.quote(selector)}",
+                  check=False, timeout=_QUICK_CHECK_SECS)[0]
+    path = re.search(r"^\s*(?:root|path)\s+(/.*\S)", plugin, re.MULTILINE)
+    return path[1] if path else ""
+
+
+def _image_store_root(address: str) -> tuple[str, str]:
+    """The image store's own directory and where it unpacks the images; empty when containerd doesn't say."""
+    if not address:
+        return "", ""
+    driver = _run("docker info --format '{{.Driver}}'", check=False, timeout=_QUICK_CHECK_SECS)[0].strip()
+    root = _plugin_export(address, f"type==io.containerd.snapshotter.v1,id=={driver}")
+    if not root:
+        return "", ""
+    # these two unpack one folder below their root, and that folder can be a disk of its own
+    return root, root + ("/snapshots" if driver in ("overlayfs", "native") else "")
+
+
+_GROW_UBUNTU_VOLUME = "sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv"
+
+
+def _unused_ubuntu_volume(path: str) -> int:
+    """Bytes that `_GROW_UBUNTU_VOLUME` would add below `path`: Ubuntu Server's installer makes the system volume
+    100 GiB on any disk over 200 GiB and leaves the rest free."""
+    sudo = "" if os.geteuid() == 0 else "sudo -n "
+    df, _ = _run(f"{sudo}df --output=source {shlex.quote(path)}", check=False, timeout=_QUICK_CHECK_SECS)
+    if df.partition("\n")[2].strip() != "/dev/mapper/ubuntu--vg-ubuntu--lv":
+        return 0
+    free = _run(f"{sudo}vgs --noheadings --nosuffix --units b -o vg_free ubuntu-vg", check=False,
+                timeout=_QUICK_CHECK_SECS)[0].strip()
+    return int(free) if free.isdigit() else 0
+
+
+def _volume_plugin_dirs(docker_root: str) -> dict[str, Path]:
+    """Where each of our volume plugins keeps its files on this host, as liumd's machine_specs.rs finds it."""
+    plugins = _run("docker plugin inspect $(docker plugin ls -q)", check=False, timeout=_QUICK_CHECK_SECS)[0]
+    dirs = {}
+    for plugin in json.loads(plugins or "[]"):
+        data_dir = next((Path(e[9:]) for e in plugin["Settings"]["Env"] or [] if e.startswith("DATA_DIR=/")), None)
+        if not data_dir or not plugin["Name"].startswith("vloopback"):
+            continue
+        # a path inside the plugin: below one of its mounts it is on the host, else in the plugin's own files
+        mounts = [(m["Destination"], m["Source"]) for m in plugin["Settings"]["Mounts"] or []
+                  if m["Source"] and data_dir.is_relative_to(m["Destination"])]
+        inside, outside = max(mounts, key=lambda m: len(m[0]), default=("/", f"{docker_root}/plugins/{plugin['Id']}/rootfs"))
+        dirs[plugin["Name"]] = Path(outside) / data_dir.relative_to(inside)
+    return dirs
+
+
+def _job_volume_bytes(docker_root: str) -> int:
+    """The idle jobs' volumes on Docker's own filesystem: a rental removes them, so the listing counts them as free."""
+    sudo = "" if os.geteuid() == 0 else "sudo -n "
+    try:
+        containers = _run("docker ps -a --no-trunc --format '{{.Names}} {{.Mounts}}'", timeout=_QUICK_CHECK_SECS)[0]
+        # liumd's own query and time limit; `docker system df` also sizes the containers, slow with many files in one
+        sizes = json.loads(_run("curl -sf --unix-socket /var/run/docker.sock "
+                                "'http://localhost/system/df?type=image&type=volume&type=build-cache'", timeout=20)[0])
+    except Exception:   # not known what is in use or how large it is: nothing is free
+        return 0
+    # as liumd's machine_specs.rs counts it: not what another container mounts, a job's cache up to the size in its name
+    in_use = set()
+    for names, _, mounts in (line.partition(" ") for line in containers.splitlines()):
+        if not all(name.startswith("filler_") for name in names.split(",")):
+            in_use.update(mounts.split(","))
+    total = 0
+    try:   # a job's working volume is a sparse file of the plugin that made it: the blocks it takes, 512 bytes each
+        labelled = _run("docker volume ls --filter label=io.lium.workload=filler --format '{{.Driver}} {{.Name}}'",
+                        timeout=_QUICK_CHECK_SECS)[0]
+        dirs = _volume_plugin_dirs(docker_root)
+        paths = [str(dirs[driver] / name) for driver, name in map(str.split, labelled.splitlines())
+                 if driver in dirs and name.startswith("volume_") and name not in in_use]
+        root, *files = _run(f"{sudo}stat -Lc '%d %b' -- {shlex.join([docker_root, *paths])}", check=False,
+                            timeout=_QUICK_CHECK_SECS)[0].splitlines()
+        total = sum(int(line.split()[1]) * 512 for line in files if line.split()[0] == root.split()[0])
+    except Exception:   # not known: only the caches count
+        pass
+    for volume in sizes.get("Volumes") or []:
+        cache = re.fullmatch(r"(?:engy|dphn)_cache_\S*|job_cache_(\d+)gb_[0-9a-f]{12}", volume["Name"])
+        if cache and volume["Name"] not in in_use:
+            size = max((volume.get("UsageData") or {}).get("Size", 0), 0)   # -1: not known
+            total += min(size, int(cache[1]) * 1000 ** 3) if cache[1] else size
+    return total
+
+
+def _check_free_disk(executor_dir: Path, pulled: bool = False, listing_gib: int = 50):
+    """`pulled`: this run has just downloaded the images, so nothing more is to come, and the runner has removed the old
+    ones: only then does a disk over 90 % stop an idle node. `listing_gib`: the free space without which the portal does not list a node; 1, the room Docker needs to write, where that isn't known."""
     from ..mine.storage import NODE_FREE_DISK_GIB, NODE_IMAGES_GIB
 
-    root = _run("docker info --format '{{.DockerRootDir}}'", check=False)[0].strip() or "/var/lib/docker"
-    free = shutil.disk_usage(root if Path(root).exists() else "/").free
-    needed_gib = NODE_FREE_DISK_GIB + (0 if _node_images_present(executor_dir) else NODE_IMAGES_GIB)
-    if free < needed_gib * GIB:
+    advised_gib = 50 if listing_gib == 1 else listing_gib   # production's limit is the advice where the portal's isn't known
+
+    def usage_on(path: str) -> SimpleNamespace:
+        try:
+            return shutil.disk_usage(path)
+        except FileNotFoundError:
+            return shutil.disk_usage("/")
+        except PermissionError:  # only root may look below /var/lib/docker, where Docker's own containerd keeps its data
+            available, size, blocks, unused = map(int, _run(
+                f"sudo -n stat -f -c '%a %S %b %f' {shlex.quote(path)}", timeout=_QUICK_CHECK_SECS)[0].split())
+            return SimpleNamespace(total=blocks * size, used=(blocks - unused) * size, free=available * size)
+
+    def free_on(path: str) -> int:
+        return usage_on(path).free
+
+    docker_root = _run("docker info --format '{{.DockerRootDir}}'", check=False)[0].strip() or "/var/lib/docker"
+    # Docker 29's image store keeps the images and the containers' files there, whatever Docker's own directory is
+    containerd_store = "io.containerd.snapshotter" in _run("docker info --format '{{json .DriverStatus}}'", check=False)[0]
+    address = _containerd_address() if containerd_store else ""
+    plugin_root, store_root = _image_store_root(address) if containerd_store else ("", docker_root)
+    root = store_root or docker_root
+    cached = pulled or _node_images_present(executor_dir)
+    needed_gib = NODE_FREE_DISK_GIB + (0 if cached else NODE_IMAGES_GIB)
+    if not store_root:
+        console.warning(f"Could not find out which disk Docker keeps its images on, so only {docker_root} was checked. "
+                        f"The disk with the images needs {needed_gib} GiB free, or the node does not pass validation.")
+    if free_on(root) < needed_gib * GIB and _rental_pods():
+        console.warning(f"{free_on(root) / GIB:.1f} GiB free on {root}. The node check needs {needed_gib} GiB there "
+                        "once no rental runs.")
+    elif free_on(root) < needed_gib * GIB:
+        fix = f"Free space on {root} until it has at least {needed_gib} GiB available, then run the same command again."
+        # moved there, the images have to be pulled again
+        if free_on(docker_root) >= (NODE_FREE_DISK_GIB + NODE_IMAGES_GIB) * GIB:
+            fix += f"\nDocker keeps its images there, not on {docker_root} ({free_on(docker_root) / GIB:.0f} GiB free)."
+        spare = _unused_ubuntu_volume(root)
+        if spare and free_on(root) + spare >= needed_gib * GIB:
+            fix = (f"Ubuntu Server's installer left {spare / GIB:.0f} GiB of this disk unused. Give it to the system, "
+                   f"nothing is deleted, then run the same command again:\n{_GROW_UBUNTU_VOLUME}")
         raise Exception(
-            f"Not enough free disk: {free / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
-            f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). "
-            "Use a host with a disk of at least 160 GB, or free space and re-run."
+            f"Not enough free disk: {free_on(root) / GIB:.1f} GiB free on {root}, {needed_gib} GiB needed "
+            f"(validation requires {NODE_FREE_DISK_GIB} GiB free after about {NODE_IMAGES_GIB} GiB of node images). {fix}"
         )
+    # the listing counts the tightest of these
+    directories = {docker_root: "Docker's own directory", plugin_root: "the directory of Docker's image store"}
+    directories.setdefault(store_root, "where Docker unpacks the images")
+    downloads, devices = [], {}
+    if address:   # every pull also writes the packed layers and the store's index, and each folder can be a disk of its own
+        content = _plugin_export(address, "type==io.containerd.content.v1,id==content")
+        downloads = [content, f"{content}/ingest", f"{content}/blobs/sha256"] if content else []
+        for path in (*downloads, _plugin_export(address, "type==io.containerd.metadata.v1,id==bolt")):
+            directories.setdefault(path, "where Docker's image store keeps the downloads")
+        sudo = "" if os.geteuid() == 0 else "sudo -n "
+        for line in _run(f"{sudo}stat -Lc '%d %n' -- {shlex.join(filter(None, directories))}", check=False,
+                         timeout=_QUICK_CHECK_SECS)[0].splitlines():
+            device, _, path = line.partition(" ")
+            devices[path] = device
+    checked = set()
+    for directory, name in directories.items():
+        device = devices.get(directory, directory)
+        # a folder of the store that is not there yet lands on the disk of the folder above it
+        if not directory or device in checked or (directory not in (docker_root, plugin_root, root) and directory not in devices):
+            continue
+        checked.add(device)
+        usage = usage_on(directory)
+        free, full = usage.free, usage.used > 0.9 * usage.total
+        takes_images = device in (devices.get(root, root), *map(devices.get, downloads))
+        if not cached and free < (advised_gib + NODE_IMAGES_GIB) * GIB and takes_images:
+            console.warning(f"The node's images are downloaded to {directory} too, and it needs {advised_gib} GiB free after that. "
+                            f"With less than {advised_gib + NODE_IMAGES_GIB} GiB free now, it can get too full.")
+        if free >= advised_gib * GIB and not full:
+            continue
+        # with enough free space, a rental makes the 90 % below a warning: the idle jobs' volumes decide nothing
+        unsized = directory == docker_root and free >= listing_gib * GIB and bool(_rental_pods())
+        # the idle jobs' volumes are Docker's, so removing them makes room on Docker's own filesystem only
+        # a sparse cache can be reported larger than what is used; liumd credits no more than that
+        cache = min(_job_volume_bytes(docker_root), usage.used) if directory == docker_root and not unsized else 0
+        if free < advised_gib * GIB:
+            minimum_gib = 1 if free + cache >= listing_gib * GIB else listing_gib
+            if free < minimum_gib * GIB:
+                raise Exception(f"Not enough free disk: {free / GIB:.1f} GiB free on {directory}, {name}, "
+                                f"{minimum_gib} GiB needed.")
+            console.warning(f"Less than {advised_gib} GiB free on {directory}, {name}. The node may not be listed.")
+        used = usage.used - cache
+        if used > 0.9 * usage.total:   # the listing hides an idle node above 90 %, however much is free
+            text = (f"{directory}, {name}, is {100 * used / usage.total:.1f}% full. An idle node is listed only up to 90%: "
+                    f"free at least {(used - 0.9 * usage.total) / GIB:.1f} GiB there.")
+            if unsized:
+                text = (f"Docker disk usage on {directory} is {100 * used / usage.total:.1f}% before any credit for reclaimable "
+                        "idle-job volumes. An idle node needs reported utilization of 90% or less.")
+            elif not _rental_pods():
+                if pulled:
+                    raise Exception(f"Not enough free disk: {text} `docker image ls daturaai/compute-subnet-executor` lists the "
+                                    "node images, old ones too, and `docker image rm <IMAGE ID>` removes one that is not in use.")
+                text += " This is checked again after the setup."
+            console.warning(text)   # a renter's files may fill it, and a rented node keeps running
+
+
+def _runner_cleaned_up(executor_dir: Path, timeout: int) -> bool:
+    """The runner has removed old node images since it started: `docker image prune` ends that part of its script
+    (lium-io neurons/executor/entrypoint.sh) and prints this line. A runner that was already running has it in its log."""
+    try:
+        return bool(_run(f"id=$(docker compose {_RUNNER_FILE_OPT}ps -q executor-runner) && docker logs --since "
+                         "\"$(docker inspect --format '{{.State.StartedAt}}' $id)\" $id 2>&1 | grep -m1 '^Total reclaimed space'",
+                         check=False, cwd=str(executor_dir), timeout=timeout)[0])
+    except RuntimeError:
+        return False
+
+
+def _check_disk_after_setup(executor_dir: Path, listing_gib: int, token: "mine_register.RegisterToken | None" = None) -> None:
+    """The last disk check. A full disk is measured again once the runner has removed the old images; a disk that passes
+    waits for nothing."""
+    started = time.monotonic()
+    try:
+        return _check_free_disk(executor_dir, pulled=True, listing_gib=listing_gib)
+    except Exception:
+        now, left = time.monotonic(), token.seconds_left() if token else None
+        # the token has to last for the second measurement, as long as this one, and 15 s for step 7
+        wait_s = 300 if left is None else min(300, left - 15 - (now - started))
+        if wait_s < 1:
+            raise
+    deadline, told = now + wait_s, False
+    while (rest := deadline - time.monotonic()) >= 1 and not _runner_cleaned_up(executor_dir, min(_QUICK_CHECK_SECS, int(rest))):
+        if not told:
+            console.dim("The disk is too full. Waiting up to 5 minutes for the node to remove its old images.")
+            told = True
+        time.sleep(max(0, min(5, deadline - time.monotonic())))
+    # also when the log had the line at once: the cleanup can have ended after the first measurement
+    _check_free_disk(executor_dir, pulled=True, listing_gib=listing_gib)
 
 
 def _settle_sudo():
@@ -634,7 +989,8 @@ def _settle_sudo():
     if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0:
         console.info("sudo needs your password once for this install.")
         if subprocess.run(["sudo", "-v"]).returncode != 0:
-            raise Exception("sudo did not accept the password. Run 'sudo -v', then rerun lium mine.")
+            raise Exception("sudo did not let you in, and this install needs root. Run the same command again with the "
+                            "right password, or log in as root (`su -`) and run it there.")
     _keep_sudo_fresh()
 
 
@@ -702,7 +1058,7 @@ def _setup_executor_env(
         return isinstance(p, int) and 1 <= p <= 65535
 
     if not re.fullmatch(_SS58_HOTKEY, hotkey or ""):
-        raise Exception(f"Invalid hotkey format: {hotkey}")
+        raise Exception("Invalid hotkey format: enter the miner hotkey's SS58 address, not a key or seed phrase")
 
     for p, name in [(internal_port, "INTERNAL_PORT"),
                     (external_port, "EXTERNAL_PORT"),
@@ -846,6 +1202,73 @@ def _host_ports_from_answers(answers: dict) -> dict[str, int]:
     return ports
 
 
+_EARLY_PORT_CHECK_SECS = 30   # all ports together, name lookup included
+_FIREWALL_CHECK_SECS = 5
+
+
+def _warn_closed_ports(http, ip_override: str | None, service_port: int, ssh_port: int, public_ssh: int) -> str | None:
+    """Have the portal dial the node's ports before any download. Return the service endpoint if confirmed closed."""
+    from . import mine_register as reg
+
+    sudo = "" if os.geteuid() == 0 else "sudo -n "
+    # firewall rules on this host stop this listener, but not the ports Docker publishes: a "closed" would say nothing
+    try:
+        firewall, warnings = _run(f"{sudo}iptables-save", timeout=_FIREWALL_CHECK_SECS)
+        if "iptables-legacy" in warnings:
+            firewall += _run(f"{sudo}iptables-legacy-save", timeout=_FIREWALL_CHECK_SECS)[0]
+        nft = _run(f"if command -v nft >/dev/null || [ -e /usr/sbin/nft ]; then {sudo}nft list ruleset; "
+                   f"else {sudo}sh -c 'if command -v nft >/dev/null; then nft list ruleset; fi'; fi",
+                   timeout=_FIREWALL_CHECK_SECS)[0]
+    except RuntimeError:
+        return
+    if not nft and re.search(r"^# Table .* is incompatible", firewall, re.MULTILINE):
+        return
+    if re.search(r"^(?:-A INPUT |:INPUT (?!ACCEPT ))", firewall, re.MULTILINE):
+        return
+    # an input chain that only says "policy accept" stops nothing, whichever table it is in
+    for table in re.findall(r"^table (?:ip|inet) [^\n]+ \{(.*?)^\}", nft, re.MULTILINE | re.DOTALL):
+        for chain in re.findall(r"^\tchain [^\n]+ \{(.*?)^\t\}", table, re.MULTILINE | re.DOTALL):
+            chain = re.sub(r'^[ \t]*comment "(?:[^"\\\n]|\\.)*";?[ \t]*$', "", chain, flags=re.MULTILINE)
+            if "hook input" in chain and not re.fullmatch(r"\s*type \w+ hook input priority [^;]+; policy accept;\s*", chain):
+                return
+    ip = ip_override or _get_public_ip()
+    if ip == "Unable to determine":   # step 7 asks again
+        return
+    closed = []
+    deadline = time.monotonic() + _EARLY_PORT_CHECK_SECS
+    for inside, outside in ((service_port, service_port), (ssh_port, public_ssh)):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                listener.bind(("", inside))
+                listener.listen()
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:   # in use: the node of an earlier run answers there
+                    continue
+            try:
+                if _answer_by(deadline, lambda: reg.port_reachable(http, ip, outside)) is False:
+                    closed.append(outside)
+            except reg.ProviderError:
+                break
+    if not closed:
+        return
+    names = " and ".join(map(str, closed))
+    text = (f"The internet can't reach TCP port {names} of this machine at {ip}. That can keep the node from being "
+            f"validated and listed.\nWhile the install runs, open {names} and the renting ports in your router or cloud firewall and "
+            "forward them to this machine.")
+    if not ip_override:
+        try:
+            ping, _ = _run(f"ping -c 1 -W 2 -t 1 {ip}", check=False, timeout=_QUICK_CHECK_SECS)
+        except RuntimeError:
+            ping = ""
+        if "exceeded" in ping.lower():
+            text += (f"\nOn a home line: your router does not hold the address {ip} (CGNAT or a second router), so a rule "
+                     "there can't open a port. Ask your internet provider for a public IPv4 address.")
+    console.warning(text)
+    if service_port in closed:
+        return f"{ip}:{service_port}"
+
+
 def _compose_project_running(executor_dir: Path) -> bool:
     """Whether this executor's own ``executor`` service is in the ``running`` state.
 
@@ -978,7 +1401,8 @@ def _executor_env_stale(executor_dir: Path) -> bool:
 
 def _rental_pods() -> list[str]:
     # the validator names rental pods pod_* (lium-io const.py)
-    names = _run("docker ps --filter status=created --filter status=running --format '{{.Names}}'", check=False)[0].split()
+    names = _run("docker ps --filter status=created --filter status=running --filter status=restarting "
+                 "--format '{{.Names}}'", check=False)[0].split()
     return [n for n in names if n.startswith("pod_")]
 
 
@@ -1474,8 +1898,8 @@ def _renting_port_range(ctx, param, value: str | None) -> str | None:
     type=click.IntRange(0, 24 * 60),
     default=45,
     show_default=True,
-    help="Minutes to wait for the node to be listed after registering; 0 returns right after the add. "
-    "Only with --register.",
+    help="With --register, allow this many minutes for the service port to open before adding the node and again "
+    "for the node to be listed. The port wait reserves the token's last 4 seconds for the add. 0 skips both waits.",
 )
 @click.option(
     "--ip",
@@ -1557,8 +1981,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     the portal's is written to the executor's .env) and two steps follow: the node
     is added to your account with the GPU model and count nvidia-smi reports, this host's public
     IPv4 (or --ip) and the executor's port, at --price, else the price of your last node with the same GPU and tier, else the
-    model's base price; then the node's status is polled every 15 s until it is listed (exit 0), the portal names something to fix
-    (OFFLINE or VALIDATION_FAILED, exit 1), or --wait minutes pass (exit 2). The node page URL is
+    model's base price. Unless --wait is 0, the node's status is then polled every 15 s until it is listed (exit 0),
+    the portal names something to fix (OFFLINE or VALIDATION_FAILED, exit 1), or --wait minutes pass (exit 2). The node page URL is
     printed in every case.
     """
     if ctx.args and ctx.args[0] == "status":
@@ -1586,13 +2010,16 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
                 f"Unexpected {arg!r} in the command: it is not a value of any option. Node-check options "
                 "go as `--name value`, e.g. `--gpu-utilization-limit 100`."
             )
+    from lium.provider.portal_http import DEFAULT_PORTAL_URL
+    from lium.provider.token_store import DEFAULT_PORTAL_ORIGIN, portal_origin
+
     from . import mine_register as reg
 
     if verbose:
         _show_setup_summary(register=bool(register_token))   # keep the banner only when asked
 
     token: Optional[reg.RegisterToken] = None
-    ask_storage = False
+    ask_storage = short_token = False
     if not register_token:
         # typed on the command line only: LIUM_PORTAL_URL in the environment (the `lium provider` group's
         # variable) must not turn a plain `lium mine` into a usage error
@@ -1630,7 +2057,8 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         hotkey = token.node_hotkey
         ask_storage, auto = not auto, True
         left = token.seconds_left()
-        if left is not None and left < 15 * 60:
+        short_token = left is not None and left < 15 * 60
+        if short_token:
             console.warning(
                 f"The register token expires in {left // 60} min; the install alone takes 5–10 min. "
                 "If registration fails with an expired token, copy a fresh command from the portal."
@@ -1676,13 +2104,27 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     global _RUNNER_FILE_OPT
     dev_stack = token.dev_stack if token else _env_value(target_dir / "neurons" / "executor" / ".env", _DEV_STACK_KEY) == "1"
     _RUNNER_FILE_OPT = "-f docker-compose.dev.yml " if dev_stack else ""
+    # EXECUTORS_FILTER_MIN_GB of production and staging; another portal sets its own, so 1 there: room for Docker to write
+    # without a token LIUM_PORTAL_URL is the `lium provider` group's and says nothing about this node
+    origin = portal_origin(token and portal_url or DEFAULT_PORTAL_URL)
+    if origin == portal_origin("https://provider-api.staging.lium.io"):
+        listing_gib = 15
+    else:
+        listing_gib = 50 if origin == DEFAULT_PORTAL_ORIGIN and not dev_stack else 1
 
     TOTAL_STEPS = 8 if token else 6
 
     try:
         _settle_sudo()
+        closed_service = os.environ.get("LIUM_MINE_DOCKER_GROUP_RERUN")
+        if token and not closed_service and not short_token:   # the early check can take the time the add needs
+            closed_service = _warn_closed_ports(reg.build_http(portal_url, token.token), ip,
+                                                int(answers["external_port"]), int(answers["ssh_port"]), int(public_ssh))
+            ctx.meta["mine_closed_service"] = closed_service
         with timed_step_status(1, TOTAL_STEPS, "Ensuring repository"):
             _clone_or_update_repo(target_dir, branch)
+
+        _check_gpu_driver(target_dir)
 
         with timed_step_status(2, TOTAL_STEPS, "Installing node tools"):
             _install_executor_tools(target_dir)
@@ -1694,17 +2136,20 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
         if not storage_ok:
             # outside the spinner: it prints the plan and may ask to confirm
             _setup_docker_storage(auto and not ask_storage, target_dir, storage, registering=ask_storage)
-        advice = _setup_advice(target_dir)
+        # Sysbox installs without these, but the node is not listed or not paid: a driver below the validators' minimum,
+        # a disk too small for idle pay
+        advice = _setup_advice(target_dir, "check_nvidia_driver", "check_total_disk_for_vram")
         if advice:
             from rich.markup import escape
 
-            console.warning(f"This node still needs, while no rental runs on it:\n{escape(advice)}")
+            console.warning(f"This node still needs, while no rental runs on it:\n{escape(advice)}",
+                            soft_wrap=True)   # a hard wrap cuts the command the owner copies
         if host_tuning:
             _host_tuning()
-        _check_free_disk(target_dir / "neurons" / "executor")
+        _check_free_disk(target_dir / "neurons" / "executor", listing_gib=listing_gib)
 
-        # Docker is confirmed; fetch the preflight image while steps 4–5 run.
-        preflight_pull = _start_preflight_pull()
+        # Docker is confirmed; fetch the preflight image while steps 4–5 run. Only the node check uses it.
+        preflight_pull = None if _rental_pods() else _start_preflight_pull()
 
         with timed_step_status(4, TOTAL_STEPS, "Configuring environment"):
             executor_dir = target_dir / "neurons" / "executor"
@@ -1754,6 +2199,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
             )
             step6 = _StepMessage("Validating node")
             with timed_step_status(6, TOTAL_STEPS, step6):
+                preflight_pull = preflight_pull or _start_preflight_pull()
                 if preflight_pull.poll() is None:
                     step6.detail = "pulling preflight image"
                 _finish_preflight_pull(preflight_pull)
@@ -1764,12 +2210,19 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
                 # Pass any extra arguments to the validator
                 _validate_executor(ctx.args if ctx.args else None, on_check=_show_check)
 
+        if token or not rentals:   # the node is listed by what the downloads and the runner's cleanup left free
+            _check_disk_after_setup(executor_dir, listing_gib, token)
+
     except Exception as e:
         # the message carries tool output verbatim (compose `ps -a`, log tails, a stderr tail): escaped, or a
         # `[type=…]` / `[/x]` token in it is Rich markup — eaten, or a MarkupError in place of the diagnosis
         from rich.markup import escape
 
-        console.error(f"❌ {escape(str(e))}")
+        # soft_wrap: a hard wrap cuts the command the owner copies
+        console.error(f"❌ {escape(str(e))}", soft_wrap=True)
+        blocked = _blocked_downloads()
+        if blocked:
+            console.error(blocked, soft_wrap=True)
         raise SystemExit(1)   # a failed step is a failed command: mine.sh and scripts read the exit code
 
     if token:
@@ -1782,6 +2235,7 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
             wait_minutes=wait_minutes,
             total_steps=TOTAL_STEPS,
             ip_override=ip,
+            closed_service=closed_service,
         ))
 
     # Get executor details for summary
@@ -1828,6 +2282,30 @@ def mine_command(ctx, hotkey, dir_, branch, auto, verbose, help_, register_token
     console.dim(_registration_note())
 
 
+def _answer_by(deadline: float, ask):
+    """What `ask()` returns or raises; None when it has no answer by `deadline`. A request's own timeout leaves out the
+    name lookup and starts again with each page. Daemon thread: a stuck request must not hold up the exit."""
+    import threading
+
+    answers = []
+
+    def run() -> None:
+        if time.monotonic() >= deadline:   # checked in the thread: it can start late
+            return
+        try:
+            answers.append((ask(), None))
+        except Exception as exc:
+            answers.append((None, exc))
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(max(0, deadline - time.monotonic()))
+    answer, error = answers[0] if answers else (None, None)
+    if error:
+        raise error
+    return answer
+
+
 def _register_and_wait(
     token: "mine_register.RegisterToken",
     *,
@@ -1838,6 +2316,7 @@ def _register_and_wait(
     wait_minutes: int,
     total_steps: int,
     ip_override: str | None = None,
+    closed_service: str | None = None,
 ) -> int:
     """Steps 7–8 of `lium mine --register`: add the node to the account, then watch its status. Returns the exit code."""
     from rich.markup import escape
@@ -1847,12 +2326,48 @@ def _register_and_wait(
     http = reg.build_http(portal_url, token.token)
     node_url = f"{reg.portal_web_url(portal_url)}/nodes"
     try:
-        with timed_step_status(7, total_steps, "Registering node in the portal"):
+        with timed_step_status(7, total_steps, "Registering node in the portal") as show:
             inventory = reg.read_gpu_inventory(_run)
             gpu_type = gpu_type_override or reg.portal_gpu_type(inventory.gpu_type)
             port = reg.executor_port(executor_dir)
             ip = ip_override or reg.public_ipv4_or_fail(_get_public_ip())
             price_per_gpu = reg.resolve_price(gpu_type, price)
+            nvlink_pairs = reg.read_nvlink_pairs(_run)   # can take seconds: not in the 4 s kept for the add below
+            # a closed port gets the node refused: wait for the owner's port forward instead of ending the install there.
+            # At most until 4 s before the token ends: the add needs it too. Ended during the setup: no wait, the add says so
+            wait_s, left = wait_minutes * 60, token.seconds_left()
+            if left is not None:
+                wait_s = min(wait_s, left - 4)
+            deadline = time.monotonic() + wait_s
+            checked_address, listed_node = False, None
+            closed = closed_service == f"{ip}:{port}"
+            while time.monotonic() < deadline:
+                retry_delays = []
+                try:
+                    reachable = _answer_by(deadline, lambda: reg.port_reachable(http, ip, port))
+                    # a 502, a timeout or a 429 says nothing about the port: one seen closed stays closed
+                    closed = reachable is False or (closed and reachable is None)
+                    if not closed:
+                        break
+                # the token is refused: the add below says so, with the way to a new one. 404 or 405: this portal has no port check
+                except (reg.ProviderAuthError, reg.ProviderNotFoundError):
+                    break
+                except reg.ProviderError as exc:
+                    retry_delays.append(exc.context.get("retry_after") or 15)
+                if not checked_address:
+                    try:
+                        listed_node = _answer_by(deadline, lambda: reg.find_node(
+                            http, miner_hotkey=token.miner_hotkey, ip_address=ip, port=port))
+                        if listed_node is not None:
+                            break
+                        checked_address = True
+                    except reg.ProviderError as exc:
+                        if exc.code == reg.PORTAL_RATE_LIMIT:
+                            retry_delays.append(exc.context.get("retry_after") or 15)
+                show(f"port {port} is closed from outside: open it, and this goes on by itself" if closed
+                     else "portal rate limit: retrying the port check")
+                time.sleep(min(max(1, *(retry_delays or [15])), max(0, deadline - time.monotonic())))
+            show("")
             record = reg.register_node(
                 http,
                 miner_hotkey=token.miner_hotkey,
@@ -1862,9 +2377,10 @@ def _register_and_wait(
                 port=port,
                 price_per_gpu=price_per_gpu,
                 price_is_default=price is None,
-                nvlink_pairs=reg.read_nvlink_pairs(_run),
+                nvlink_pairs=nvlink_pairs,
                 vram_mib=inventory.vram_mib,
                 detected_gpu_type=inventory.gpu_type,
+                listed_node=listed_node,
             )
     except Exception as e:   # RegisterError, a portal error, nvidia-smi exiting non-zero, an unreadable .env: same shape as steps 1–6
         console.error(f"❌ {escape(str(e))}")
