@@ -2975,8 +2975,8 @@ class Lium:
 
         Returns:
             ``targets``: up to 10 of the cheapest free machines with the pod's GPUs (``executor_id``, ``machine_name``,
-            ``gpu_count``, ``price_per_gpu``, ``hourly_price``, ...), and ``backup_completed_at``: when the backup a move
-            restores was made (UTC), None without a backup.
+            ``gpu_count``, ``price_per_gpu``, ``hourly_price``, ...), and ``backup_completed_at`` and ``backup_id``: when the
+            backup a move restores was made (UTC) and its ID, both None without a backup.
         """
         return self._request("GET", f"/pods/{pod.id}/move-targets").json()
 
@@ -2985,6 +2985,7 @@ class Lium:
         pod: PodInfo,
         executor_id: str,
         *,
+        backup_id: Optional[str],
         expected_price_per_gpu_hour: Optional[float] = None,
         allow_empty: bool = False,
     ) -> Dict[str, Any]:
@@ -2996,6 +2997,8 @@ class Lium:
         Args:
             pod: Pod to move.
             executor_id: A machine from :meth:`move_targets`.
+            backup_id: ``move_targets(pod)["backup_id"]``, None for a pod without a backup. The API refuses the move
+                when the pod's latest backup is another one by now.
             expected_price_per_gpu_hour: The API refuses the move when the machine now costs more.
             allow_empty: Move a pod that has no backup; its files are lost.
 
@@ -3004,11 +3007,13 @@ class Lium:
         """
         payload = {
             "executor_id": executor_id,
+            "backup_id": backup_id,  # also when None: the API refuses a move that leaves it out
             "expected_price_per_gpu_hour": expected_price_per_gpu_hour,
             "allow_empty": allow_empty,
         }
+        # /v2: an API too old to check backup_id answers 404 there and moves nothing
         # the rent and the old pod's delete can take longer than the default 30 s
-        result = self._request("POST", f"/pods/{pod.id}/move", json=payload, timeout=120).json()
+        result = self._request("POST", f"/pods/{pod.id}/move/v2", json=payload, timeout=120).json()
         self._release_ssh(pod)
         return result
 

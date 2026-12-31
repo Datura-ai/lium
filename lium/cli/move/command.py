@@ -46,6 +46,9 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
     lium = Lium(source="cli")
     pod = one_pod(target, ui.load("Loading pods", lambda: lium.ps()), "move")
     options = lium.move_targets(pod)
+    if "backup_id" not in options:
+        raise CliFailure("lium_error", "The API did not say which backup a move restores. Nothing was moved",
+                         EXIT_API_ERROR, hint="Try again later")
     free = sorted(options["targets"], key=lambda t: t["price_per_gpu"])
     machine = next((t for t in free if node in (None, t["executor_id"], generate_huid(t["executor_id"]))), None)
     if machine is None:
@@ -71,8 +74,8 @@ def move_command(target: str, node: Optional[str], empty: bool, yes: bool, json_
 
     try:
         with ui.loading(f"Moving {pod.huid}"):
-            new = lium.move(pod, machine["executor_id"], expected_price_per_gpu_hour=machine["price_per_gpu"],
-                            allow_empty=not backup)
+            new = lium.move(pod, machine["executor_id"], backup_id=options["backup_id"],
+                            expected_price_per_gpu_hour=machine["price_per_gpu"], allow_empty=not backup)
     except (requests.ConnectionError, requests.Timeout) as e:
         raise CliFailure(
             "api_timeout", f"The API did not confirm the move ({type(e).__name__}); it may have gone through", EXIT_API_ERROR,
