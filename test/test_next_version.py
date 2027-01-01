@@ -241,7 +241,7 @@ def test_tags_that_are_not_vx_y_z_are_ignored_and_no_tag_is_an_error(repo: Repo,
 
 
 def test_fragment_folded_into_changelog_and_deleted_before_the_tag_is_still_counted(repo: Repo, capsys) -> None:
-    """Pixel's P1 (#245): v0.0.41, add `### Added`, fold and delete it with scripts/changelog.py, tag v0.0.42."""
+    """P1 (#245): v0.0.41, add `### Added`, fold and delete it with scripts/changelog.py, tag v0.0.42."""
     released(repo, "v0.0.41", ("DAH-1", FIXED))
     repo.fragment("DAH-2", ADDED)
     repo.fragment("DAH-3", FIXED)
@@ -330,7 +330,7 @@ def test_code_changed_with_no_changelog_entry_is_refused(repo: Repo, capsys) -> 
 
 
 def test_v0_1_0_then_v0_0_42_is_refused_as_going_backwards(repo: Repo, capsys) -> None:
-    """Pixel's P1 (#245): tag a patch-only commit v0.1.0, add a fix, tag it v0.0.42 — the guard must refuse."""
+    """P1 (#245): tag a patch-only commit v0.1.0, add a fix, tag it v0.0.42 — the guard must refuse."""
     released(repo, "v0.0.41", ("DAH-1", FIXED))
     repo.fragment("DAH-2", FIXED)
     repo.tag("v0.1.0")
@@ -412,7 +412,7 @@ def test_check_passes_a_tag_at_or_above_the_minimum(repo: Repo, capsys) -> None:
 
 
 def test_skip_on_v0_0_42_holds_v0_0_43_to_the_deferred_minimum(repo: Repo, tmp_path: Path, capsys) -> None:
-    """Pixel's P2 (#245): a skipped `### Added` on v0.0.42 must still force v0.0.43 up to 0.1.0."""
+    """P2 (#245): a skipped `### Added` on v0.0.42 must still force v0.0.43 up to 0.1.0."""
     released(repo, "v0.0.41", ("DAH-1", FIXED))
     repo.fragment("DAH-2", ADDED)
     repo.fragment("DAH-3", FIXED)
@@ -554,7 +554,7 @@ def test_check_reads_the_fragments_at_the_tag_not_at_head_and_only_md_files(repo
 
 
 def test_changelog_d_readme_md_is_not_a_fragment(repo: Repo, capsys) -> None:
-    """Pixel's P2 (#245): the real file is changelog.d/README.md, and its examples may carry ### Added."""
+    """P2 (#245): the real file is changelog.d/README.md, and its examples may carry ### Added."""
     released(repo, "v0.0.41", ("DAH-1", FIXED))
     (repo.root / "changelog.d" / "README.md").write_text(
         "# Changelog fragments\n\nExample:\n\n```markdown\n### Added\n- `lium up --ttl`\n### Removed\n- nothing\n```\n"

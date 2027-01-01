@@ -52,7 +52,7 @@ class ResolveExecutorAction:
             # spec, capped at the price shown, rents in RentPodAction (DAH-3047). The spec
             # carries the command's filters and nothing else: no download floor, so a node
             # `ls --gpu X` shows is never skipped here, and the server's cheapest $/GPU·h key
-            # is the one `ls` sorts on (DAH-2980, Mikhail 17 Sep: option A).
+            # is the one `ls` sorts on (DAH-2980).
             spec = {
                 "gpu_type": gpu,
                 "gpu_count": count or 1,
