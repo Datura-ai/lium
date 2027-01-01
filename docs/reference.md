@@ -176,7 +176,7 @@ lium up 1 --template_id <TEMPLATE_ID> --yes
 lium mine --auto --hotkey <HOTKEY>
 
 # One command from a bare host to a listed node: the portal's Add Node page prints this line with a
-# one-hour token; GPU model/count, port and address are read from the host, the price is the portal base price for the model (not released yet: that of your last node with the same GPU and tier)
+# one-hour token; GPU model/count, port and address are read from the host, the price is that of your last node with the same GPU and tier, else the portal base price for the model
 curl -fsSL https://lium.io/mine.sh | bash -s -- --register <TOKEN>
 # --wait sets separate limits in minutes (default 45) for the service port to open before the add
 # and for the validator to list the node afterwards. The port wait reserves the token's last 4 seconds
