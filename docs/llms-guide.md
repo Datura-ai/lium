@@ -269,7 +269,7 @@ lium up --gpu RTX4090 --name b -v id:brave-fox-3a --ttl 4h -y --json
 lium reboot "$POD" --volume-id brave-fox-3a                        # attach to a running pod that has none
 ```
 
-**Backups.** Every new pod gets a free backup of its volume each hour, kept for 2 days, without caches and credentials. It pauses above 500 GB; `--no-backup` turns it off. Your own schedule needs a paid top-up and is billed for what it stores, also after the pod is gone.
+**Backups.** Every new pod gets a free backup of its volume each hour, kept for 2 days, without caches and credentials. It pauses above 2 TB; `--no-backup` turns it off. Your own schedule needs a paid top-up and is billed for what it stores, also after the pod is gone.
 
 ```bash
 lium bk now "$POD" -n before-change                                # one backup now
