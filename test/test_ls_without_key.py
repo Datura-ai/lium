@@ -78,3 +78,24 @@ def test_templates_without_key_lists_and_says_how_to_rent(monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert SIGNUP_NUDGE in result.output
+
+
+@pytest.mark.parametrize(("args", "shown"), [
+    (["templates", "nosuch"], "No templates match 'nosuch'"),
+    (["templates", "[red]nosuch[/red]"], "No templates match '[red]nosuch[/red]'"), (["templates"], "No templates available"),
+])
+def test_templates_with_no_match_names_the_search_word(monkeypatch, args, shown):
+    from lium.cli.templates import command as templates_module
+
+    class EmptyLium:
+        def __init__(self, config=None, **kwargs):
+            pass
+
+        def templates(self, *args, **kwargs):
+            return []
+
+    monkeypatch.setattr(templates_module, "Lium", EmptyLium)
+
+    result = CliRunner().invoke(cli, args, env={"COLUMNS": "400"})
+
+    assert shown in result.output

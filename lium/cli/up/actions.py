@@ -1,5 +1,6 @@
 from typing import Callable, Dict, List, Optional
 import re
+import shlex
 import time
 
 from lium.cli.actions import ActionResult
@@ -79,7 +80,7 @@ class ResolveExecutorAction:
                 data = {**(_api_error_data(exc) or {}), **({"hint": exc.hint} if exc.hint else {})}
                 error = str(exc)
                 if gpu:
-                    error += f". Ask providers for it: lium request {gpu}" + (f" -n {count}" if count else "")
+                    error += f". Ask providers for it: lium request {shlex.quote(lium.requestable_gpu_name(gpu))}" + (f" -n {count}" if count else "")
                 return ActionResult(ok=False, data=data, error=error)
             return ActionResult(
                 ok=True,
@@ -144,7 +145,7 @@ class ResolveExecutorAction:
                 filter_desc = ', '.join(filters) if filters else "specified filters"
                 error = f"No nodes available with {filter_desc}"
                 if gpu:
-                    error += f". Ask providers for it: lium request {gpu}" + (f" -n {count}" if count else "")
+                    error += f". Ask providers for it: lium request {shlex.quote(lium.requestable_gpu_name(gpu))}" + (f" -n {count}" if count else "")
                 return ActionResult(ok=False, data={}, error=error)
 
             from lium.cli.ls.display import sort_executors

@@ -95,6 +95,7 @@ from .utils import (
     extract_gpu_type,
     generate_huid,
     gpu_name_matches,
+    normalize_gpu_short,
     parse_api_timestamp,
     request_same_origin,
     spend_cap_deadline,
@@ -3836,6 +3837,23 @@ class Lium:
         if any(gpu_name_matches(gpu_short, name) for name in names):
             return None
         return sorted({t for t in (extract_gpu_type(n) for n in names) if re.fullmatch(r"[A-Z]*\d{2,4}[A-Z]*(-CONVERTED)?", t)})
+
+    def requestable_gpu_name(self, gpu: str) -> str:
+        """A name :meth:`request_machine` takes for ``gpu``: ``gpu`` itself, or one catalog name when it covers several.
+
+        A name that ends in what was typed comes first (``RTX 4090 D`` is not its 48GB card), then the type with
+        the most GPUs listed. Never raises: when the catalog can't be read the answer is ``gpu``.
+        """
+        try:
+            machines = [m for m in self._request("GET", "/machines").json() if gpu_name_matches(gpu, m.get("name") or "")]
+        except (LiumError, requests.RequestException, ValueError):
+            return gpu
+        if len(machines) < 2 or any(m["name"] == gpu for m in machines):
+            return gpu
+        typed = normalize_gpu_short(gpu)
+        return min(machines, key=lambda m: (
+            not normalize_gpu_short(m["name"]).endswith(typed), -(m.get("total_gpu_count") or 0), m["name"],
+        ))["name"]
 
     def request_machine(
         self,
