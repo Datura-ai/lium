@@ -79,6 +79,23 @@ def test_a_cmp_card_is_typed_by_its_model_not_its_memory(name):
     assert gpu_short_matches("90hx", extract_gpu_type("NVIDIA CMP 90HX"))
 
 
+def test_a_converted_card_says_so_and_is_never_found_by_a100():
+    from types import SimpleNamespace
+
+    from lium.sdk.utils import extract_gpu_type, gpu_name_matches
+
+    name, a100 = "NVIDIA A100 80GB (converted CMP 170HX)", "NVIDIA A100-SXM4-80GB"
+    assert (extract_gpu_type(name), extract_gpu_type(a100)) == ("A100-CONVERTED", "A100")
+    for typed in ("a100-converted", "170HX", "CMP 170HX", name, name.removeprefix("NVIDIA ")):
+        assert gpu_name_matches(typed, name), typed
+    for typed in ("A100", "a100 80gb", "NVIDIA A100", "100", "80GB", a100):
+        assert not gpu_name_matches(typed, name), typed
+
+    client = _client()
+    client._request = lambda *args, **kwargs: SimpleNamespace(json=lambda: [{"name": name}, {"name": a100}])
+    assert client.unknown_gpu_type("nope") == client.gpu_short_types() == ["A100", "A100-CONVERTED"]
+
+
 @pytest.mark.parametrize("selector", ["80GB", "80"])
 def test_ls_resolves_the_old_cmp_capacity_to_its_full_catalog_name(monkeypatch, selector):
     from types import SimpleNamespace

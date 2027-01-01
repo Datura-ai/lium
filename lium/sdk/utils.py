@@ -87,6 +87,7 @@ def extract_gpu_type(machine_name: str) -> str:
         "NVIDIA Tesla V100 Tensor Core GPU"                -> "V100"
         "NVIDIA GB10"                                      -> "GB10"
         "NVIDIA CMP 170HX 80GB"                            -> "CMP170HX"
+        "NVIDIA A100 80GB (converted CMP 170HX)"           -> "A100-CONVERTED"
     """
     patterns = [
         # "RTX PRO 6000 Blackwell ..." must be tried before the plain RTX pattern, otherwise the
@@ -99,6 +100,8 @@ def extract_gpu_type(machine_name: str) -> str:
         # Grace superchips (ARM hosts) before the plain H/B pattern, which read "GB10" as "B10" and "GH200" as "H200"
         (r"\b(G[BH])(\d{2,3})\b", lambda m: f"{m.group(1)}{m.group(2)}"),
         (r"([HBL])(\d{2,3}S?)", lambda m: f"{m.group(1)}{m.group(2)}"),
+        # before the plain A pattern: a converted card is never shown as an A100 alone
+        (r"\bA100\b.*\(converted\b", lambda m: "A100-CONVERTED"),
         (r"A(\d{2,4})", lambda m: f"A{m.group(1)}"),
         # with the memory in the name the last-word fallback said "80GB"
         (r"\bCMP\s*170HX\b", lambda m: "CMP170HX"),
@@ -139,6 +142,8 @@ def gpu_short_matches(gpu_short: str, gpu_type: str, machine_name: str = "") -> 
         return False
     if wanted == have:
         return True
+    if have == "A100CONVERTED":
+        return wanted in ("CMP170HX", "170")  # never by a bare "100"
     if have == "CMP170HX" and machine_name:
         capacity = re.search(r"\s(\d+)GB\s*$", machine_name, re.I)
         if capacity and wanted in (capacity[1], f"{capacity[1]}GB"):
@@ -155,6 +160,8 @@ def gpu_name_matches(gpu: str, machine_name: str) -> bool:
         return True
     wanted = normalize_gpu_short(gpu)
     words = re.split(r"[\s\-]+", machine_name.upper())
+    if "(CONVERTED" in words:  # only by its whole name: "A100" alone is a card made as one
+        return wanted.removeprefix("NVIDIA") == "".join(words).removeprefix("NVIDIA")
     return bool(wanted) and any(
         "".join(words[i:j]) == wanted for i in range(len(words)) for j in range(i + 1, len(words) + 1)
     )
