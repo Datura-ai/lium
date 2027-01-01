@@ -92,7 +92,11 @@ def test_a_large_file_goes_up_in_parts_and_a_failed_part_is_sent_again_whole(cli
     assert b'<Part><PartNumber>3</PartNumber><ETag>"etag-4"</ETag></Part></CompleteMultipartUpload>' in body
 
 
-@pytest.mark.parametrize("fail, complete_body", [([403], b""), ([], b"<Error><Code>InternalError</Code></Error>")])
+@pytest.mark.parametrize("fail, complete_body", [
+    ([403], b""),
+    ([200, 200, 307], b""),
+    ([], b"<Error><Code>InternalError</Code></Error>"),
+])
 def test_a_refused_upload_fails_without_showing_the_url(client, storage, tmp_path, fail, complete_body):
     (tmp_path / "a.bin").write_bytes(b"abcdef")
     storage.fail, storage.complete_body = fail, complete_body

@@ -999,7 +999,7 @@ class _FilePart:
 
 def _raise_for_storage(resp: requests.Response) -> None:
     """An answer of the volume's storage as an SDK error. The presigned URL, which lets anyone write, is never named."""
-    if resp.ok:
+    if 200 <= resp.status_code < 300:
         return
     if resp.status_code >= 500:
         raise LiumServerError(f"The volume's storage answered {resp.status_code}")
