@@ -238,6 +238,11 @@ def test_names_and_huids_never_consult_the_snapshot(config_dir):
     ]
 
 
+def test_an_id_wins_over_another_pod_named_like_it(config_dir):
+    named_like_mine = _pod("calm-fox-22", MINE.id)
+    assert parse_targets(MINE.id, [named_like_mine, MINE]) == [MINE]
+
+
 def test_name_only_mode_treats_numbers_as_names(config_dir):
     _snapshot(config_dir, [MINE])
 
