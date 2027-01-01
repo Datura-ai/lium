@@ -1254,7 +1254,9 @@ def _resolve_pod_index(
 
 
 def _exact_match(target: str, all_pods: List[PodInfo]) -> Optional[PodInfo]:
-    return next((pod for pod in all_pods if target in (pod.id, pod.name, pod.huid)), None)
+    # a pod's own id wins over another pod that carries it as its name
+    by_id = next((pod for pod in all_pods if pod.id == target), None)
+    return by_id or next((pod for pod in all_pods if target in (pod.name, pod.huid)), None)
 
 
 def resolve_targets(
