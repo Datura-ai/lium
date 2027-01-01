@@ -3805,7 +3805,7 @@ class Lium:
         ``V``) are left out — they are not something ``--gpu`` can usefully take.
         """
         types = {extract_gpu_type(name) for name in self.gpu_types() if name}
-        return sorted(t for t in types if re.fullmatch(r"[A-Z]*\d{2,4}[A-Z]*", t))
+        return sorted(t for t in types if re.fullmatch(r"[A-Z]*\d{2,4}[A-Z]*(-CONVERTED)?", t))
 
     def unknown_gpu_type(self, gpu_short: str) -> Optional[List[str]]:
         """``None`` when ``gpu_short`` names a known GPU type; otherwise the list of known types.
@@ -3830,7 +3830,7 @@ class Lium:
         # one gpu_short_types keeps (the fall-through words are not something --gpu can usefully take).
         if any(gpu_name_matches(gpu_short, name) for name in names):
             return None
-        return sorted({t for t in (extract_gpu_type(n) for n in names) if re.fullmatch(r"[A-Z]*\d{2,4}[A-Z]*", t)})
+        return sorted({t for t in (extract_gpu_type(n) for n in names) if re.fullmatch(r"[A-Z]*\d{2,4}[A-Z]*(-CONVERTED)?", t)})
 
     def request_machine(
         self,
