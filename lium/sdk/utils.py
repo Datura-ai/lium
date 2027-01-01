@@ -104,6 +104,7 @@ def extract_gpu_type(machine_name: str) -> str:
         (r"\bA100\b.*\(converted\b", lambda m: "A100-CONVERTED"),
         (r"A(\d{2,4})", lambda m: f"A{m.group(1)}"),
         # with the memory in the name the last-word fallback said "80GB"
+        # a sized CMP name is not A100-CONVERTED: the marketplace keeps it for a card it does not list as a converted A100
         (r"\bCMP\s*170HX\b", lambda m: "CMP170HX"),
         # Tesla-era names end in "GPU" ("NVIDIA Tesla V100 Tensor Core GPU"), so the last-word fallback said "GPU"
         (r"\b([VPTKM])(\d{1,3})\b", lambda m: f"{m.group(1)}{m.group(2)}"),
@@ -142,6 +143,7 @@ def gpu_short_matches(gpu_short: str, gpu_type: str, machine_name: str = "") -> 
         return False
     if wanted == have:
         return True
+    # rent-by-spec matches on the server, which needs this same rule there (services/rent_by_spec.py)
     if have == "A100CONVERTED":
         return wanted in ("CMP170HX", "170")  # never by a bare "100"
     if have == "CMP170HX" and machine_name:
